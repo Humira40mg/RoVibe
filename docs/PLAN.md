@@ -431,23 +431,58 @@ Games built directly in Studio (no Rojo, no TypeScript) can be brought in **with
    commit step by step in a fresh git repo, and run the game in Studio (via `studio switch --scratch`) to check
    for errors. No conversion to TypeScript: the game stays in **Luau**.
 4. **Language per game.** `game.language = "luau" | "roblox-ts"` (new column, `luau` for imported games).
-   When RoVibe prepares a game's code folder for agents, it writes:
-   - `CLAUDE.md`: "This project is Luau only, managed with Rojo; never use roblox-ts, npm or `.ts` files."
-   - `.claude/settings.json` with `skillOverrides: { "<ts skill>": "off" }` and a permission deny rule
-     `Skill(<ts skill>)` as a second barrier (the docs list both; older Claude Code versions had bugs where
-     `"off"` did not block invocation, so both are written). If the TypeScript skill comes from a **plugin**,
-     `skillOverrides` does not apply: the project file sets `enabledPlugins: { "<plugin>@<marketplace>": false }`
-     instead.
-   - No roblox-ts tooling: no `package.json`, no `tsconfig.json`, no `rbxtsc` watch task; `rojo`, `selene`,
-     `stylua` and `luau-lsp` instead.
-   - A `roblox-ts` game gets the opposite (skill on, Luau-only notes off). The skill names are set once in config
-     (`[agents] typescript_skills = [...]`), so the public code names no specific skill.
-   The most robust alternative, if the user prefers it: move the TypeScript skill from the user scope
-   (`~/.claude/skills`) into each TypeScript project's own `.claude/skills/`, so it simply does not exist elsewhere.
+   The user has no TypeScript skill yet, so RoVibe **ships one**: `templates/skills/roblox-ts/SKILL.md`
+   (project layout, `rbxtsc`, `@rbxts/*` packages, Rojo mapping, what does not translate from Luau), written from
+   the roblox-ts documentation, and a matching `templates/skills/luau-rojo/SKILL.md`. Skills are installed
+   **per project**, never in `~/.claude/skills`:
+   - a `roblox-ts` game gets `.claude/skills/roblox-ts/` and its tooling (`package.json`, `tsconfig.json`,
+     `rbxtsc -w` task);
+   - a `luau` game gets `.claude/skills/luau-rojo/` and a `CLAUDE.md` line "Luau only, managed with Rojo; never
+     roblox-ts, npm or `.ts` files". The TypeScript skill simply does not exist there.
+   - Safety net for skills installed elsewhere later (user scope or plugins): config lists them
+     (`[agents] typescript_skills`, `typescript_plugins`) and the Luau game's `.claude/settings.json` gets
+     `skillOverrides: { "<skill>": "off" }` plus a deny rule `Skill(<skill>)`, or
+     `enabledPlugins: { "<plugin>@<marketplace>": false }` for a plugin (`skillOverrides` does not reach plugins).
+   - `rovibe game set-language <game> luau|roblox-ts` rewrites these files; RoVibe only touches files it wrote
+     (marked with a header) and shows a diff for anything else.
 
 Phase: extraction (step 2) and the per-game language files (step 4) land in phase 2 next to `studio switch`,
 because the scratch copy is needed to test the result; the agent task (step 3) uses `agent start` from phase 4,
 and can be run by hand before that.
+
+### 6.6 Game memory: a linked knowledge vault (requested on 2026-12-05)
+
+Long-term memory shared by every agent and every game, so "copy the shop from that other game" can be answered
+by looking things up instead of guessing.
+
+- **Storage: a plain Markdown vault, Obsidian-compatible.** `<environment root>/_memory/` (a folder key like the
+  others): one folder per game plus `_shared/`. One note per *system* (shop, data saving, round loop…),
+  *module*, *asset set*, *decision* or *lesson*, with YAML front matter (`game`, `kind`, `files`, `assets`,
+  `tags`, `updated`) and `[[wikilinks]]` between notes. Open the folder as a vault in Obsidian and its graph view,
+  backlinks and search work as-is; RoVibe does not need Obsidian installed or running.
+- **Index in RoVibe:** the vault is indexed into SQLite (`memory_note` + FTS5, `memory_link` for links and
+  backlinks), refreshed on file change (mtime scan on each call, inotify in the window). Notes stay the source of
+  truth; the index can be rebuilt at any time.
+- **MCP tools for agents:** `memory_search(query, game?, kind?)`, `memory_read(note)` (with outgoing links and
+  backlinks), `memory_related(note, depth?)` (graph neighbourhood), `memory_write(note, …)` (create/update with the
+  required front matter; the agent's label and date are recorded; deleting stays a user action).
+  Agent instructions: search memory before building a system; record what was built, where, and why when done.
+- **Seeding without effort:**
+  - `import-place` (§6.5) and a scan of existing Rojo projects write one note per script module with its
+    `require()` graph as links: a real dependency map of each game, kept up to date by `rovibe memory scan`.
+  - The asset library (§6.3) links assets to the games and notes that use them.
+  - Stats annotations (§7) link to the update note they describe.
+- **In the window:** a "Memory" page with search, the note, its links and backlinks, and a small graph of the
+  neighbourhood (GTK drawing, no web view). "Open in Obsidian" uses the `obsidian://open?vault=…&file=…` link.
+- **Optional Obsidian integration:** when the official Obsidian CLI (desktop 1.12+, needs the app running) is
+  present, RoVibe can use it to open notes; nothing depends on it.
+- **Not a neural network:** the "graph" is links between notes, as in Obsidian. Semantic search with local
+  embeddings is possible later (needs a small local model and the `gpu` lock), and is off by default.
+
+What it opens up: reuse of whole systems across games with their dependencies and assets; spotting the same
+system written twice and proposing a shared package; lessons recorded once and seen by every agent (pitfalls,
+API limits); linking updates to their effect on retention; a briefing injected at the start of every agent
+session (`SessionStart` hook: the game's index note and recent decisions).
 
 ---
 
@@ -567,9 +602,11 @@ Each phase ends with passing tests, a short demo of the commands, RSS measuremen
    the `PreToolUse` hook for direct MCPs.
 4. **Agents** — `agent start` via `claude --bg`, VTE attach, hooks, states in sidebar, notifications, reconnect on
    restart, tmux fallback.
-5. **Stats** — Open Cloud client, daily timer, history, tiles, charts with annotations and status styling,
+5. **Game memory** — the Markdown vault, its index, MCP tools, module/require scan, Memory page and graph,
+   Obsidian links, `SessionStart` briefing (§6.6).
+6. **Stats** — Open Cloud client, daily timer, history, tiles, charts with annotations and status styling,
    overview, `stats_summary`.
-6. **Finishing** — `publish-saved` and the protected live publish dialog + `no_agent_publish` tests; MCP Control
+7. **Finishing** — `publish-saved` and the protected live publish dialog + `no_agent_publish` tests; MCP Control
    screen for the RoVibe gateway (servers, start/stop, logs, free VRAM, **add a server from a folder** §3.5); backups; documentation; voice (document
    Claude Code `/voice` on Linux; optional push-to-talk with local `whisper.cpp`, off by default).
 
@@ -596,6 +633,7 @@ Each phase ends with passing tests, a short demo of the commands, RSS measuremen
 - Asset privacy: https://create.roblox.com/docs/projects/assets/privacy
 - TuxBlox: https://tuxblox.net/docs/advanced/command-line/launcher · https://tuxblox.net/docs/using-tuxblox/studio-mcp ·
   https://tuxblox.net/docs/getting-started/installing-tuxblox
+- Obsidian CLI: https://obsidian.md/cli
 - Claude Code: https://code.claude.com/docs/en/agent-view · https://code.claude.com/docs/en/hooks ·
   https://code.claude.com/docs/en/skills (skillOverrides) · https://code.claude.com/docs/en/settings
 - rbx-dom (rbx_binary / rbx_xml 3.0.1, rbx_dom_weak 4.2.0 on crates.io, 2026-12-05) ·
