@@ -13,6 +13,7 @@ An environment is where RoVibe saves your work. It has a root folder and subfold
 | `captures` | `{game}/captures` | screenshots and videos |
 | `exports` | `{game}/exports` | files exported for Roblox |
 | `library` | `_library` | the environment's shared asset library (`sfx/`, `models/`, `music/`…) |
+| `memory` | `_memory` | the environment's game memory, an Obsidian-compatible vault ([MEMORY.md](MEMORY.md)) |
 
 ```bash
 rovibe env add roblox ~/Roblox          # the first environment becomes the active one

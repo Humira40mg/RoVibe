@@ -134,6 +134,42 @@ an error. Hooks set the state on their own; this tool is for what hooks cannot s
 { "state": "waiting", "note": "Needs the Open Cloud key to upload the new sounds" }
 ```
 
+## Memory
+
+The game memory vault ([MEMORY.md](MEMORY.md)). Searches cover every game unless one is given: reusing a system
+from another game is the point. Notes are referred to by title or by path (`boat-race/Daily Rewards`,
+`boat-race/modules/Data`).
+
+### `memory_search`
+
+`{ query?, game?, kind?, limit? }` (limit 10 by default, 50 at most). Without words: the latest notes. Index notes
+only come up when `kind` is `index`.
+
+```json
+[{ "path": "boat-race/Daily Rewards", "title": "Daily Rewards", "game": "boat-race", "kind": "system",
+   "updated": "2026-12-05", "tags": ["economy"], "snippet": "«Streak» of 7 days stored in the DataStore…" }]
+```
+
+### `memory_read`
+
+`{ note }`: the note's Markdown body, `game`, `kind`, `tags`, `files`, `updated`, `by`, `links` (and `unresolved`
+link targets that have no note yet), `backlinks`, and the `assets` it uses (id, name, kind).
+
+### `memory_related`
+
+`{ note, depth? }` (1 to 3, default 1): `nodes` (note refs with their `distance`) and `edges` (`[from, to]` paths),
+at most 60 nodes.
+
+### `memory_write`
+
+`{ note, game?, kind?, body, append?, tags?, files?, assets? }`. `game` defaults to the agent's own game
+(`ROVIBE_GAME`); `_shared` writes a note for every game. An existing note of the same game with that title is
+updated (`append` adds the text at the end); the previous version is kept in the vault's `.rovibe-history/`. The
+author (`agent:<name>`) and date are recorded in the front matter. Returns `{ path, file, created, previous }`.
+There is no delete tool: removing notes is a user action.
+
+`assets_get` also lists the memory notes that use the asset (`memory_notes`).
+
 ## Gateway tools
 
 `rovibe gateway` serves other MCP servers' tools as `<server>__<tool>`, plus `lister_mcp`, `demarrer_mcp`,
@@ -143,5 +179,5 @@ answer `structuredContent.status = "existing_assets_found"` with `candidates` in
 
 ## Coming
 
-Memory tools (phase 5), `stats_summary` (phase 6), `publish_saved` (phase 7). Planned
+`stats_summary` (phase 6), `publish_saved` (phase 7). Planned
 signatures: plan §9.

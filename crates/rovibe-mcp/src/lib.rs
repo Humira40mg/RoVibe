@@ -436,14 +436,19 @@ Returns the best matches with their file, previews, duration, Roblox ids and `co
     }
 
     #[tool(
-        description = "Full record of one asset: file, previews, metadata, how it was made, games, Roblox uploads."
+        description = "Full record of one asset: file, previews, metadata, how it was made, games, Roblox uploads, and the memory notes that use it."
     )]
     fn assets_get(&self, Parameters(a): Parameters<AssetIdArgs>) -> Result<String, String> {
         let ctx = self
             .ctx
             .lock()
             .map_err(|_| "internal lock poisoned".to_string())?;
-        to_text(&assets::get(&ctx.db, a.id).map_err(err)?)
+        let asset = assets::get(&ctx.db, a.id).map_err(err)?;
+        let mut v = serde_json::to_value(&asset).map_err(|e| e.to_string())?;
+        v["memory_notes"] =
+            serde_json::to_value(memory::notes_using_asset(&ctx.db, a.id).unwrap_or_default())
+                .map_err(|e| e.to_string())?;
+        to_text(&v)
     }
 
     #[tool(

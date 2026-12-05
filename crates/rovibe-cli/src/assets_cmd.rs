@@ -355,10 +355,23 @@ pub fn assets_cmd(c: AssetsCmd, json: bool) -> anyhow::Result<()> {
         }
         AssetsCmd::Get { id } => {
             let a = assets::get(db, id)?;
+            let notes = rovibe_core::memory::notes_using_asset(db, id).unwrap_or_default();
             if json {
-                return print_json(&a);
+                let mut v = serde_json::to_value(&a)?;
+                v["memory_notes"] = serde_json::to_value(&notes)?;
+                return print_json(&v);
             }
             print_asset(&a);
+            if !notes.is_empty() {
+                println!(
+                    "memory notes: {}",
+                    notes
+                        .iter()
+                        .map(|n| n.path.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
             Ok(())
         }
         AssetsCmd::Import {

@@ -7,6 +7,7 @@
 mod app;
 mod assets_page;
 mod dialogs;
+mod memory_page;
 mod palette;
 mod studio_page;
 mod terminals;

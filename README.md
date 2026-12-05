@@ -13,6 +13,9 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 - **Asset library** — your personal Toolbox: 3D models, SFX, music, voices, textures, VFX and animation
   recipes, with previews, in-app playback and full-text search. Generation tools check the library first,
   so agents reuse what you already have instead of regenerating it.
+- **Game memory** — an Obsidian-compatible Markdown vault of each game's systems, script modules (with their
+  `require` graph), decisions and lessons, written by you and by agents. Agents search it before building
+  something and are briefed from it when they start.
 - **Game stats** — your own history of Roblox Open Cloud analytics (home bounce rate, D1/D7/D30 retention,
   playtime, traffic sources) with annotated charts.
 - **Publishing stays human** — agents can only upload *Saved* versions that players never see.
@@ -29,8 +32,8 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 
 ## Status
 
-**Phase 4 of 7 (agents) is in progress**; phases 1 (foundation), 2 (locks and Studio) and 3 (assets and gateway)
-are done:
+**Phase 5 of 7 (game memory) is in progress**; phases 1 (foundation), 2 (locks and Studio), 3 (assets and gateway)
+and 4 (agents) are done:
 - environments, game registry, SQLite with migrations, the `rovibe` CLI (`--json` everywhere), the window with its
   layout, command palette and embedded terminals;
 - Studio and GPU locks shared by agents (FIFO queue, expiry, hard cap, freed when the agent's session ends),
@@ -42,7 +45,10 @@ are done:
   what already exists;
 - agents: Claude Code background sessions started per game, their state in the sidebar (working, waiting for you,
   done, failed) from Claude Code hooks, sessions opened in tabs, desktop notifications, and four sub-agents
-  (checker, playtester, 3D artist, audio).
+  (checker, playtester, 3D artist, audio);
+- game memory: a Markdown vault (Obsidian-compatible) indexed in SQLite with full-text search, links and backlinks,
+  a module map of each game's code, MCP tools for agents, a briefing at the start of each agent session, and a
+  Memory page with a graph of each note's neighbourhood.
 
 The roadmap is in [`docs/PLAN.md`](docs/PLAN.md); measurements are in [`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md).
 
@@ -85,10 +91,14 @@ claude mcp add --scope user rovibe-gateway -- "$(command -v rovibe)" gateway
 rovibe agent start --game my-game --task "Add a daily reward"   # a Claude Code background session
 rovibe agent list                                              # working / waiting / done / failed
 rovibe agent attach my-game-1                                  # open it (it keeps running when you leave)
+
+rovibe memory scan --game my-game                  # one note per script module, with its require links
+rovibe memory search daily reward                  # systems, decisions, lessons of every game
+rovibe memory write "Daily Rewards" --game my-game --kind system --body "7-day streak, DataStore Rewards…"
 ```
 
 See [`docs/ADD_GAME.md`](docs/ADD_GAME.md), [`docs/STUDIO.md`](docs/STUDIO.md), [`docs/ASSETS.md`](docs/ASSETS.md),
-[`docs/GATEWAY.md`](docs/GATEWAY.md), [`docs/ADD_AGENT.md`](docs/ADD_AGENT.md) and
+[`docs/GATEWAY.md`](docs/GATEWAY.md), [`docs/ADD_AGENT.md`](docs/ADD_AGENT.md), [`docs/MEMORY.md`](docs/MEMORY.md) and
 [`docs/MCP_TOOLS.md`](docs/MCP_TOOLS.md).
 
 ## Keyboard
@@ -99,7 +109,7 @@ See [`docs/ADD_GAME.md`](docs/ADD_GAME.md), [`docs/STUDIO.md`](docs/STUDIO.md), 
 | Ctrl+Shift+A | new agent on the selected game |
 | Ctrl+Shift+T / Ctrl+Shift+W | open a shell in the selected game's folder / close the tab (an agent keeps running) |
 | Alt+1…9, Ctrl+PgUp / PgDn | switch terminal |
-| Ctrl+1…5 | Agents, Assets, Stats, Studio & locks, MCP Control |
+| Ctrl+1…6 | Agents, Assets, Memory, Stats, Studio & locks, MCP Control |
 | Ctrl+Shift+C / Ctrl+Shift+V | copy / paste in the terminal |
 | Ctrl++ / Ctrl+- / Ctrl+0 | terminal zoom |
 | Ctrl+Shift+N | new game |

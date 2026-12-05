@@ -15,6 +15,7 @@ use rovibe_core::{Ctx, games};
 
 use crate::assets_page::AssetsPage;
 use crate::dialogs::{self, Shared};
+use crate::memory_page::MemoryPage;
 use crate::palette::{Command, Palette};
 use crate::studio_page::{StudioAction, StudioPage, run_rovibe};
 use crate::terminals::Terminals;
@@ -47,6 +48,7 @@ pub struct App {
     toasts: adw::ToastOverlay,
     studio: StudioPage,
     assets: Rc<AssetsPage>,
+    memory: Rc<MemoryPage>,
     /// Library state shown by the Assets page (count, last change), to reload it only when it changed.
     assets_sig: Cell<(i64, i64, i64)>,
     /// A refresh is already scheduled (debounce of database change events, or the minute tick).
@@ -61,9 +63,10 @@ pub struct App {
     _db_monitors: Vec<gio::FileMonitor>,
 }
 
-const PAGES: [(&str, &str, &str); 5] = [
+const PAGES: [(&str, &str, &str); 6] = [
     ("agents", "Agents", "utilities-terminal-symbolic"),
     ("assets", "Assets", "folder-pictures-symbolic"),
+    ("memory", "Memory", "x-office-document-symbolic"),
     ("stats", "Stats", "x-office-spreadsheet-symbolic"),
     ("studio", "Studio & locks", "system-lock-screen-symbolic"),
     ("mcp", "MCP Control", "network-server-symbolic"),
@@ -138,24 +141,18 @@ impl App {
             Some("empty"),
         );
         agents_stack.add_named(&terminals.notebook, Some("tabs"));
-        let later = [
-            (
-                "Asset library",
-                "Phase 3: search, previews, sound playback, link to games.",
-                "folder-pictures-symbolic",
-            ),
-            (
+        let later = |name: &str| match name {
+            "stats" => (
                 "Game stats",
-                "Phase 5: bounce rate, retention, playtime and traffic sources, with your own history.",
+                "Phase 6: bounce rate, retention, playtime and traffic sources, with your own history.",
                 "x-office-spreadsheet-symbolic",
             ),
-            ("", "", ""),
-            (
+            _ => (
                 "MCP Control",
-                "Phase 6: RoVibe's MCP gateway, servers, logs, free VRAM, add a server from a folder.",
+                "Phase 7: RoVibe's MCP gateway, servers, logs, free VRAM, add a server from a folder.",
                 "network-server-symbolic",
             ),
-        ];
+        };
         // The Studio page's buttons reach the App once it exists.
         let app_cell: Rc<RefCell<std::rc::Weak<App>>> = Rc::new(RefCell::new(std::rc::Weak::new()));
         let cell = app_cell.clone();
@@ -173,6 +170,15 @@ impl App {
                 }
             }),
         );
+        let cell = app_cell.clone();
+        let memory = MemoryPage::new(
+            ctx.clone(),
+            Rc::new(move |m: &str| {
+                if let Some(app) = cell.borrow().upgrade() {
+                    app.toast(m);
+                }
+            }),
+        );
         for (i, (name, title, icon)) in PAGES.iter().enumerate() {
             let child: gtk::Widget = if i == 0 {
                 agents_stack.clone().upcast()
@@ -180,8 +186,10 @@ impl App {
                 studio.root.clone()
             } else if *name == "assets" {
                 assets.root.clone()
+            } else if *name == "memory" {
+                memory.root.clone()
             } else {
-                let (t, d, ic) = later[i - 1];
+                let (t, d, ic) = later(name);
                 placeholder(t, d, ic)
             };
             stack.add_titled_with_icon(&child, Some(name), title, icon);
@@ -306,6 +314,7 @@ impl App {
             toasts,
             studio,
             assets,
+            memory,
             assets_sig: Cell::new((-1, -1, -1)),
             refresh_pending: Cell::new(false),
             tick_pending: Cell::new(false),
@@ -317,6 +326,7 @@ impl App {
         });
         *app_cell.borrow_mut() = Rc::downgrade(&a);
         a.assets.set_window(&a.window);
+        a.memory.set_window(&a.window);
         for m in &a._db_monitors {
             let me = Rc::downgrade(&a);
             m.connect_changed(move |_, _, _, _| {
@@ -350,6 +360,9 @@ impl App {
                 a.stack.set_visible_child_name(&p);
             }
         }
+        if let Ok(n) = std::env::var("ROVIBE_MEMORY_NOTE") {
+            a.memory.open_note(&n);
+        }
         Ok(a)
     }
 
@@ -375,6 +388,7 @@ impl App {
             if let Some(SideRow::Game(s)) = me.side_rows.borrow().get(row.index() as usize) {
                 if !s.is_empty() {
                     *me.selected_game.borrow_mut() = Some(s.clone());
+                    me.memory.set_game(Some(s));
                 }
             }
         });
@@ -718,6 +732,7 @@ impl App {
         self.refresh_status();
         self.after_status();
         self.refresh_assets();
+        self.memory.env_changed();
     }
 
     /// Reloads the Assets page only when the library changed (database events are frequent).

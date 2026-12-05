@@ -749,7 +749,8 @@ fn brief(g: &Game, name: &str) -> String {
          may work on other games at the same time. Use the `rovibe` MCP tools: game_show for this game's \
          folders and ids; take the `studio` lock before any Roblox Studio call and the `gpu` lock before \
          GPU-heavy generation, and release them when done; search the asset library (assets_search) before \
-         making any sound, texture or model. Call the tool mcp__rovibe__agent_status (state waiting + note) when you are blocked on something only the \
+         making any sound, texture or model; search the game memory (memory_search) before building a system, \
+         and record what you built, where and why (memory_write) when you finish. Call the tool mcp__rovibe__agent_status (state waiting + note) when you are blocked on something only the \
          user can do. Never publish to players.",
         g.name, g.slug
     )

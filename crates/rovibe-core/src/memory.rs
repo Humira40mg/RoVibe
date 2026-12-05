@@ -743,6 +743,48 @@ pub struct Query {
     pub limit: usize,
 }
 
+/// One line of a note's text for result lists: no HTML comments (RoVibe's block markers), no
+/// heading marks, whitespace collapsed, at most ~160 characters.
+pub fn preview(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(a) = rest.find("<!--") {
+        out.push_str(&rest[..a]);
+        rest = match rest[a..].find("-->") {
+            Some(b) => &rest[a + b + 3..],
+            None => "",
+        };
+    }
+    out.push_str(rest);
+    // [[path|Label]] reads as Label, [[folder/Title]] as Title.
+    let mut plain = String::new();
+    let mut rest = out.as_str();
+    while let Some(a) = rest.find("[[") {
+        let Some(len) = rest[a + 2..].find("]]") else {
+            break;
+        };
+        plain.push_str(&rest[..a]);
+        let inner = &rest[a + 2..a + 2 + len];
+        let label = match inner.split_once('|') {
+            Some((_, l)) => l,
+            None => inner.rsplit('/').next().unwrap_or(inner),
+        };
+        plain.push_str(label);
+        rest = &rest[a + 4 + len..];
+    }
+    plain.push_str(rest);
+    let words: Vec<&str> = plain
+        .split_whitespace()
+        .filter(|w| !w.chars().all(|c| c == '#'))
+        .collect();
+    let line = words.join(" ");
+    if line.chars().count() > 160 {
+        line.chars().take(160).collect::<String>() + "…"
+    } else {
+        line
+    }
+}
+
 /// Full-text search (title, tags, body); without words, the most recently updated notes.
 /// Index notes (lists of links) only come up when `kind` asks for them: they repeat every title.
 pub fn search(conn: &Connection, env: &Environment, q: &Query) -> anyhow::Result<Vec<Hit>> {
@@ -757,7 +799,7 @@ pub fn search(conn: &Connection, env: &Environment, q: &Query) -> anyhow::Result
     let base = "n.environment = ?1 AND (?2 IS NULL OR n.game = ?2) AND (?3 IS NULL OR n.kind = ?3)";
     let sql = if terms.is_empty() {
         format!(
-            "SELECT n.path, n.title, n.game, n.kind, n.updated, n.tags, substr(n.body, 1, 160) \
+            "SELECT n.path, n.title, n.game, n.kind, n.updated, n.tags, substr(n.body, 1, 600) \
              FROM memory_note n WHERE {base} ORDER BY coalesce(n.updated, '') DESC, n.mtime DESC LIMIT ?5"
         )
     } else {
@@ -778,10 +820,7 @@ pub fn search(conn: &Connection, env: &Environment, q: &Query) -> anyhow::Result
                 .split_whitespace()
                 .map(String::from)
                 .collect(),
-            snippet: r
-                .get::<_, Option<String>>(6)?
-                .unwrap_or_default()
-                .replace('\n', " "),
+            snippet: preview(&r.get::<_, Option<String>>(6)?.unwrap_or_default()),
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -1136,7 +1175,7 @@ pub fn refresh_game_index(
         if !p.starts_with(&prefix) || p == rel {
             continue;
         }
-        if p.starts_with(&format!("{prefix}modules/")) {
+        if p.starts_with(&format!("{prefix}modules/")) || p == format!("{prefix}Modules") {
             modules = true;
             continue;
         }
@@ -1210,10 +1249,16 @@ pub fn briefing(
     let mut out = String::new();
     if let Some(id) = find(conn, &env.name, &index_path(&g))? {
         let n = read_id(conn, cfg, id)?;
+        // The block markers mean nothing to an agent.
+        let body: Vec<&str> = n
+            .body
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("<!-- rovibe:"))
+            .collect();
         out.push_str(&format!(
             "## Game memory: {}\n\n{}\n",
             g.name,
-            n.body.trim()
+            body.join("\n").trim()
         ));
     }
     let mut st = conn.prepare(
@@ -1524,6 +1569,17 @@ pub(crate) mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn preview_is_one_clean_line() {
+        assert_eq!(
+            preview(
+                "<!-- rovibe:scan:begin (x) -->\n# Shop\n\nSells   boat skins.\n<!-- rovibe:scan:end -->"
+            ),
+            "Shop Sells boat skins."
+        );
+        assert!(preview(&"word ".repeat(100)).ends_with('…'));
     }
 
     #[test]

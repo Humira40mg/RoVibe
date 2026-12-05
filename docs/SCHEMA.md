@@ -14,7 +14,8 @@ Migrations live in `crates/rovibe-core/src/db.rs` (`MIGRATIONS`) and are applied
 | `asset`, `asset_fts`, `asset_game`, `asset_upload` | Asset library (files live in the environment's library folders), FTS5 index kept in sync by triggers, links to games, Roblox uploads and permission state | 3 |
 | `generation_override` | "Generate anyway" tickets of the anti-regeneration barrier | 3 |
 | `gateway_instance` | MCP servers started by `rovibe gateway` (pid + start time, VRAM), used by `liberer_vram` | 3 |
-| `stat_point`, `annotation` | Daily Open Cloud analytics values with their status (`Valid`, `Projected`, `NotStatisticallySignificant`); chart annotations | 5 |
+| `memory_note`, `memory_fts`, `memory_link` | Index of the game memory vault (the Markdown files are the source of truth): one row per note with its front matter and body, file mtime and size; FTS5 over title, tags and body (triggers); wikilinks with their resolved target (`dst`, NULL when no note matches yet) | 5 |
+| `stat_point`, `annotation` | Daily Open Cloud analytics values with their status (`Valid`, `Projected`, `NotStatisticallySignificant`); chart annotations | 6 |
 
 Migration 4 (phase 3) adds `asset.stored` (`0` = file indexed in place in a game folder, never deleted by
 RoVibe; `1` = copy owned by the library), an index on `asset.kind`, and makes `(asset_id, roblox_asset_id)` unique
@@ -23,6 +24,11 @@ in `asset_upload`.
 Migration 5 (phase 4) adds `agent.backend` (`claude-bg` or `tmux`), `agent.handle` (what `claude attach` or
 `tmux attach-session -t` take) and `agent.model`, makes agent names unique, and indexes `agent.game_id`.
 `agent.claude_session_id` is recorded by the first hook of the session (hooks name the agent with `--agent <id>`).
+
+Migration 6 (phase 5) adds the memory index. `memory_note.path` is the note's path in the vault without `.md`
+(unique per environment); `files` and `assets` are JSON arrays; `generated` marks notes written by the module scan.
+Notes are re-read when their mtime or size changes; `rovibe memory sync --rebuild` drops and rebuilds an
+environment's rows.
 
 The exact columns are in the migration source; `sqlite3 ~/.local/share/rovibe/rovibe.db .schema` prints them.
 

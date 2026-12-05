@@ -51,7 +51,7 @@ and `claude agents --json` is matched on it afterwards.
 | `--settings <file>` | status hooks (below) and the asset guard (`rovibe assets guard` before guarded generation tools) |
 | `--mcp-config <file>` | `rovibe` (and `rovibe-gateway` when servers are registered), only those not already registered in Claude Code (`agents.mcp = "auto"`) |
 | `--agents <json>` | RoVibe's sub-agents (below) |
-| `--append-system-prompt` | a short brief: game, agent name, locks, asset library (`agents.brief = false` to drop it) |
+| `--append-system-prompt` | a short brief: game, agent name, locks, asset library, game memory (`agents.brief = false` to drop it) |
 | `--model`, `--permission-mode` | from the dialog / flags, else `agents.model`, `agents.permission_mode` |
 
 Environment: `ROVIBE_GAME`, `ROVIBE_AGENT`, `ROVIBE_AGENT_ID`, `ROVIBE_AGENT_LABEL` (and `ROVIBE_HOME` when
@@ -67,7 +67,7 @@ and never fails the agent's turn. Informational events run asynchronously.
 
 | Hook event | New state |
 |---|---|
-| `SessionStart` | working (records the session id, the worktree, and the new id after `/clear`) |
+| `SessionStart` | working (records the session id, the worktree, and the new id after `/clear`); prints the game memory briefing as context ([MEMORY.md](MEMORY.md)), except on resume |
 | `UserPromptSubmit` | working |
 | `PermissionRequest` | waiting · `permission: <tool>` |
 | `PostToolUse`, `PostToolUseFailure` | working, if it was waiting |
