@@ -221,6 +221,9 @@ fn segments(expr: &str) -> Vec<String> {
         .collect()
 }
 
+/// Hint marking a `script.X` require (not a path word: those are alphanumeric).
+const CHILD: &str = "<child>";
+
 /// Like `luau_deps`, with the words of each require path (to tell same-named modules apart).
 fn luau_requires(src: &str) -> (Vec<(String, Vec<String>)>, Vec<String>) {
     let code = strip_comments_luau(src);
@@ -253,7 +256,11 @@ fn luau_requires(src: &str) -> (Vec<(String, Vec<String>)>, Vec<String>) {
         if let Some(s) = last_segment(&expr) {
             if s != "Parent" && !req.iter().any(|r| r.0 == s) {
                 let lower = s.to_lowercase();
-                let hints = segments(&expr)
+                let words = segments(&expr);
+                // `script.X`: a child of this script, which only a folder module (init) has.
+                let child = words.first().is_some_and(|w| w == "script")
+                    && words.get(1).is_some_and(|w| w != "parent");
+                let mut hints: Vec<String> = words
                     .into_iter()
                     .filter(|w| {
                         *w != lower
@@ -268,6 +275,9 @@ fn luau_requires(src: &str) -> (Vec<(String, Vec<String>)>, Vec<String>) {
                             .contains(&w.as_str())
                     })
                     .collect();
+                if child {
+                    hints.push(CHILD.to_string());
+                }
                 req.push((s, hints));
             }
         }
@@ -415,10 +425,17 @@ pub fn read_modules(code: &Path) -> anyhow::Result<(String, Vec<Module>, BTreeSe
                 )
             } else {
                 // Same name: prefer the one whose folders the require path names, then the closest.
+                let is_init =
+                    r.6.file_stem()
+                        .is_some_and(|s| s.to_string_lossy().starts_with("init"));
+                let child_only = hints.iter().any(|h| h == CHILD);
                 let cands: Vec<usize> = raw
                     .iter()
                     .enumerate()
                     .filter(|(j, x)| *j != i && x.0.eq_ignore_ascii_case(q))
+                    .filter(|(_, x)| {
+                        !child_only || (is_init && Path::new(&x.2).starts_with(&dir) && x.2 != r.2)
+                    })
                     .map(|(j, _)| j)
                     .collect();
                 cands.iter().copied().min_by_key(|j| {
@@ -705,6 +722,31 @@ return M
         let (req, api) = luau_deps(src);
         assert_eq!(req, ["Data", "Prices", "Util", "Knit", "Config"]);
         assert_eq!(api, ["M.buy", "M:open"]);
+    }
+
+    #[test]
+    fn script_children_only_for_folder_modules() {
+        let d = tempfile::tempdir().unwrap();
+        for (p, s) in [
+            (
+                "src/Util/init.luau",
+                "local H = require(script.Helpers)\nreturn {}\n",
+            ),
+            ("src/Util/Helpers.luau", "return {}\n"),
+            ("src/Store.luau", "return require(script.Helpers)\n"),
+            ("src/Helpers.luau", "return {}\n"),
+        ] {
+            let f = d.path().join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, s).unwrap();
+        }
+        let (_, mods, external) = read_modules(d.path()).unwrap();
+        let util = mods.iter().find(|m| m.name == "Util").unwrap();
+        assert_eq!(util.requires, ["Helpers (Util)"]);
+        // A plain file has no children: not its sibling.
+        let store = mods.iter().find(|m| m.name == "Store").unwrap();
+        assert!(store.requires.is_empty(), "{:?}", store.requires);
+        assert!(external.contains("Helpers"));
     }
 
     #[test]

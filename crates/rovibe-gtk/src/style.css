@@ -19,5 +19,5 @@
 .rv-tab-close { min-width: 16px; min-height: 16px; padding: 0; }
 .rv-note-link { padding: 2px 10px; min-height: 0; border-radius: 999px; font-size: smaller; }
 .rv-notes row { padding: 6px 10px; }
-.rv-note-body { font-size: 1.02em; }
+.rv-note-body { padding: 10px; }
 .rv-graph { background: alpha(currentColor, 0.03); border-radius: 8px; }

@@ -773,9 +773,22 @@ pub fn preview(text: &str) -> String {
         rest = &rest[a + 4 + len..];
     }
     plain.push_str(rest);
+    // A snippet can cut a link in half: clean what is left of it word by word.
+    let plain = plain.replace("**", "").replace('`', "");
     let words: Vec<&str> = plain
         .split_whitespace()
         .filter(|w| !w.chars().all(|c| c == '#'))
+        .map(|w| {
+            let opened = w.starts_with("[[");
+            let w = w.trim_start_matches("[[");
+            let w = w.split("]]").next().unwrap_or(w);
+            match w.split_once('|') {
+                Some((_, label)) => label,
+                None if opened => w.rsplit('/').next().unwrap_or(w),
+                None => w,
+            }
+        })
+        .filter(|w| !w.is_empty())
         .collect();
     let line = words.join(" ");
     if line.chars().count() > 160 {
@@ -859,8 +872,17 @@ pub fn related(
     let mut st_out =
         conn.prepare("SELECT dst FROM memory_link WHERE src = ?1 AND dst IS NOT NULL")?;
     let mut st_in = conn.prepare("SELECT src FROM memory_link WHERE dst = ?1")?;
+    let mut st_kind = conn.prepare("SELECT kind FROM memory_note WHERE id = ?1")?;
     while let Some(id) = queue.pop_front() {
         let d = dist[&id];
+        // Index notes link to everything of their game: shown, never walked through (nor their
+        // links to the other nodes drawn), or every neighbourhood would be the whole game.
+        if id != start {
+            let kind: Option<String> = st_kind.query_row([id], |r| r.get(0)).optional()?.flatten();
+            if kind.as_deref() == Some("index") {
+                continue;
+            }
+        }
         let outs: Vec<i64> = st_out
             .query_map([id], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
@@ -874,6 +896,15 @@ pub fn related(
         {
             if other == id {
                 continue;
+            }
+            if id != start {
+                let kind: Option<String> = st_kind
+                    .query_row([other], |r| r.get(0))
+                    .optional()?
+                    .flatten();
+                if kind.as_deref() == Some("index") {
+                    continue;
+                }
             }
             let known = dist.contains_key(&other);
             if !known && (d >= depth || dist.len() >= max_nodes) {
@@ -1132,6 +1163,9 @@ pub fn replace_block(body: &str, begin: &str, end: &str, content: &str) -> Strin
     }
 }
 
+/// Start of the sentence a new index note opens with (left out of agent briefings).
+const INDEX_INTRO: &str = "What agents and you know about this game:";
+
 /// Path of a game's index note: `<slug>/<Game Name>`.
 pub fn index_path(g: &crate::games::Game) -> String {
     format!("{}/{}", g.slug, clean_title(&g.name))
@@ -1156,7 +1190,7 @@ pub fn refresh_game_index(
             fm.set("game", FmValue::Scalar(g.slug.clone()));
             fm.set("kind", FmValue::Scalar("index".into()));
             let mut intro = format!(
-                "# {}\n\nWhat agents and you know about this game: its systems, decisions, lessons and modules. \
+                "# {}\n\n{INDEX_INTRO} its systems, decisions, lessons and modules. \
                  Write above or below the list; RoVibe keeps the list itself up to date.\n",
                 g.name
             );
@@ -1249,11 +1283,23 @@ pub fn briefing(
     let mut out = String::new();
     if let Some(id) = find(conn, &env.name, &index_path(&g))? {
         let n = read_id(conn, cfg, id)?;
-        // The block markers mean nothing to an agent.
-        let body: Vec<&str> = n
+        // Block markers, the title (already in the heading) and the intro written for people mean
+        // nothing to an agent; headings go one level under "Game memory".
+        let title = format!("# {}", g.name);
+        let body: Vec<String> = n
             .body
             .lines()
-            .filter(|l| !l.trim_start().starts_with("<!-- rovibe:"))
+            .filter(|l| {
+                let t = l.trim();
+                !t.starts_with("<!-- rovibe:") && t != title && !t.starts_with(INDEX_INTRO)
+            })
+            .map(|l| {
+                if l.starts_with('#') {
+                    format!("#{l}")
+                } else {
+                    l.to_string()
+                }
+            })
             .collect();
         out.push_str(&format!(
             "## Game memory: {}\n\n{}\n",
@@ -1467,7 +1513,11 @@ pub(crate) mod tests {
         let g = related(&conn, &env, "Data saving", 2, 50).unwrap();
         let paths: Vec<_> = g.nodes.iter().map(|n| n.note.path.as_str()).collect();
         assert_eq!(paths[0], "_shared/Data saving");
-        assert!(paths.contains(&"boat-race/Shop") && paths.contains(&"boat-race/Boat Race"));
+        assert!(paths.contains(&"boat-race/Shop"));
+        // Index notes are not walked through (they link to everything), except from themselves.
+        assert!(!paths.contains(&"boat-race/Boat Race"), "{paths:?}");
+        let g = related(&conn, &env, "boat-race/Boat Race", 1, 50).unwrap();
+        assert!(g.nodes.iter().any(|n| n.note.path == "boat-race/Shop"));
 
         // Append keeps the text; replace keeps the old version in history.
         write(
@@ -1580,6 +1630,10 @@ pub(crate) mod tests {
             "Shop Sells boat skins."
         );
         assert!(preview(&"word ".repeat(100)).ends_with('…'));
+        assert_eq!(
+            preview("…Rewards|Daily Rewards]] uses [[boat-race/modules/Da"),
+            "…Rewards|Daily Rewards]] uses Da".replace("…Rewards|Daily Rewards]]", "Daily Rewards")
+        );
     }
 
     #[test]

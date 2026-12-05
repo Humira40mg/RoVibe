@@ -43,6 +43,87 @@ fn display_body(body: &str) -> String {
         .to_string()
 }
 
+fn esc(s: &str) -> String {
+    glib::markup_escape_text(s).to_string()
+}
+
+/// Inline Markdown: `code`, **bold**, [[target|label]] links.
+fn inline_md(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(c) = rest.chars().next() {
+        if let Some(r) = rest.strip_prefix('`') {
+            if let Some(j) = r.find('`') {
+                out.push_str(&format!("<tt>{}</tt>", esc(&r[..j])));
+                rest = &r[j + 1..];
+                continue;
+            }
+        }
+        if let Some(r) = rest.strip_prefix("**") {
+            if let Some(j) = r.find("**") {
+                out.push_str(&format!("<b>{}</b>", inline_md(&r[..j])));
+                rest = &r[j + 2..];
+                continue;
+            }
+        }
+        if let Some(r) = rest.strip_prefix("[[") {
+            if let Some(j) = r.find("]]") {
+                let inner = &r[..j];
+                let (target, label) = match inner.split_once('|') {
+                    Some((t, l)) => (t, l),
+                    None => (inner, inner.rsplit('/').next().unwrap_or(inner)),
+                };
+                let target = target.split('#').next().unwrap_or(target).trim();
+                out.push_str(&format!(
+                    "<a href=\"note:{}\">{}</a>",
+                    esc(target),
+                    esc(label.trim())
+                ));
+                rest = &r[j + 2..];
+                continue;
+            }
+        }
+        out.push_str(&esc(&c.to_string()));
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
+/// A Markdown subset to Pango markup: headings, lists, code blocks, inline code, bold, wikilinks.
+fn md_to_pango(md: &str) -> String {
+    let mut lines = vec![];
+    let mut code = false;
+    for l in md.lines() {
+        let t = l.trim_start();
+        if t.starts_with("```") {
+            code = !code;
+            continue;
+        }
+        if code {
+            lines.push(format!("<tt>{}</tt>", esc(l)));
+            continue;
+        }
+        let level = t.chars().take_while(|c| *c == '#').count();
+        if (1..=6).contains(&level) && t[level..].starts_with(' ') {
+            let size = match level {
+                1 => "x-large",
+                2 => "large",
+                _ => "medium",
+            };
+            lines.push(format!(
+                "<span weight=\"bold\" size=\"{size}\">{}</span>",
+                inline_md(t[level..].trim())
+            ));
+        } else if let Some(item) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
+            let indent = "  ".repeat((l.len() - t.len()) / 2 + 1);
+            lines.push(format!("{indent}• {}", inline_md(item)));
+        } else {
+            lines.push(inline_md(l));
+        }
+    }
+    lines.join("\n")
+}
+
 pub struct MemoryPage {
     pub root: gtk::Widget,
     ctx: Shared,
@@ -610,16 +691,7 @@ impl MemoryPage {
             self.detail.append(&a);
         }
 
-        let text = gtk::TextView::new();
-        text.set_editable(false);
-        text.set_cursor_visible(false);
-        text.set_wrap_mode(gtk::WrapMode::WordChar);
-        text.set_top_margin(8);
-        text.set_bottom_margin(8);
-        text.set_left_margin(8);
-        text.set_right_margin(8);
-        text.add_css_class("rv-note-body");
-        self.fill_body(&text, &display_body(&n.body));
+        let text = self.body_label(&display_body(&n.body));
         let frame = gtk::Frame::new(None);
         frame.set_child(Some(&text));
         self.detail.append(&frame);
@@ -641,76 +713,38 @@ impl MemoryPage {
         }
     }
 
-    /// Writes the body with its [[wikilinks]] shown by their label, clickable.
-    fn fill_body(self: &Rc<Self>, text: &gtk::TextView, body: &str) {
-        let buf = text.buffer();
-        let mut targets: Vec<(gtk::TextTag, String)> = vec![];
-        let mut rest = body;
-        while let Some(a) = rest.find("[[") {
-            let Some(len) = rest[a + 2..].find("]]") else {
-                break;
-            };
-            let inner = &rest[a + 2..a + 2 + len];
-            let embed = a > 0 && rest[..a].ends_with('!');
-            let mut end = buf.end_iter();
-            buf.insert(&mut end, &rest[..a]);
-            if inner.contains('\n') || embed {
-                buf.insert(&mut end, &rest[a..a + 4 + len]);
-            } else {
-                let mut parts = inner.splitn(2, '|');
-                let target = parts
-                    .next()
-                    .unwrap_or("")
-                    .split('#')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                let label = parts.next().map(str::trim).unwrap_or(inner);
-                let tag = gtk::TextTag::builder()
-                    .underline(gtk::pango::Underline::Single)
-                    .foreground("#78aeed")
-                    .build();
-                buf.tag_table().add(&tag);
-                buf.insert_with_tags(&mut end, label, &[&tag]);
-                targets.push((tag, target));
-            }
-            rest = &rest[a + 4 + len..];
-        }
-        let mut end = buf.end_iter();
-        buf.insert(&mut end, rest);
-        if targets.is_empty() {
-            return;
-        }
-        let click = gtk::GestureClick::new();
+    /// The body as Pango markup (a Markdown subset), its [[wikilinks]] clickable.
+    fn body_label(self: &Rc<Self>, body: &str) -> gtk::Label {
+        let l = gtk::Label::new(None);
+        l.set_markup(&md_to_pango(body));
+        l.set_wrap(true);
+        l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        l.set_xalign(0.0);
+        l.set_yalign(0.0);
+        l.set_selectable(true);
+        l.add_css_class("rv-note-body");
         let me = Rc::downgrade(self);
-        let tv = text.clone();
-        click.connect_released(move |_, _, x, y| {
-            let (bx, by) =
-                tv.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
-            let Some(it) = tv.iter_at_location(bx, by) else {
-                return;
+        l.connect_activate_link(move |_, uri| {
+            let Some(target) = uri.strip_prefix("note:") else {
+                return glib::Propagation::Proceed; // a web link: the default handler opens it
             };
-            let hit = it.tags().iter().find_map(|t| {
-                targets
-                    .iter()
-                    .find(|(tag, _)| tag == t)
-                    .map(|x| x.1.clone())
-            });
-            if let (Some(target), Some(me)) = (hit, me.upgrade()) {
-                let found = {
-                    let ctx = me.ctx.borrow();
-                    me.env()
-                        .and_then(|e| memory::find(&ctx.db, &e.name, &target).ok().flatten())
-                };
-                if found.is_some() {
-                    glib::idle_add_local_once(move || me.show(&target));
-                } else {
-                    (me.toast)(&format!("No note « {target} » yet"));
-                }
+            let Some(me) = me.upgrade() else {
+                return glib::Propagation::Stop;
+            };
+            let found = {
+                let ctx = me.ctx.borrow();
+                me.env()
+                    .and_then(|e| memory::find(&ctx.db, &e.name, target).ok().flatten())
+            };
+            if found.is_some() {
+                let t = target.to_string();
+                glib::idle_add_local_once(move || me.show(&t));
+            } else {
+                (me.toast)(&format!("No note « {target} » yet"));
             }
+            glib::Propagation::Stop
         });
-        text.add_controller(click);
+        l
     }
 
     /// The note in the middle, the notes it links to or that link to it around it.
@@ -761,13 +795,17 @@ impl MemoryPage {
                 gtk::cairo::FontWeight::Normal,
             );
             cr.set_font_size(11.0);
-            for (n, (x, y, _)) in g.nodes.iter().zip(&pos) {
+            for (i, (n, (x, y, _))) in g.nodes.iter().zip(&pos).enumerate() {
                 let (rr, gg, bb) = kind_color(n.note.kind.as_deref());
                 cr.set_source_rgb(rr, gg, bb);
                 let size = if n.distance == 0 { 8.0 } else { 5.5 };
                 cr.arc(*x, *y, size, 0.0, std::f64::consts::TAU);
                 let _ = cr.fill();
-                let label: String = n.note.title.chars().take(26).collect();
+                let label: String = if n.note.title.chars().count() > 20 {
+                    n.note.title.chars().take(19).collect::<String>() + "…"
+                } else {
+                    n.note.title.clone()
+                };
                 cr.set_source_rgba(
                     fg.red() as f64,
                     fg.green() as f64,
@@ -777,7 +815,13 @@ impl MemoryPage {
                 if let Ok(ext) = cr.text_extents(&label) {
                     let tx =
                         (x - ext.width() / 2.0).clamp(2.0, (w as f64 - ext.width() - 2.0).max(2.0));
-                    cr.move_to(tx, y + size + 13.0);
+                    // Every other label above its dot: neighbours on the ring stay readable.
+                    let ty = if i % 2 == 0 {
+                        y + size + 13.0
+                    } else {
+                        y - size - 5.0
+                    };
+                    cr.move_to(tx, ty);
                     let _ = cr.show_text(&label);
                 }
             }
@@ -870,6 +914,19 @@ impl MemoryPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markdown_to_markup() {
+        let m = md_to_pango(
+            "### `src/a.luau`\n**Requires:** [[g/modules/Data|Data]], [[Economy]] & <x>\n- one\n```\nlocal a = b < c\n```",
+        );
+        assert_eq!(
+            m,
+            "<span weight=\"bold\" size=\"medium\"><tt>src/a.luau</tt></span>\n\
+             <b>Requires:</b> <a href=\"note:g/modules/Data\">Data</a>, <a href=\"note:Economy\">Economy</a> &amp; &lt;x&gt;\n\
+             \x20\x20• one\n<tt>local a = b &lt; c</tt>"
+        );
+    }
 
     #[test]
     fn body_hides_markers() {

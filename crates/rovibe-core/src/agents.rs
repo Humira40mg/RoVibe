@@ -562,6 +562,21 @@ pub fn guard_hook(cfg: &Config, rovibe: &Path) -> Value {
 /// The agent's identity travels here and in the hook commands, never in the environment of the
 /// `claude` process RoVibe runs: Claude Code's background daemon keeps the environment of whoever
 /// started it and pre-forks spare sessions with it, so another session could inherit it.
+/// RoVibe tools an agent may call without asking: they read, or write only to the game memory and the
+/// agent's own state. Locks, `studio_switch` and asset changes still ask (permission mode permitting).
+pub const ROVIBE_ALLOWED: [&str; 10] = [
+    "game_list",
+    "game_show",
+    "lock_status",
+    "assets_search",
+    "assets_get",
+    "agent_status",
+    "memory_search",
+    "memory_read",
+    "memory_related",
+    "memory_write",
+];
+
 pub fn session_settings(
     cfg: &Config,
     rovibe: &Path,
@@ -597,6 +612,7 @@ pub fn session_settings(
     let sync = json!([{ "hooks": [{ "type": "command", "command": cmd, "timeout": 5 }] }]);
     json!({
         "env": env,
+        "permissions": { "allow": ROVIBE_ALLOWED.iter().map(|t| format!("mcp__rovibe__{t}")).collect::<Vec<_>>() },
         "hooks": {
             "SessionStart": sync,
             "UserPromptSubmit": quick(None),
@@ -1730,6 +1746,13 @@ mod tests {
         );
         assert_eq!(s["env"]["ROVIBE_AGENT_ID"], a.id.to_string());
         assert_eq!(s["env"]["ROVIBE_GAME"], "boat-race");
+        let allow = s["permissions"]["allow"].as_array().unwrap();
+        assert!(allow.iter().any(|t| t == "mcp__rovibe__memory_search"));
+        assert!(
+            !allow
+                .iter()
+                .any(|t| t == "mcp__rovibe__studio_switch" || t == "mcp__rovibe__lock_acquire")
+        );
         let guard = s["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
             .as_str()
             .unwrap();

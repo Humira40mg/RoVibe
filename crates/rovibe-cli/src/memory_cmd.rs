@@ -346,10 +346,14 @@ pub fn memory_cmd(c: MemoryCmd, json: bool) -> anyhow::Result<()> {
             if json {
                 return print_json(&r);
             }
-            println!(
-                "{} added, {} updated, {} removed",
-                r.added, r.updated, r.removed
-            );
+            if rebuild {
+                println!("{} notes indexed", r.added);
+            } else {
+                println!(
+                    "{} added, {} updated, {} removed",
+                    r.added, r.updated, r.removed
+                );
+            }
             Ok(())
         }
         MemoryCmd::Briefing { game } => {
