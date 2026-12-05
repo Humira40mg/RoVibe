@@ -1,4 +1,5 @@
 target/
+proto/*/target/
 *.db
 *.db-wal
 *.db-shm

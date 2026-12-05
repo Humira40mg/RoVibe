@@ -1,0 +1,22 @@
+# Database schema
+
+SQLite file: `~/.local/share/rovibe/rovibe.db`, WAL mode, `foreign_keys = ON`, 5 s busy timeout.
+Migrations live in `crates/rovibe-core/src/db.rs` (`MIGRATIONS`) and are applied in order on every open;
+`PRAGMA user_version` records how many ran. A released migration is never edited: new ones are appended.
+
+| Table | Purpose | Phase |
+|---|---|---|
+| `game` | Game registry: slug, name, environment, `folder_name` (the `{game}` of folder templates), per-game folder overrides (JSON), repo, universe/place ids, world file, notes | 1 |
+| `journal` | Every action on games, Studio, locks and uploads: time, actor (`user`, `system`, `agent:<id>`), action, JSON detail | 1 |
+| `agent` | Agent sessions (Claude Code background sessions): game, task, state, waiting reason, last message | 4 |
+| `lock`, `lock_queue` | `studio` / `gpu` locks: holder, owner pid + `/proc` start time, expiry, hard cap, systemd timer unit; FIFO queue | 2 |
+| `studio_session`, `world_backup` | What Studio has open and for whom; timestamped world backups | 2 |
+| `asset`, `asset_fts`, `asset_game`, `asset_upload` | Asset library (files live in the environment's library folders), FTS5 index kept in sync by triggers, links to games, Roblox uploads and permission state | 3 |
+| `generation_override` | "Generate anyway" tickets of the anti-regeneration barrier | 3 |
+| `gateway_instance` | MCP servers started by `rovibe gateway` (pid + start time, VRAM), used by `liberer_vram` | 3 |
+| `stat_point`, `annotation` | Daily Open Cloud analytics values with their status (`Valid`, `Projected`, `NotStatisticallySignificant`); chart annotations | 5 |
+
+The exact columns are in the migration source; `sqlite3 ~/.local/share/rovibe/rovibe.db .schema` prints them.
+
+Configuration is not in the database: environments, agent settings, the Studio launcher and gateway servers are in
+`~/.config/rovibe/config.toml`. API keys are in neither (system keyring).

@@ -1,0 +1,21 @@
+[package]
+name = "rovibe-cli"
+description = "The `rovibe` command: every RoVibe action from the shell, plus `rovibe mcp`. No GUI dependency."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "rovibe"
+path = "src/main.rs"
+
+[dependencies]
+rovibe-core.workspace = true
+rovibe-mcp.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+clap = { version = "4.6", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3"

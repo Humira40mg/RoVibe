@@ -1,0 +1,295 @@
+//! SQLite in WAL mode. Several processes (window, CLI calls, one MCP server per agent) share the file;
+//! writers use `BEGIN IMMEDIATE` and a busy timeout instead of a daemon.
+
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::Context;
+use rusqlite::Connection;
+
+/// Schema migrations, applied in order. `PRAGMA user_version` stores how many have run.
+/// Never edit a released migration: append a new one.
+const MIGRATIONS: &[&str] = &[
+    // 1 — full schema of plan §4.
+    r#"
+CREATE TABLE game (
+  id INTEGER PRIMARY KEY,
+  slug TEXT UNIQUE NOT NULL,
+  name TEXT NOT NULL,
+  environment TEXT NOT NULL,
+  folder_name TEXT NOT NULL,            -- the {game} part of the environment's folder templates
+  folders TEXT,                         -- JSON: per-game folder overrides {"code": "/abs/path", …}
+  repo_path TEXT,
+  universe_id INTEGER,
+  place_id INTEGER,
+  world_path TEXT,
+  notes TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE agent (
+  id INTEGER PRIMARY KEY,
+  game_id INTEGER REFERENCES game(id) ON DELETE SET NULL,
+  claude_session_id TEXT UNIQUE,
+  name TEXT, task TEXT, cwd TEXT, worktree TEXT,
+  state TEXT NOT NULL DEFAULT 'working'
+    CHECK (state IN ('working','waiting','done','blocked','failed','stopped')),
+  waiting_for TEXT, last_message TEXT,
+  started_at INTEGER, updated_at INTEGER, ended_at INTEGER
+);
+
+CREATE TABLE lock (
+  resource TEXT PRIMARY KEY CHECK (resource IN ('studio','gpu')),
+  holder_agent INTEGER REFERENCES agent(id) ON DELETE SET NULL,
+  holder_label TEXT NOT NULL,
+  game_id INTEGER REFERENCES game(id) ON DELETE SET NULL,
+  owner_pid INTEGER NOT NULL,
+  owner_starttime INTEGER NOT NULL,
+  acquired_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  max_until INTEGER NOT NULL,
+  timer_unit TEXT
+);
+
+CREATE TABLE lock_queue (
+  id INTEGER PRIMARY KEY,
+  resource TEXT NOT NULL CHECK (resource IN ('studio','gpu')),
+  holder_label TEXT NOT NULL,
+  holder_agent INTEGER,
+  game_id INTEGER,
+  owner_pid INTEGER,
+  owner_starttime INTEGER,
+  ttl_s INTEGER NOT NULL,
+  enqueued_at INTEGER NOT NULL
+);
+
+CREATE TABLE studio_session (
+  id INTEGER PRIMARY KEY,
+  game_id INTEGER REFERENCES game(id) ON DELETE SET NULL,
+  kind TEXT CHECK (kind IN ('world','scratch','cloud')),
+  file_path TEXT, studio_id TEXT,
+  opened_at INTEGER, closed_at INTEGER, outcome TEXT
+);
+
+CREATE TABLE world_backup (
+  id INTEGER PRIMARY KEY,
+  game_id INTEGER NOT NULL REFERENCES game(id) ON DELETE CASCADE,
+  path TEXT NOT NULL, size_bytes INTEGER, sha256 TEXT,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE asset (
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('model','sfx','music','voice','texture','image','vfx','animation')),
+  name TEXT NOT NULL,
+  description TEXT, keywords TEXT, style TEXT,
+  environment TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  sha256 TEXT UNIQUE NOT NULL,
+  original_path TEXT,
+  preview_paths TEXT,
+  duration_ms INTEGER, polycount INTEGER, width INTEGER, height INTEGER,
+  recipe TEXT,
+  license TEXT, origin_tool TEXT, origin_prompt TEXT, origin_seed TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE VIRTUAL TABLE asset_fts USING fts5(
+  name, description, keywords, style, origin_prompt,
+  content='asset', content_rowid='id',
+  tokenize = 'unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER asset_ai AFTER INSERT ON asset BEGIN
+  INSERT INTO asset_fts(rowid, name, description, keywords, style, origin_prompt)
+  VALUES (new.id, new.name, new.description, new.keywords, new.style, new.origin_prompt);
+END;
+CREATE TRIGGER asset_ad AFTER DELETE ON asset BEGIN
+  INSERT INTO asset_fts(asset_fts, rowid, name, description, keywords, style, origin_prompt)
+  VALUES ('delete', old.id, old.name, old.description, old.keywords, old.style, old.origin_prompt);
+END;
+CREATE TRIGGER asset_au AFTER UPDATE ON asset BEGIN
+  INSERT INTO asset_fts(asset_fts, rowid, name, description, keywords, style, origin_prompt)
+  VALUES ('delete', old.id, old.name, old.description, old.keywords, old.style, old.origin_prompt);
+  INSERT INTO asset_fts(rowid, name, description, keywords, style, origin_prompt)
+  VALUES (new.id, new.name, new.description, new.keywords, new.style, new.origin_prompt);
+END;
+
+CREATE TABLE asset_game (
+  asset_id INTEGER NOT NULL REFERENCES asset(id) ON DELETE CASCADE,
+  game_id INTEGER NOT NULL REFERENCES game(id) ON DELETE CASCADE,
+  PRIMARY KEY (asset_id, game_id)
+);
+
+CREATE TABLE asset_upload (
+  id INTEGER PRIMARY KEY,
+  asset_id INTEGER NOT NULL REFERENCES asset(id) ON DELETE CASCADE,
+  game_id INTEGER REFERENCES game(id) ON DELETE SET NULL,
+  universe_id INTEGER,
+  roblox_asset_id INTEGER NOT NULL,
+  permission TEXT NOT NULL DEFAULT 'unknown'
+    CHECK (permission IN ('unknown','granted','pending','not_needed')),
+  uploaded_at INTEGER
+);
+
+CREATE TABLE generation_override (
+  id INTEGER PRIMARY KEY,
+  tool TEXT, query TEXT,
+  justification TEXT NOT NULL,
+  agent TEXT,
+  created_at INTEGER NOT NULL,
+  used_at INTEGER
+);
+
+CREATE TABLE gateway_instance (       -- MCP servers started by `rovibe gateway` (plan §6.4)
+  id INTEGER PRIMARY KEY,
+  server TEXT NOT NULL,
+  pid INTEGER NOT NULL,
+  starttime INTEGER NOT NULL,
+  gateway_pid INTEGER NOT NULL,
+  vram_mb INTEGER,
+  started_at INTEGER NOT NULL,
+  stopped_at INTEGER
+);
+
+CREATE TABLE stat_point (
+  game_id INTEGER NOT NULL REFERENCES game(id) ON DELETE CASCADE,
+  metric TEXT NOT NULL,
+  day TEXT NOT NULL,
+  breakdown TEXT NOT NULL DEFAULT '',
+  value REAL,
+  status TEXT,
+  fetched_at INTEGER,
+  PRIMARY KEY (game_id, metric, day, breakdown)
+);
+
+CREATE TABLE annotation (
+  id INTEGER PRIMARY KEY,
+  game_id INTEGER REFERENCES game(id) ON DELETE CASCADE,
+  day TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('publish','ad_campaign','thumbnail','update','other')),
+  text TEXT
+);
+
+CREATE TABLE journal (
+  id INTEGER PRIMARY KEY,
+  at INTEGER NOT NULL,
+  actor TEXT NOT NULL,
+  game_id INTEGER,
+  action TEXT NOT NULL,
+  detail TEXT
+);
+CREATE INDEX journal_at ON journal(at);
+"#,
+];
+
+/// Opens the database, sets the connection pragmas and runs pending migrations.
+pub fn open(path: &Path) -> anyhow::Result<Connection> {
+    let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+    configure(&conn)?;
+    migrate(&conn)?;
+    Ok(conn)
+}
+
+/// In-memory database with the full schema (tests).
+pub fn open_in_memory() -> anyhow::Result<Connection> {
+    let conn = Connection::open_in_memory()?;
+    configure(&conn)?;
+    migrate(&conn)?;
+    Ok(conn)
+}
+
+fn configure(conn: &Connection) -> anyhow::Result<()> {
+    conn.busy_timeout(Duration::from_secs(5))?;
+    // journal_mode returns a row, so it cannot go through execute_batch on every SQLite build.
+    let _mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+    conn.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")?;
+    Ok(())
+}
+
+pub fn schema_version(conn: &Connection) -> anyhow::Result<usize> {
+    Ok(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize)
+}
+
+pub fn latest_version() -> usize {
+    MIGRATIONS.len()
+}
+
+fn migrate(conn: &Connection) -> anyhow::Result<()> {
+    let current = schema_version(conn)?;
+    if current > MIGRATIONS.len() {
+        anyhow::bail!(
+            "the database is at schema version {current} but this RoVibe only knows {}; update RoVibe",
+            MIGRATIONS.len()
+        );
+    }
+    for (i, sql) in MIGRATIONS.iter().enumerate().skip(current) {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(sql)
+            .with_context(|| format!("migration {}", i + 1))?;
+        tx.pragma_update(None, "user_version", (i + 1) as i64)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrates_and_reopens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let c = open(&path).unwrap();
+        assert_eq!(schema_version(&c).unwrap(), latest_version());
+        let mode: String = c
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+        drop(c);
+        let c = open(&path).unwrap(); // second open must not re-run migrations
+        assert_eq!(schema_version(&c).unwrap(), latest_version());
+    }
+
+    #[test]
+    fn fts_follows_asset_rows() {
+        let c = open_in_memory().unwrap();
+        c.execute(
+            "INSERT INTO asset (kind,name,description,environment,file_path,sha256,created_at,updated_at)
+             VALUES ('sfx','Porte grinçante','vieille porte en bois','e','/x.ogg','abc',0,0)",
+            [],
+        )
+        .unwrap();
+        let n: i64 = c
+            .query_row(
+                "SELECT count(*) FROM asset_fts WHERE asset_fts MATCH 'grincante'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "remove_diacritics must fold accents");
+        c.execute("UPDATE asset SET name='Door creak' WHERE sha256='abc'", [])
+            .unwrap();
+        let n: i64 = c
+            .query_row(
+                "SELECT count(*) FROM asset_fts WHERE asset_fts MATCH 'creak'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn lock_resources_are_constrained() {
+        let c = open_in_memory().unwrap();
+        let bad = c.execute(
+            "INSERT INTO lock (resource,holder_label,owner_pid,owner_starttime,acquired_at,expires_at,max_until)
+             VALUES ('printer','x',1,1,0,0,0)",
+            [],
+        );
+        assert!(bad.is_err());
+    }
+}

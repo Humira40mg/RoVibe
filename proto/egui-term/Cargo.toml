@@ -1,0 +1,19 @@
+[package]
+name = "egui-term"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Throw-away prototype: same window as RoVibe's (tabs of terminals) in egui, to compare memory and terminal quality."
+
+[workspace]
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow", "x11", "wayland", "default_fonts"] }
+egui_term = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

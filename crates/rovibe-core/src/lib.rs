@@ -1,0 +1,37 @@
+//! RoVibe core: everything that is not UI. This crate must never depend on a GUI library,
+//! because the `rovibe` CLI and the MCP server link it (see `tests/no_gui_libs.rs` in rovibe-cli).
+
+pub mod config;
+pub mod db;
+pub mod games;
+pub mod journal;
+pub mod paths;
+pub mod util;
+
+pub use config::Config;
+pub use paths::Paths;
+
+/// Everything a command needs: resolved paths, loaded config and an open database.
+pub struct Ctx {
+    pub paths: Paths,
+    pub config: Config,
+    pub db: rusqlite::Connection,
+}
+
+impl Ctx {
+    /// Opens (and migrates) the database and loads the config, creating defaults on first run.
+    pub fn open() -> anyhow::Result<Ctx> {
+        Self::open_with(Paths::from_env())
+    }
+
+    pub fn open_with(paths: Paths) -> anyhow::Result<Ctx> {
+        paths.ensure()?;
+        let config = Config::load_or_default(&paths.config_file())?;
+        let db = db::open(&paths.db_file())?;
+        Ok(Ctx { paths, config, db })
+    }
+
+    pub fn save_config(&self) -> anyhow::Result<()> {
+        self.config.save(&self.paths.config_file())
+    }
+}

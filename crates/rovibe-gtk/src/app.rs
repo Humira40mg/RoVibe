@@ -1,0 +1,759 @@
+//! Main window: sidebar (games and their terminals), tabbed main area, permanent status bar.
+//!
+//! ```text
+//! ┌ header: [env ▾]        Agents | Assets | Stats | Studio & locks | MCP Control        [≡] ┐
+//! │ sidebar: games ▸ terminals │ page                                                         │
+//! ├ status bar: env · Studio holder · GPU holder · queue ─────────────────────────────────────┤
+//! ```
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk::{gio, glib};
+use rovibe_core::{Ctx, games};
+
+use crate::dialogs::{self, Shared};
+use crate::palette::{Command, Palette};
+use crate::terminals::Terminals;
+
+enum SideRow {
+    Game(String),
+    Terminal(vte::Terminal),
+}
+
+pub struct App {
+    pub window: adw::ApplicationWindow,
+    ctx: Shared,
+    terminals: Terminals,
+    palette: Palette,
+    stack: adw::ViewStack,
+    agents_stack: gtk::Stack,
+    sidebar: gtk::ListBox,
+    side_rows: RefCell<Vec<SideRow>>,
+    env_model: gtk::StringList,
+    env_drop: gtk::DropDown,
+    syncing_env: Cell<bool>,
+    rebuilding_sidebar: Cell<bool>,
+    selected_game: RefCell<Option<String>>,
+    status_env: gtk::Label,
+    status_studio: gtk::Label,
+    status_gpu: gtk::Label,
+    status_queue: gtk::Label,
+    toasts: adw::ToastOverlay,
+}
+
+const PAGES: [(&str, &str, &str); 5] = [
+    ("agents", "Agents", "utilities-terminal-symbolic"),
+    ("assets", "Assets", "folder-pictures-symbolic"),
+    ("stats", "Stats", "x-office-spreadsheet-symbolic"),
+    ("studio", "Studio & locks", "system-lock-screen-symbolic"),
+    ("mcp", "MCP Control", "network-server-symbolic"),
+];
+
+// French AZERTY keyboards type digits with Shift: register the unshifted symbols too.
+const AZERTY_DIGITS: [&str; 9] = [
+    "ampersand",
+    "eacute",
+    "quotedbl",
+    "apostrophe",
+    "parenleft",
+    "minus",
+    "egrave",
+    "underscore",
+    "ccedilla",
+];
+
+fn placeholder(title: &str, text: &str, icon: &str) -> gtk::Widget {
+    adw::StatusPage::builder()
+        .title(title)
+        .description(text)
+        .icon_name(icon)
+        .build()
+        .upcast()
+}
+
+impl App {
+    pub fn build(app: &adw::Application) -> anyhow::Result<Rc<App>> {
+        let ctx: Shared = Rc::new(RefCell::new(Ctx::open()?));
+
+        // Header: environment picker, page switcher, menu.
+        let stack = adw::ViewStack::new();
+        let switcher = adw::ViewSwitcher::builder()
+            .stack(&stack)
+            .policy(adw::ViewSwitcherPolicy::Wide)
+            .build();
+        let header = adw::HeaderBar::new();
+        header.set_title_widget(Some(&switcher));
+        let env_model = gtk::StringList::new(&[]);
+        let env_drop = gtk::DropDown::builder()
+            .model(&env_model)
+            .tooltip_text("Environment")
+            .build();
+        header.pack_start(&env_drop);
+        let menu = gio::Menu::new();
+        menu.append(Some("Command palette"), Some("app.palette"));
+        menu.append(Some("New game…"), Some("app.add-game"));
+        menu.append(
+            Some("Import games from a folder…"),
+            Some("app.import-games"),
+        );
+        menu.append(Some("New environment…"), Some("app.add-env"));
+        menu.append(Some("Quit"), Some("app.quit"));
+        let menu_button = gtk::MenuButton::builder()
+            .icon_name("open-menu-symbolic")
+            .menu_model(&menu)
+            .build();
+        header.pack_end(&menu_button);
+
+        // Agents page: terminals, or a hint when there is none.
+        let terminals = Terminals::new();
+        let agents_stack = gtk::Stack::new();
+        agents_stack.add_named(
+            &placeholder(
+                "No terminal open",
+                "Ctrl+Shift+T opens a terminal in the selected game's folder.\n\
+                 Agent sessions (Claude Code in the background) arrive in phase 4.",
+                "utilities-terminal-symbolic",
+            ),
+            Some("empty"),
+        );
+        agents_stack.add_named(&terminals.notebook, Some("tabs"));
+        let later = [
+            (
+                "Asset library",
+                "Phase 3: search, previews, sound playback, link to games.",
+                "folder-pictures-symbolic",
+            ),
+            (
+                "Game stats",
+                "Phase 5: bounce rate, retention, playtime and traffic sources, with your own history.",
+                "x-office-spreadsheet-symbolic",
+            ),
+            (
+                "Studio and locks",
+                "Phase 2: who holds Studio and the GPU, the queue, and studio switch.",
+                "system-lock-screen-symbolic",
+            ),
+            (
+                "MCP Control",
+                "Phase 6: RoVibe's MCP gateway, servers, logs, free VRAM, add a server from a folder.",
+                "network-server-symbolic",
+            ),
+        ];
+        for (i, (name, title, icon)) in PAGES.iter().enumerate() {
+            let child: gtk::Widget = if i == 0 {
+                agents_stack.clone().upcast()
+            } else {
+                let (t, d, ic) = later[i - 1];
+                placeholder(t, d, ic)
+            };
+            stack.add_titled_with_icon(&child, Some(name), title, icon);
+        }
+
+        // Sidebar.
+        let sidebar = gtk::ListBox::new();
+        sidebar.add_css_class("navigation-sidebar");
+        sidebar.add_css_class("rv-sidebar");
+        let side_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .child(&sidebar)
+            .build();
+        let side_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        side_buttons.set_margin_start(6);
+        side_buttons.set_margin_end(6);
+        side_buttons.set_margin_bottom(6);
+        for (label, action, tip) in [
+            ("+ Game", "app.add-game", "Ctrl+Shift+N"),
+            ("+ Terminal", "app.new-terminal", "Ctrl+Shift+T"),
+        ] {
+            let b = gtk::Button::with_label(label);
+            b.set_action_name(Some(action));
+            b.set_tooltip_text(Some(tip));
+            b.add_css_class("flat");
+            b.set_hexpand(true);
+            side_buttons.append(&b);
+        }
+        let side = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        side.append(&side_scroll);
+        side.append(&side_buttons);
+        side.set_width_request(220);
+
+        let paned = gtk::Paned::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .start_child(&side)
+            .end_child(&stack)
+            .resize_start_child(false)
+            .shrink_start_child(false)
+            .position(240)
+            .build();
+
+        // Palette overlay above everything.
+        let palette = Palette::new();
+        let overlay = gtk::Overlay::new();
+        overlay.set_child(Some(&paned));
+        overlay.add_overlay(&palette.root);
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&overlay));
+
+        // Status bar.
+        let status = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        status.add_css_class("rv-statusbar");
+        let mk = || {
+            let l = gtk::Label::new(None);
+            l.set_xalign(0.0);
+            l
+        };
+        let (status_env, status_studio, status_gpu, status_queue) = (mk(), mk(), mk(), mk());
+        for l in [&status_env, &status_studio, &status_gpu, &status_queue] {
+            status.append(l);
+        }
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        status.append(&spacer);
+        let hint = gtk::Label::new(Some("Ctrl+Shift+K: commands"));
+        hint.add_css_class("dim-label");
+        status.append(&hint);
+
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&header);
+        view.set_content(Some(&toasts));
+        view.add_bottom_bar(&status);
+
+        let window = adw::ApplicationWindow::builder()
+            .application(app)
+            .title("RoVibe")
+            .default_width(1280)
+            .default_height(800)
+            .content(&view)
+            .build();
+
+        let a = Rc::new(App {
+            window,
+            ctx,
+            terminals,
+            palette,
+            stack,
+            agents_stack,
+            sidebar,
+            side_rows: RefCell::default(),
+            env_model,
+            env_drop,
+            syncing_env: Cell::new(false),
+            rebuilding_sidebar: Cell::new(false),
+            selected_game: RefCell::default(),
+            status_env,
+            status_studio,
+            status_gpu,
+            status_queue,
+            toasts,
+        });
+        a.wire(app);
+        a.refresh();
+        Ok(a)
+    }
+
+    fn wire(self: &Rc<Self>, app: &adw::Application) {
+        let me = self.clone();
+        self.terminals.connect_changed(move || {
+            me.agents_stack
+                .set_visible_child_name(if me.terminals.count() == 0 {
+                    "empty"
+                } else {
+                    "tabs"
+                });
+            me.refresh_sidebar();
+        });
+
+        // Selecting a game row (mouse or keyboard) makes it the target of new terminals.
+        let me = self.clone();
+        self.sidebar.connect_row_selected(move |_, row| {
+            let Some(row) = row else { return };
+            if me.rebuilding_sidebar.get() {
+                return;
+            }
+            if let Some(SideRow::Game(s)) = me.side_rows.borrow().get(row.index() as usize) {
+                if !s.is_empty() {
+                    *me.selected_game.borrow_mut() = Some(s.clone());
+                }
+            }
+        });
+        let me = self.clone();
+        self.sidebar.connect_row_activated(move |_, row| {
+            let i = row.index() as usize;
+            let kind = me.side_rows.borrow().get(i).map(|r| match r {
+                SideRow::Game(s) => Ok(s.clone()),
+                SideRow::Terminal(t) => Err(t.clone()),
+            });
+            match kind {
+                Some(Ok(slug)) => *me.selected_game.borrow_mut() = Some(slug),
+                Some(Err(t)) => {
+                    me.stack.set_visible_child_name("agents");
+                    me.terminals.select_terminal(&t);
+                }
+                None => {}
+            }
+        });
+
+        let me = self.clone();
+        self.env_drop.connect_selected_notify(move |d| {
+            if me.syncing_env.get() {
+                return;
+            }
+            let name = me.env_model.string(d.selected()).map(|s| s.to_string());
+            if let Some(n) = name {
+                me.use_env(&n);
+            }
+        });
+
+        // Re-read config and DB when the window comes back to the front (the CLI or agents may have changed
+        // them). Event-driven: nothing is polled while the window sits in the background.
+        let me = self.clone();
+        self.window.connect_is_active_notify(move |w| {
+            if w.is_active() {
+                me.reload_from_disk();
+            }
+        });
+
+        let me = self.clone();
+        self.palette.set_provider(move || me.commands());
+
+        self.install_actions(app);
+    }
+
+    fn action(
+        self: &Rc<Self>,
+        app: &adw::Application,
+        name: &str,
+        accels: &[&str],
+        f: impl Fn(&Rc<App>) + 'static,
+    ) {
+        let a = gio::SimpleAction::new(name, None);
+        let me = self.clone();
+        a.connect_activate(move |_, _| f(&me));
+        app.add_action(&a);
+        if !accels.is_empty() {
+            app.set_accels_for_action(&format!("app.{name}"), accels);
+        }
+    }
+
+    fn install_actions(self: &Rc<Self>, app: &adw::Application) {
+        self.action(app, "palette", &["<Ctrl><Shift>k"], |a| a.palette.toggle());
+        self.action(app, "new-terminal", &["<Ctrl><Shift>t"], |a| {
+            a.new_terminal(None)
+        });
+        self.action(app, "close-terminal", &["<Ctrl><Shift>w"], |a| {
+            a.terminals.close_current()
+        });
+        self.action(app, "next-terminal", &["<Ctrl>Page_Down"], |a| {
+            a.terminals.cycle(1)
+        });
+        self.action(app, "prev-terminal", &["<Ctrl>Page_Up"], |a| {
+            a.terminals.cycle(-1)
+        });
+        self.action(app, "copy", &["<Ctrl><Shift>c"], |a| a.terminals.copy());
+        self.action(app, "paste", &["<Ctrl><Shift>v"], |a| a.terminals.paste());
+        self.action(
+            app,
+            "zoom-in",
+            &["<Ctrl>plus", "<Ctrl>equal", "<Ctrl>KP_Add"],
+            |a| a.terminals.zoom(1.1),
+        );
+        self.action(
+            app,
+            "zoom-out",
+            &["<Ctrl>minus", "<Ctrl>KP_Subtract"],
+            |a| a.terminals.zoom(1.0 / 1.1),
+        );
+        self.action(app, "zoom-reset", &["<Ctrl>0", "<Ctrl>agrave"], |a| {
+            a.terminals.zoom(0.0)
+        });
+        self.action(app, "add-game", &["<Ctrl><Shift>n"], |a| {
+            let me = a.clone();
+            dialogs::add_game(
+                a.window.upcast_ref(),
+                a.ctx.clone(),
+                Rc::new(move || me.refresh()),
+            );
+        });
+        self.action(app, "add-env", &[], |a| {
+            let me = a.clone();
+            dialogs::add_environment(a.window.upcast_ref(), a.ctx.clone(), move || me.refresh());
+        });
+        self.action(app, "import-games", &[], |a| {
+            let me = a.clone();
+            dialogs::import_games(a.window.upcast_ref(), a.ctx.clone(), move |msg| {
+                me.toast(&msg);
+                me.refresh();
+            });
+        });
+        let w = self.window.clone();
+        self.action(app, "quit", &["<Ctrl><Shift>q"], move |_| w.close());
+
+        // Parameterised actions: terminal by index, page by name, environment, game.
+        let a = gio::SimpleAction::new("terminal", Some(glib::VariantTy::INT32));
+        let me = self.clone();
+        a.connect_activate(move |_, p| {
+            if let Some(i) = p.and_then(|v| v.get::<i32>()) {
+                me.stack.set_visible_child_name("agents");
+                me.terminals.select(i as usize);
+            }
+        });
+        app.add_action(&a);
+        for i in 1..=9 {
+            app.set_accels_for_action(
+                &format!("app.terminal({})", i - 1),
+                &[
+                    &format!("<Alt>{i}"),
+                    &format!("<Alt>{}", AZERTY_DIGITS[i - 1]),
+                ],
+            );
+        }
+
+        let a = gio::SimpleAction::new("page", Some(glib::VariantTy::STRING));
+        let me = self.clone();
+        a.connect_activate(move |_, p| {
+            if let Some(name) = p.and_then(|v| v.get::<String>()) {
+                me.stack.set_visible_child_name(&name);
+                if name == "agents" {
+                    if let Some(t) = me.terminals.current() {
+                        t.grab_focus();
+                    }
+                }
+            }
+        });
+        app.add_action(&a);
+        for (i, (name, _, _)) in PAGES.iter().enumerate() {
+            app.set_accels_for_action(
+                &format!("app.page('{name}')"),
+                &[
+                    &format!("<Ctrl>{}", i + 1),
+                    &format!("<Ctrl>{}", AZERTY_DIGITS[i]),
+                ],
+            );
+        }
+
+        let a = gio::SimpleAction::new("use-env", Some(glib::VariantTy::STRING));
+        let me = self.clone();
+        a.connect_activate(move |_, p| {
+            if let Some(n) = p.and_then(|v| v.get::<String>()) {
+                me.use_env(&n);
+            }
+        });
+        app.add_action(&a);
+
+        let a = gio::SimpleAction::new("terminal-in-game", Some(glib::VariantTy::STRING));
+        let me = self.clone();
+        a.connect_activate(move |_, p| {
+            if let Some(slug) = p.and_then(|v| v.get::<String>()) {
+                *me.selected_game.borrow_mut() = Some(slug.clone());
+                me.new_terminal(Some(slug));
+            }
+        });
+        app.add_action(&a);
+    }
+
+    fn commands(self: &Rc<Self>) -> Vec<Command> {
+        let mut c = vec![
+            Command::new("New terminal", "Ctrl+Shift+T", "app.new-terminal"),
+            Command::new("Close terminal", "Ctrl+Shift+W", "app.close-terminal"),
+            Command::new("Next terminal", "Ctrl+PgDn", "app.next-terminal"),
+            Command::new("Previous terminal", "Ctrl+PgUp", "app.prev-terminal"),
+            Command::new("New game…", "Ctrl+Shift+N", "app.add-game"),
+            Command::new("Import games from a folder…", "", "app.import-games"),
+            Command::new("New environment…", "", "app.add-env"),
+            Command::new("Zoom terminals in", "Ctrl++", "app.zoom-in"),
+            Command::new("Zoom terminals out", "Ctrl+-", "app.zoom-out"),
+            Command::new("Reset terminal zoom", "Ctrl+0", "app.zoom-reset"),
+            Command::new("Quit", "Ctrl+Shift+Q", "app.quit"),
+        ];
+        for (i, (name, title, _)) in PAGES.iter().enumerate() {
+            c.push(
+                Command::new(
+                    format!("Go to {title}"),
+                    format!("Ctrl+{}", i + 1),
+                    "app.page",
+                )
+                .with_target(name.to_string()),
+            );
+        }
+        let ctx = self.ctx.borrow();
+        for e in &ctx.config.environments {
+            c.push(
+                Command::new(format!("Use environment {}", e.name), "", "app.use-env")
+                    .with_target(e.name.clone()),
+            );
+        }
+        let env = ctx.config.default_environment().map(|e| e.name.clone());
+        if let Ok(list) = games::list(&ctx.db, env.as_deref()) {
+            for g in list {
+                c.push(
+                    Command::new(
+                        format!("New terminal in {}", g.name),
+                        "",
+                        "app.terminal-in-game",
+                    )
+                    .with_target(g.slug),
+                );
+            }
+        }
+        for (i, t) in self.terminals.tabs().iter().enumerate() {
+            let hint = if i < 9 {
+                format!("Alt+{}", i + 1)
+            } else {
+                String::new()
+            };
+            c.push(
+                Command::new(format!("Switch to {}", t.title), hint, "app.terminal")
+                    .with_target(i as i32),
+            );
+        }
+        c
+    }
+
+    fn toast(&self, msg: &str) {
+        self.toasts.add_toast(adw::Toast::new(msg));
+    }
+
+    fn use_env(self: &Rc<Self>, name: &str) {
+        {
+            let mut ctx = self.ctx.borrow_mut();
+            if ctx.config.active_environment.as_deref() == Some(name) {
+                return;
+            }
+            ctx.config.active_environment = Some(name.to_string());
+            if let Err(e) = ctx.save_config() {
+                drop(ctx);
+                self.toast(&format!("Cannot save the config: {e:#}"));
+                return;
+            }
+        }
+        *self.selected_game.borrow_mut() = None;
+        self.refresh();
+    }
+
+    fn reload_from_disk(self: &Rc<Self>) {
+        let reloaded = {
+            let mut ctx = self.ctx.borrow_mut();
+            match rovibe_core::Config::load_or_default(&ctx.paths.config_file()) {
+                Ok(cfg) if cfg != ctx.config => {
+                    ctx.config = cfg;
+                    true
+                }
+                Ok(_) => false,
+                Err(e) => {
+                    drop(ctx);
+                    self.toast(&format!("config.toml has an error: {e:#}"));
+                    false
+                }
+            }
+        };
+        let _ = reloaded;
+        self.refresh();
+    }
+
+    /// Rebuilds everything that shows data: environment picker, sidebar, status bar.
+    pub fn refresh(self: &Rc<Self>) {
+        let (names, active) = {
+            let ctx = self.ctx.borrow();
+            let names: Vec<String> = ctx
+                .config
+                .environments
+                .iter()
+                .map(|e| e.name.clone())
+                .collect();
+            (
+                names,
+                ctx.config.default_environment().map(|e| e.name.clone()),
+            )
+        };
+        self.syncing_env.set(true);
+        self.env_model.splice(
+            0,
+            self.env_model.n_items(),
+            &names.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        if let Some(i) = active
+            .as_ref()
+            .and_then(|a| names.iter().position(|n| n == a))
+        {
+            self.env_drop.set_selected(i as u32);
+        }
+        self.env_drop.set_visible(!names.is_empty());
+        self.syncing_env.set(false);
+        self.refresh_sidebar();
+        self.refresh_status();
+    }
+
+    fn refresh_sidebar(self: &Rc<Self>) {
+        self.rebuilding_sidebar.set(true);
+        while let Some(row) = self.sidebar.row_at_index(0) {
+            self.sidebar.remove(&row);
+        }
+        let mut rows = vec![];
+        let ctx = self.ctx.borrow();
+        let env = ctx.config.default_environment().map(|e| e.name.clone());
+        let list = games::list(&ctx.db, env.as_deref()).unwrap_or_default();
+        let tabs = self.terminals.tabs();
+
+        if env.is_none() {
+            let l = gtk::Label::new(Some(
+                "Create an environment to start:\nmenu ≡ › New environment…",
+            ));
+            l.set_wrap(true);
+            l.add_css_class("dim-label");
+            self.sidebar.append(&l);
+            rows.push(SideRow::Game(String::new()));
+        }
+        for g in &list {
+            let b = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            let name = gtk::Label::new(Some(&g.name));
+            name.set_xalign(0.0);
+            name.add_css_class("rv-game");
+            b.append(&name);
+            let sub = gtk::Label::new(Some(&g.slug));
+            sub.set_xalign(0.0);
+            sub.add_css_class("rv-slug");
+            b.append(&sub);
+            b.set_tooltip_text(Some(
+                "Select, then Ctrl+Shift+T to open a terminal in its folder",
+            ));
+            self.sidebar.append(&b);
+            rows.push(SideRow::Game(g.slug.clone()));
+            for t in tabs
+                .iter()
+                .filter(|t| t.game.as_deref() == Some(g.slug.as_str()))
+            {
+                rows.push(self.terminal_row(t));
+            }
+        }
+        let loose: Vec<_> = tabs
+            .iter()
+            .filter(|t| t.game.is_none() || !list.iter().any(|g| Some(&g.slug) == t.game.as_ref()))
+            .collect();
+        if !loose.is_empty() {
+            let l = gtk::Label::new(Some("Other terminals"));
+            l.set_xalign(0.0);
+            l.add_css_class("rv-game");
+            self.sidebar.append(&l);
+            rows.push(SideRow::Game(String::new()));
+            for t in loose {
+                rows.push(self.terminal_row(t));
+            }
+        }
+        // Keep the selected game highlighted (or select the first game).
+        let selected = self.selected_game.borrow().clone();
+        let pos = rows
+            .iter()
+            .position(|r| matches!(r, SideRow::Game(s) if Some(s) == selected.as_ref()))
+            .or_else(|| {
+                rows.iter()
+                    .position(|r| matches!(r, SideRow::Game(s) if !s.is_empty()))
+            });
+        *self.side_rows.borrow_mut() = rows;
+        drop(ctx);
+        self.sidebar.select_row(None::<&gtk::ListBoxRow>);
+        self.rebuilding_sidebar.set(false);
+        if let Some(i) = pos {
+            self.sidebar
+                .select_row(self.sidebar.row_at_index(i as i32).as_ref());
+        }
+    }
+
+    fn terminal_row(&self, t: &crate::terminals::TabInfo) -> SideRow {
+        let b = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        b.add_css_class("rv-agent");
+        let dot = gtk::Label::new(Some("●"));
+        dot.add_css_class("rv-dot-working");
+        let l = gtk::Label::new(Some(&t.title));
+        l.set_xalign(0.0);
+        l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        b.append(&dot);
+        b.append(&l);
+        self.sidebar.append(&b);
+        SideRow::Terminal(t.terminal.clone())
+    }
+
+    fn refresh_status(&self) {
+        let ctx = self.ctx.borrow();
+        let env = ctx.config.default_environment();
+        self.status_env.set_text(&match env {
+            Some(e) => format!(
+                "Env: {} ({})",
+                e.name,
+                rovibe_core::util::display_path(&e.root_path())
+            ),
+            None => "Env: none".into(),
+        });
+        let holder = |res: &str| -> String {
+            ctx.db
+                .query_row(
+                    "SELECT holder_label, expires_at FROM lock WHERE resource = ?1",
+                    [res],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+                )
+                .map(|(h, exp)| {
+                    format!(
+                        "{h} ({} min left)",
+                        ((exp - rovibe_core::util::now()).max(0) + 59) / 60
+                    )
+                })
+                .unwrap_or_else(|_| "free".into())
+        };
+        self.status_studio
+            .set_text(&format!("Studio: {}", holder("studio")));
+        self.status_gpu.set_text(&format!("GPU: {}", holder("gpu")));
+        let queued: i64 = ctx
+            .db
+            .query_row("SELECT count(*) FROM lock_queue", [], |r| r.get(0))
+            .unwrap_or(0);
+        self.status_queue.set_text(&if queued == 0 {
+            "Queue: empty".to_string()
+        } else {
+            format!("Queue: {queued}")
+        });
+    }
+
+    /// Opens a shell in the best folder of a game: code, else the game folder, else the environment root.
+    fn new_terminal(self: &Rc<Self>, game: Option<String>) {
+        let game = game
+            .or_else(|| self.selected_game.borrow().clone())
+            .filter(|s| !s.is_empty());
+        let (cwd, title) = {
+            let ctx = self.ctx.borrow();
+            let home = rovibe_core::util::home_dir();
+            match game
+                .as_deref()
+                .and_then(|s| games::find(&ctx.db, s).ok().flatten())
+            {
+                Some(g) => {
+                    let f = games::folders(&ctx.config, &g);
+                    let cwd = [f.get("code"), f.get("game")]
+                        .into_iter()
+                        .flatten()
+                        .find(|p| p.is_dir())
+                        .cloned()
+                        .or_else(|| {
+                            ctx.config
+                                .environment(&g.environment)
+                                .map(|e| e.root_path())
+                                .filter(|p| p.is_dir())
+                        })
+                        .unwrap_or(home);
+                    (cwd, format!("{} · shell", g.name))
+                }
+                None => (
+                    ctx.config
+                        .default_environment()
+                        .map(|e| e.root_path())
+                        .filter(|p| p.is_dir())
+                        .unwrap_or(home),
+                    "shell".to_string(),
+                ),
+            }
+        };
+        self.stack.set_visible_child_name("agents");
+        self.terminals.open(&title, &cwd, None, game);
+    }
+}

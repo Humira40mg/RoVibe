@@ -1,0 +1,441 @@
+//! Game registry (plan feature 1). Everything else hangs off a game.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use anyhow::{Context, bail};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::Serialize;
+
+use crate::config::{Config, Environment, FOLDER_KEYS};
+use crate::util::{now, slugify};
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Game {
+    pub id: i64,
+    pub slug: String,
+    pub name: String,
+    pub environment: String,
+    /// Name of the game's folder inside the environment (`{game}` in folder templates).
+    pub folder_name: String,
+    /// Per-game folder overrides (absolute paths), keyed like `Folders`.
+    pub folder_overrides: BTreeMap<String, String>,
+    pub repo_path: Option<String>,
+    pub universe_id: Option<i64>,
+    pub place_id: Option<i64>,
+    pub world_path: Option<String>,
+    pub notes: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// What `game add` accepts. Only `name` is required when the config has a default environment.
+#[derive(Debug, Clone, Default)]
+pub struct NewGame {
+    pub name: String,
+    pub slug: Option<String>,
+    pub environment: Option<String>,
+    /// Existing folder to adopt as the game folder. Inside the environment root it becomes the
+    /// `{game}` name; elsewhere it is stored as an absolute `game` override.
+    pub folder: Option<PathBuf>,
+    pub repo_path: Option<String>,
+    pub universe_id: Option<i64>,
+    pub place_id: Option<i64>,
+    pub world_path: Option<String>,
+    pub notes: Option<String>,
+}
+
+/// Partial update for `game edit`. `Some(None)` clears a field.
+#[derive(Debug, Clone, Default)]
+pub struct GameEdit {
+    pub name: Option<String>,
+    pub repo_path: Option<Option<String>>,
+    pub universe_id: Option<Option<i64>>,
+    pub place_id: Option<Option<i64>>,
+    pub world_path: Option<Option<String>>,
+    pub notes: Option<Option<String>>,
+    pub folder_overrides: Vec<(String, Option<String>)>,
+}
+
+const COLS: &str = "id, slug, name, environment, folder_name, folders, repo_path, universe_id, place_id, \
+                    world_path, notes, created_at, updated_at";
+
+fn from_row(r: &Row) -> rusqlite::Result<Game> {
+    let folders: Option<String> = r.get(5)?;
+    Ok(Game {
+        id: r.get(0)?,
+        slug: r.get(1)?,
+        name: r.get(2)?,
+        environment: r.get(3)?,
+        folder_name: r.get(4)?,
+        folder_overrides: folders
+            .and_then(|f| serde_json::from_str(&f).ok())
+            .unwrap_or_default(),
+        repo_path: r.get(6)?,
+        universe_id: r.get(7)?,
+        place_id: r.get(8)?,
+        world_path: r.get(9)?,
+        notes: r.get(10)?,
+        created_at: r.get(11)?,
+        updated_at: r.get(12)?,
+    })
+}
+
+fn overrides_json(o: &BTreeMap<String, String>) -> Option<String> {
+    if o.is_empty() {
+        None
+    } else {
+        serde_json::to_string(o).ok()
+    }
+}
+
+pub fn add(conn: &Connection, cfg: &Config, new: NewGame) -> anyhow::Result<Game> {
+    let name = new.name.trim().to_string();
+    if name.is_empty() {
+        bail!("a game needs a name");
+    }
+    let env = match &new.environment {
+        Some(e) => cfg.environment(e).with_context(|| format!("unknown environment « {e} »"))?,
+        None => cfg.default_environment().context(
+            "no environment given and no default one: create one with `rovibe env add <name> <root>` or pass --env",
+        )?,
+    };
+    let slug = match &new.slug {
+        Some(s) => slugify(s),
+        None => slugify(&name),
+    };
+    if slug.is_empty() {
+        bail!("cannot derive an identifier from « {name} »: pass --slug");
+    }
+    if find(conn, &slug)?.is_some() {
+        bail!("a game with identifier « {slug} » already exists");
+    }
+
+    let mut overrides = BTreeMap::new();
+    let folder_name = match &new.folder {
+        Some(folder) => adopt_folder(env, folder, &mut overrides)?,
+        None => name.clone(),
+    };
+    for (label, v) in [("universe id", new.universe_id), ("place id", new.place_id)] {
+        if let Some(v) = v {
+            if v <= 0 {
+                bail!("{label} must be a positive number");
+            }
+        }
+    }
+
+    let t = now();
+    conn.execute(
+        "INSERT INTO game (slug, name, environment, folder_name, folders, repo_path, universe_id, place_id,
+                           world_path, notes, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+        params![
+            slug,
+            name,
+            env.name,
+            folder_name,
+            overrides_json(&overrides),
+            new.repo_path,
+            new.universe_id,
+            new.place_id,
+            new.world_path,
+            new.notes,
+            t
+        ],
+    )?;
+    crate::journal::log(
+        conn,
+        "user",
+        Some(conn.last_insert_rowid()),
+        "game.add",
+        &serde_json::json!({ "slug": slug }),
+    )?;
+    get(conn, &slug)
+}
+
+/// Turns an existing folder into a `{game}` name (inside the root) or an absolute override.
+fn adopt_folder(
+    env: &Environment,
+    folder: &std::path::Path,
+    overrides: &mut BTreeMap<String, String>,
+) -> anyhow::Result<String> {
+    let folder = std::fs::canonicalize(folder)
+        .with_context(|| format!("folder {} not found", folder.display()))?;
+    if !folder.is_dir() {
+        bail!("{} is not a folder", folder.display());
+    }
+    let name = folder
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("the folder has no usable name")?
+        .to_string();
+    let root = std::fs::canonicalize(env.root_path()).unwrap_or_else(|_| env.root_path());
+    let expected = env.resolve(&env.folders.game, &name);
+    let expected = std::fs::canonicalize(&expected).unwrap_or(expected);
+    if expected != folder || !folder.starts_with(&root) {
+        overrides.insert("game".into(), folder.display().to_string());
+    }
+    Ok(name)
+}
+
+pub fn list(conn: &Connection, environment: Option<&str>) -> anyhow::Result<Vec<Game>> {
+    let mut out = vec![];
+    let sql = format!(
+        "SELECT {COLS} FROM game WHERE (?1 IS NULL OR environment = ?1) ORDER BY name COLLATE NOCASE"
+    );
+    let mut st = conn.prepare(&sql)?;
+    for g in st.query_map(params![environment], from_row)? {
+        out.push(g?);
+    }
+    Ok(out)
+}
+
+/// Finds a game by slug, numeric id or exact name (case-insensitive).
+pub fn find(conn: &Connection, key: &str) -> anyhow::Result<Option<Game>> {
+    let sql = format!(
+        "SELECT {COLS} FROM game WHERE slug = ?1 OR CAST(id AS TEXT) = ?1 OR name = ?1 COLLATE NOCASE
+         ORDER BY slug = ?1 DESC LIMIT 1"
+    );
+    Ok(conn.query_row(&sql, params![key], from_row).optional()?)
+}
+
+pub fn get(conn: &Connection, key: &str) -> anyhow::Result<Game> {
+    find(conn, key)?.with_context(|| format!("no game « {key} » (see `rovibe game list`)"))
+}
+
+pub fn edit(conn: &Connection, key: &str, e: GameEdit) -> anyhow::Result<Game> {
+    let mut g = get(conn, key)?;
+    if let Some(n) = e.name {
+        let n = n.trim().to_string();
+        if n.is_empty() {
+            bail!("a game needs a name");
+        }
+        g.name = n;
+    }
+    if let Some(v) = e.repo_path {
+        g.repo_path = v;
+    }
+    if let Some(v) = e.universe_id {
+        g.universe_id = v;
+    }
+    if let Some(v) = e.place_id {
+        g.place_id = v;
+    }
+    if let Some(v) = e.world_path {
+        g.world_path = v;
+    }
+    if let Some(v) = e.notes {
+        g.notes = v;
+    }
+    for (k, v) in e.folder_overrides {
+        if !FOLDER_KEYS.contains(&k.as_str()) || k == "library" {
+            bail!(
+                "unknown game folder « {k} » (expected one of: game, code, worlds, backups, captures, exports)"
+            );
+        }
+        match v {
+            Some(p) => g.folder_overrides.insert(k, p),
+            None => g.folder_overrides.remove(&k),
+        };
+    }
+    conn.execute(
+        "UPDATE game SET name=?2, repo_path=?3, universe_id=?4, place_id=?5, world_path=?6, notes=?7, folders=?8,
+                         updated_at=?9 WHERE id=?1",
+        params![
+            g.id,
+            g.name,
+            g.repo_path,
+            g.universe_id,
+            g.place_id,
+            g.world_path,
+            g.notes,
+            overrides_json(&g.folder_overrides),
+            now()
+        ],
+    )?;
+    crate::journal::log(
+        conn,
+        "user",
+        Some(g.id),
+        "game.edit",
+        &serde_json::json!({ "slug": g.slug }),
+    )?;
+    get(conn, &g.slug)
+}
+
+pub fn remove(conn: &Connection, key: &str) -> anyhow::Result<Game> {
+    let g = get(conn, key)?;
+    conn.execute("DELETE FROM game WHERE id = ?1", params![g.id])?;
+    crate::journal::log(
+        conn,
+        "user",
+        None,
+        "game.remove",
+        &serde_json::json!({ "slug": g.slug }),
+    )?;
+    Ok(g)
+}
+
+/// Resolved folders of a game: environment templates, then per-game overrides.
+/// The `code` folder is the repo path when one is set.
+pub fn folders(cfg: &Config, g: &Game) -> BTreeMap<String, PathBuf> {
+    let mut out = BTreeMap::new();
+    let env = cfg.environment(&g.environment);
+    for key in FOLDER_KEYS {
+        if key == "library" {
+            continue;
+        }
+        let p = if let Some(o) = g.folder_overrides.get(key) {
+            Some(crate::util::expand_tilde(o))
+        } else if key == "code" && g.repo_path.is_some() {
+            g.repo_path.as_deref().map(crate::util::expand_tilde)
+        } else if key != "game" && g.folder_overrides.contains_key("game") {
+            // Game folder lives outside the root: keep the template's sub-path under it.
+            env.and_then(|e| {
+                let t = e.folders.get(key)?;
+                let base = crate::util::expand_tilde(&g.folder_overrides["game"]);
+                Some(match t.strip_prefix("{game}/") {
+                    Some(rest) => base.join(rest),
+                    None => e.resolve(t, &g.folder_name),
+                })
+            })
+        } else {
+            env.and_then(|e| e.folder(key, &g.folder_name))
+        };
+        if let Some(p) = p {
+            out.insert(key.to_string(), p);
+        }
+    }
+    if let Some(e) = env {
+        out.insert("library".into(), e.resolve(&e.folders.library, ""));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Environment;
+
+    fn setup() -> (Connection, Config, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.add_environment(Environment::new("roblox", dir.path().to_str().unwrap()))
+            .unwrap();
+        (crate::db::open_in_memory().unwrap(), cfg, dir)
+    }
+
+    #[test]
+    fn add_list_show_edit_remove() {
+        let (c, cfg, _d) = setup();
+        let g = add(
+            &c,
+            &cfg,
+            NewGame {
+                name: "Boat Game".into(),
+                universe_id: Some(42),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(g.slug, "boat-game");
+        assert_eq!(g.environment, "roblox");
+        assert!(
+            add(
+                &c,
+                &cfg,
+                NewGame {
+                    name: "Boat game".into(),
+                    ..Default::default()
+                }
+            )
+            .is_err(),
+            "duplicate slug"
+        );
+        add(
+            &c,
+            &cfg,
+            NewGame {
+                name: "Another".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(list(&c, None).unwrap().len(), 2);
+        assert_eq!(list(&c, Some("other")).unwrap().len(), 0);
+        assert_eq!(get(&c, "Boat Game").unwrap().id, g.id);
+        assert_eq!(get(&c, &g.id.to_string()).unwrap().slug, "boat-game");
+
+        let e = edit(
+            &c,
+            "boat-game",
+            GameEdit {
+                place_id: Some(Some(7)),
+                universe_id: Some(None),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(e.place_id, Some(7));
+        assert_eq!(e.universe_id, None);
+        remove(&c, "boat-game").unwrap();
+        assert!(find(&c, "boat-game").unwrap().is_none());
+        let n: i64 = c
+            .query_row("SELECT count(*) FROM journal", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 4); // 2 adds, 1 edit, 1 remove
+    }
+
+    #[test]
+    fn adopt_existing_folder() {
+        let (c, cfg, d) = setup();
+        let inside = d.path().join("Survive The Night !");
+        std::fs::create_dir(&inside).unwrap();
+        let g = add(
+            &c,
+            &cfg,
+            NewGame {
+                name: "Survive The Night !".into(),
+                folder: Some(inside.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(g.folder_name, "Survive The Night !");
+        assert!(g.folder_overrides.is_empty());
+        let f = folders(&cfg, &g);
+        assert_eq!(f["worlds"], d.path().join("Survive The Night !/worlds"));
+
+        let outside = tempfile::tempdir().unwrap();
+        let g2 = add(
+            &c,
+            &cfg,
+            NewGame {
+                name: "Ext".into(),
+                folder: Some(outside.path().into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let f2 = folders(&cfg, &g2);
+        let canon = std::fs::canonicalize(outside.path()).unwrap();
+        assert_eq!(f2["game"], canon);
+        assert_eq!(f2["worlds"], canon.join("worlds"));
+        assert_eq!(f2["library"], d.path().join("_library"));
+    }
+
+    #[test]
+    fn needs_an_environment() {
+        let c = crate::db::open_in_memory().unwrap();
+        let err = add(
+            &c,
+            &Config::default(),
+            NewGame {
+                name: "X".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("rovibe env add"));
+    }
+}

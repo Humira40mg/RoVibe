@@ -1,0 +1,15 @@
+.rv-sidebar row { padding: 6px 10px; }
+.rv-sidebar .rv-game { font-weight: bold; }
+.rv-sidebar .rv-agent { padding-left: 22px; }
+.rv-sidebar .rv-slug { font-size: smaller; opacity: 0.6; }
+.rv-statusbar { padding: 3px 10px; font-size: smaller; border-top: 1px solid alpha(currentColor, 0.15); }
+.rv-statusbar label { margin-right: 18px; }
+.rv-dot-working { color: #57e389; }
+.rv-dot-waiting { color: #f8e45c; }
+.rv-dot-done { color: #99c1f1; }
+.rv-dot-failed { color: #ff7b63; }
+.rv-palette { background: @popover_bg_color; border-radius: 12px; padding: 8px; margin-top: 60px;
+              box-shadow: 0 6px 24px rgba(0,0,0,0.5); }
+.rv-palette row { padding: 6px 10px; }
+.rv-palette .rv-accel { opacity: 0.55; font-size: smaller; }
+.rv-tab-close { min-width: 16px; min-height: 16px; padding: 0; }

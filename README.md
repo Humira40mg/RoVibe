@@ -29,8 +29,55 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 
 ## Status
 
-🚧 **Planning.** The architecture, database schema, CLI/MCP surface and phased roadmap are in
-[`docs/PLAN.md`](docs/PLAN.md). Implementation starts once the plan is approved.
+**Phase 1 of 6 (foundation) is done**: environments, game registry, SQLite with migrations, the `rovibe` CLI
+(`--json` everywhere), a minimal MCP server for agents, and the window with its layout, command palette and
+embedded terminals. The roadmap is in [`docs/PLAN.md`](docs/PLAN.md); measurements are in
+[`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md).
+
+## Build
+
+Requirements: Rust 1.85+, GTK 4.14+, libadwaita 1.5+, VTE 0.76+ (GTK4 build).
+
+```bash
+# Arch Linux
+sudo pacman -S gtk4 libadwaita vte4
+# Debian / Ubuntu
+sudo apt install libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev
+
+cargo build --release
+install -Dm755 target/release/rovibe target/release/rovibe-app -t ~/.local/bin
+install -Dm644 packaging/rovibe.desktop -t ~/.local/share/applications
+```
+
+`rovibe` (CLI + MCP server) never links a GUI library; `rovibe-app` is the window. `rovibe` alone opens the window.
+
+## Quick start
+
+```bash
+rovibe env add roblox ~/Roblox       # where code, assets and worlds are saved
+rovibe game import ~/Roblox          # every subfolder becomes a game
+rovibe game edit my-game --universe 123 --place 456
+rovibe                               # open the window
+claude mcp add --scope user rovibe -- "$(command -v rovibe)" mcp   # give agents the RoVibe tools
+```
+
+See [`docs/ADD_GAME.md`](docs/ADD_GAME.md) and [`docs/MCP_TOOLS.md`](docs/MCP_TOOLS.md).
+
+## Keyboard
+
+| Keys | Action |
+|---|---|
+| Ctrl+Shift+K | command palette |
+| Ctrl+Shift+T / Ctrl+Shift+W | open a terminal in the selected game's folder / close it |
+| Alt+1…9, Ctrl+PgUp / PgDn | switch terminal |
+| Ctrl+1…5 | Agents, Assets, Stats, Studio & locks, MCP Control |
+| Ctrl+Shift+C / Ctrl+Shift+V | copy / paste in the terminal |
+| Ctrl++ / Ctrl+- / Ctrl+0 | terminal zoom |
+| Ctrl+Shift+N | new game |
+| Ctrl+Shift+Q | quit |
+
+On AZERTY keyboards the digit shortcuts also work without Shift (Alt+&, Alt+é…).
+Shortcuts that a terminal program would need (Ctrl+K, Ctrl+W, Ctrl+T…) are left to the terminal.
 
 ## Target platform
 

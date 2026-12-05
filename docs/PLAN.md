@@ -1,11 +1,11 @@
 # RoVibe — Plan (phase 0)
 
-> Status: **approved on 2026-12-05** (decisions in §11). Phase 1 in progress.
+> Status: **approved on 2026-12-05** (decisions in §11). Phase 1 done, waiting for validation before phase 2.
 > Working name in the original brief was "Atelier"; the project is now called **RoVibe** (binary `rovibe`).
 
 RoVibe is a local, keyboard-first control room for solo Roblox development driven by several Claude Code agents.
 One window holds the agents' terminals, the shared Studio/GPU locks, a personal asset library, game stats and the
-mcpctl servers. Target machine: Arch Linux, Qtile, 16 GB RAM, 8 GB VRAM (laptop GPU).
+MCP servers. Target machine: Arch Linux, Qtile, 16 GB RAM, 8 GB VRAM (laptop GPU).
 
 Hard constraints carried over from the brief:
 
@@ -81,11 +81,12 @@ The deciding criterion is the quality of embedded terminals.
 | Tiling WM / keyboard | Single resizable window, shortcuts, `GtkShortcutController`, command palette easy. | OK. | OK. | OK. |
 | Expected idle RSS* | ~45–70 MB empty window, +5–10 MB per VTE terminal (scrollback is on disk). | ~30–50 MB (wgpu) | ~40–60 MB (wgpu) | ~25–40 MB |
 
-\*Estimates from public measurements, **not yet measured on this machine**. Phase 1 builds the same minimal prototype
+\*Estimates from public measurements. Phase 1 measured numbers are in `docs/MEASUREMENTS.md`. Phase 1 builds the same minimal prototype
 (window + 1 terminal) in GTK4/VTE and egui/egui_term, measures RSS/PSS with 0, 1 and 3 terminals, and records the
 numbers in `docs/MEASUREMENTS.md` before going further.
 
-**Recommendation: GTK4 + libadwaita + VTE (`gtk4` 0.11, `libadwaita` 0.9, `vte4` 0.10), structured with `relm4` 0.11.**
+**Recommendation: GTK4 + libadwaita + VTE (`gtk4` 0.11, `libadwaita` 0.9, `vte4` 0.10).** (Phase 1 note: plain
+`gtk4-rs` turned out simple enough for this window, so `relm4` is not used; one dependency less.)
 VTE is the only option whose terminal is as good as a dedicated terminal emulator, which is where you spend your day;
 the RAM difference with egui is a few tens of MB and fits the 150 MB budget. Renderer: default GL renderer; if idle
 RSS is too high on the NVIDIA driver, `GSK_RENDERER=cairo` is a measured fallback.
@@ -102,7 +103,7 @@ rovibe/
 │   ├── rovibe-core/      # DB, migrations, config, games, locks, assets, stats, studio. No GUI dep.
 │   ├── rovibe-mcp/       # MCP server (rmcp 3.x, stdio) + the RoVibe gateway — thin layers over rovibe-core
 │   ├── rovibe-cli/       # binary `rovibe`: all subcommands + `rovibe mcp`. No GUI dep.
-│   └── rovibe-gtk/       # binary `rovibe-app`: the window (gtk4, libadwaita, vte4, relm4, gstreamer)
+│   └── rovibe-gtk/       # binary `rovibe-app`: the window (gtk4, libadwaita, vte4, gstreamer)
 ├── docs/
 └── packaging/            # .desktop, icon, systemd user units, PKGBUILD
 ```
@@ -114,7 +115,7 @@ and fails if `libgtk`, `libadwaita`, `libvte`, `libgstreamer` or `libwayland` ap
 Main dependencies (kept minimal): `rusqlite` (bundled, FTS5), `serde`/`toml`/`serde_json`, `clap`, `rmcp` 3.x
 (server + client features), `ureq` (blocking HTTP, rustls) rather than reqwest/tokio in the CLI, `sha2`,
 `directories`, `notify-rust` (desktop notifications over D-Bus, no GTK), `secret-service`/`keyring` for API keys.
-The GUI adds `gtk4`, `libadwaita`, `vte4`, `relm4`, `gstreamer`. Release profile: `lto = true`,
+The GUI adds `gtk4`, `libadwaita`, `vte4`, `gstreamer`. Release profile: `lto = true`,
 `codegen-units = 1`, `panic = "abort"`, `strip = true` (same as mcpctl).
 
 ### 3.2 No daemon: how time-based actions happen
@@ -212,6 +213,7 @@ In the MCP Control tab, **"Add MCP server…"** opens a folder picker; the same 
 CREATE TABLE game (
   id INTEGER PRIMARY KEY, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
   environment TEXT NOT NULL,       -- environment name from config.toml (§3.3)
+  folder_name TEXT NOT NULL,       -- the {game} part of the environment's folder templates
   folders TEXT,                    -- JSON overrides of the environment's folders for this game
   repo_path TEXT,                 -- optional Git/Rojo repo
   folder_path TEXT,               -- work folder (e.g. ~/Roblox/<game>)
@@ -256,6 +258,7 @@ CREATE TABLE asset (
   id INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN
     ('model','sfx','music','voice','texture','image','vfx','animation')),
   name TEXT NOT NULL, description TEXT, keywords TEXT, style TEXT,
+  environment TEXT NOT NULL,      -- the library it belongs to
   file_path TEXT NOT NULL,        -- file in the environment's library folder (source of truth)
   sha256 TEXT UNIQUE NOT NULL, original_path TEXT,
   preview_paths TEXT,             -- JSON list: thumbnails (multi-angle for 3D) or waveform PNG
