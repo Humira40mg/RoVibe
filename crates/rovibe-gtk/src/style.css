@@ -21,3 +21,7 @@
 .rv-notes row { padding: 6px 10px; }
 .rv-note-body { padding: 10px; }
 .rv-graph { background: alpha(currentColor, 0.03); border-radius: 8px; }
+
+/* Stats page */
+.rv-tile { padding: 10px 12px; min-width: 150px; }
+.rv-chart { background: alpha(@view_fg_color, 0.03); border-radius: 8px; }

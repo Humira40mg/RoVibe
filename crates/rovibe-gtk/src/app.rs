@@ -17,6 +17,7 @@ use crate::assets_page::AssetsPage;
 use crate::dialogs::{self, Shared};
 use crate::memory_page::MemoryPage;
 use crate::palette::{Command, Palette};
+use crate::stats_page::StatsPage;
 use crate::studio_page::{StudioAction, StudioPage, run_rovibe};
 use crate::terminals::Terminals;
 use rovibe_core::locks::Resource;
@@ -49,6 +50,7 @@ pub struct App {
     studio: StudioPage,
     assets: Rc<AssetsPage>,
     memory: Rc<MemoryPage>,
+    stats: Rc<StatsPage>,
     /// Library state shown by the Assets page (count, last change), to reload it only when it changed.
     assets_sig: Cell<(i64, i64, i64)>,
     /// A refresh is already scheduled (debounce of database change events, or the minute tick).
@@ -141,17 +143,12 @@ impl App {
             Some("empty"),
         );
         agents_stack.add_named(&terminals.notebook, Some("tabs"));
-        let later = |name: &str| match name {
-            "stats" => (
-                "Game stats",
-                "Phase 6: bounce rate, retention, playtime and traffic sources, with your own history.",
-                "x-office-spreadsheet-symbolic",
-            ),
-            _ => (
+        let later = |_: &str| {
+            (
                 "MCP Control",
                 "Phase 7: RoVibe's MCP gateway, servers, logs, free VRAM, add a server from a folder.",
                 "network-server-symbolic",
-            ),
+            )
         };
         // The Studio page's buttons reach the App once it exists.
         let app_cell: Rc<RefCell<std::rc::Weak<App>>> = Rc::new(RefCell::new(std::rc::Weak::new()));
@@ -179,6 +176,15 @@ impl App {
                 }
             }),
         );
+        let cell = app_cell.clone();
+        let stats = StatsPage::new(
+            ctx.clone(),
+            Rc::new(move |m: &str| {
+                if let Some(app) = cell.borrow().upgrade() {
+                    app.toast(m);
+                }
+            }),
+        );
         for (i, (name, title, icon)) in PAGES.iter().enumerate() {
             let child: gtk::Widget = if i == 0 {
                 agents_stack.clone().upcast()
@@ -188,6 +194,8 @@ impl App {
                 assets.root.clone()
             } else if *name == "memory" {
                 memory.root.clone()
+            } else if *name == "stats" {
+                stats.root.clone()
             } else {
                 let (t, d, ic) = later(name);
                 placeholder(t, d, ic)
@@ -315,6 +323,7 @@ impl App {
             studio,
             assets,
             memory,
+            stats,
             assets_sig: Cell::new((-1, -1, -1)),
             refresh_pending: Cell::new(false),
             tick_pending: Cell::new(false),
@@ -363,6 +372,7 @@ impl App {
         if let Ok(n) = std::env::var("ROVIBE_MEMORY_NOTE") {
             a.memory.open_note(&n);
         }
+        a.stats.maybe_auto_fetch();
         Ok(a)
     }
 
@@ -389,6 +399,7 @@ impl App {
                 if !s.is_empty() {
                     *me.selected_game.borrow_mut() = Some(s.clone());
                     me.memory.set_game(Some(s));
+                    me.stats.set_game(Some(s));
                 }
             }
         });
@@ -733,6 +744,7 @@ impl App {
         self.after_status();
         self.refresh_assets();
         self.memory.env_changed();
+        self.stats.env_changed();
     }
 
     /// Reloads the Assets page only when the library changed (database events are frequent).
@@ -1407,5 +1419,16 @@ fn agent_line(a: &rovibe_core::agents::Agent) -> String {
                 .unwrap_or_default()
         ),
         s => s.to_string(),
+    }
+}
+
+/// "3 min ago" style age of a Unix timestamp.
+pub fn ago(at: i64) -> String {
+    let d = (rovibe_core::util::now() - at).max(0);
+    match d {
+        0..60 => "just now".into(),
+        60..3600 => format!("{} min ago", d / 60),
+        3600..86400 => format!("{} h ago", d / 3600),
+        _ => format!("{} days ago", d / 86400),
     }
 }
