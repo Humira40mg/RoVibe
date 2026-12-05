@@ -139,11 +139,31 @@ pub fn clean_scratch(cfg: &Config, g: &Game, now: i64, max_age_s: i64) -> usize 
             .map(|d| now - d.as_secs() as i64 > max_age_s)
             .unwrap_or(false);
         let ours = name.starts_with(&prefix) || name.starts_with(&portal_prefix);
+        if ours && old && name.starts_with(&prefix) {
+            unexport_from_portal(&e.path());
+        }
         if ours && old && std::fs::remove_file(e.path()).is_ok() {
             n += 1;
         }
     }
     n
+}
+
+/// A file opened through flatpak's `--file-forwarding` stays exported in the document portal; drop the
+/// export before deleting the file so exports of deleted scratch copies do not pile up. No-op without
+/// flatpak or when the file was never exported.
+fn unexport_from_portal(path: &Path) {
+    let has_flatpak = std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("flatpak").is_file()));
+    if has_flatpak {
+        let _ = std::process::Command::new("flatpak")
+            .arg("document-unexport")
+            .arg(path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
 }
 
 #[cfg(test)]
