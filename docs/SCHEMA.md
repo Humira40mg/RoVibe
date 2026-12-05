@@ -16,6 +16,10 @@ Migrations live in `crates/rovibe-core/src/db.rs` (`MIGRATIONS`) and are applied
 | `gateway_instance` | MCP servers started by `rovibe gateway` (pid + start time, VRAM), used by `liberer_vram` | 3 |
 | `stat_point`, `annotation` | Daily Open Cloud analytics values with their status (`Valid`, `Projected`, `NotStatisticallySignificant`); chart annotations | 5 |
 
+Migration 4 (phase 3) adds `asset.stored` (`0` = file indexed in place in a game folder, never deleted by
+RoVibe; `1` = copy owned by the library), an index on `asset.kind`, and makes `(asset_id, roblox_asset_id)` unique
+in `asset_upload`.
+
 The exact columns are in the migration source; `sqlite3 ~/.local/share/rovibe/rovibe.db .schema` prints them.
 
 Configuration is not in the database: environments, agent settings, the Studio launcher and gateway servers are in

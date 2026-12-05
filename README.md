@@ -29,13 +29,16 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 
 ## Status
 
-**Phase 2 of 7 (locks and Studio) is in progress**, phase 1 (foundation) is done:
+**Phase 3 of 7 (asset library and gateway) is in progress**; phases 1 (foundation) and 2 (locks and Studio) are done:
 - environments, game registry, SQLite with migrations, the `rovibe` CLI (`--json` everywhere), the window with its
   layout, command palette and embedded terminals;
 - Studio and GPU locks shared by agents (FIFO queue, expiry, hard cap, freed when the agent's session ends),
   `studio switch` to open a game's world, a scratch copy or the cloud place, world backups and size checks;
 - import of places built directly in Studio as Luau/Rojo projects, with per-game language (Luau or roblox-ts) and
-  the matching agent skill.
+  the matching agent skill;
+- the asset library (dedup, previews, full-text search, Roblox ids, backups, gallery with playback) and
+  `rovibe gateway`, which serves local MCP servers on demand, shares the GPU, and stops agents from generating
+  what already exists.
 
 The roadmap is in [`docs/PLAN.md`](docs/PLAN.md); measurements are in [`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md).
 
@@ -69,10 +72,15 @@ rovibe lock acquire studio --game my-game --wait 10m   # take Studio (agents use
 rovibe studio switch --game my-game --world            # open its world in Studio, get the studio_id
 rovibe lock release studio                             # save, back up the world, free Studio
 rovibe game import-place ~/old.rbxl --name "Old Game"  # Studio place → Luau/Rojo project
+
+rovibe assets import ~/Roblox/my-game                  # index a game's sounds, images, models (in place)
+rovibe assets search cannon fire --kind sfx
+rovibe mcp-servers add ~/mcp/sfx-gen --generators generate_sfx --kind sfx
+claude mcp add --scope user rovibe-gateway -- "$(command -v rovibe)" gateway
 ```
 
-See [`docs/ADD_GAME.md`](docs/ADD_GAME.md), [`docs/STUDIO.md`](docs/STUDIO.md) and
-[`docs/MCP_TOOLS.md`](docs/MCP_TOOLS.md).
+See [`docs/ADD_GAME.md`](docs/ADD_GAME.md), [`docs/STUDIO.md`](docs/STUDIO.md), [`docs/ASSETS.md`](docs/ASSETS.md),
+[`docs/GATEWAY.md`](docs/GATEWAY.md) and [`docs/MCP_TOOLS.md`](docs/MCP_TOOLS.md).
 
 ## Keyboard
 

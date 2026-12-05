@@ -89,7 +89,46 @@ You must hold `studio`. Arguments: `game`, `target` (`world` default, `scratch`,
 Pass `studio_id` to every Studio MCP tool. What was open is saved first; if a save needs the user (a place never
 saved, a playtest running…), nothing is closed and the tool returns an error to relay.
 
+## Assets
+
+Search before making anything; register what you make; record Roblox ids after uploading (uploading an asset is
+not publishing a game). See [ASSETS.md](ASSETS.md).
+
+### `assets_search`
+
+`query?`, `kind?` (`model`, `sfx`, `music`, `voice`, `texture`, `image`, `vfx`, `animation`), `style?`,
+`min_ms?`, `max_ms?`, `game?`, `limit?` (10, max 50).
+
+```json
+{ "name": "assets_search", "arguments": { "query": "wooden door creak", "kind": "sfx", "max_ms": 3000 } }
+```
+```json
+[ { "id": 12, "kind": "sfx", "name": "Door creak", "file": "/home/you/Roblox/_library/sfx/door-creak.wav",
+    "previews": ["~/Roblox/_library/.previews/3f/3f…png"], "duration_ms": 1800, "roblox_asset_ids": [1234567890],
+    "games": ["boat-game"], "coverage": 1.0 } ]
+```
+
+### `assets_get`, `assets_register`, `assets_link_to_game`, `assets_mark_uploaded`
+
+`assets_get { id }` returns the full record. `assets_register { file, name, description, kind?, keywords?, style?,
+license?, origin_tool?, origin_prompt?, origin_seed?, recipe?, game? }` copies the file into the library (same
+content → the existing asset, `outcome: "duplicate"`). `assets_link_to_game { id, game }`.
+`assets_mark_uploaded { id, game, roblox_asset_id, permission? }`.
+
+### `assets_override`
+
+`{ query, justification, tool? }`: when a generation was refused because similar assets exist and none fits.
+Returns a ticket that lets one call of that tool through within 10 minutes. The justification is journaled and
+shown to the user.
+
+## Gateway tools
+
+`rovibe gateway` serves other MCP servers' tools as `<server>__<tool>`, plus `lister_mcp`, `demarrer_mcp`,
+`arreter_mcp`, `logs_mcp` and `liberer_vram`. Generator tools gain `force` and `justification` arguments and may
+answer `structuredContent.status = "existing_assets_found"` with `candidates` instead of generating. See
+[GATEWAY.md](GATEWAY.md).
+
 ## Coming
 
-Asset library tools including `assets_search` and `assets_override` (phase 3), `agent_status` (phase 4), memory
-tools (phase 5), `stats_summary` (phase 6), `publish_saved` (phase 7). Planned signatures: plan §9.
+`agent_status` (phase 4), memory tools (phase 5), `stats_summary` (phase 6), `publish_saved` (phase 7). Planned
+signatures: plan §9.
