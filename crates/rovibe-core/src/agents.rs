@@ -1114,7 +1114,8 @@ pub fn stop(conn: &Connection, a: &Agent) -> anyhow::Result<Agent> {
 /// One entry of `claude agents --json`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct BgEntry {
-    pub id: String,
+    /// Background id (what `claude attach` takes). Older Claude Code versions list none.
+    pub id: Option<String>,
     pub session_id: Option<String>,
     pub name: Option<String>,
     pub state: String,
@@ -1128,11 +1129,23 @@ pub fn parse_bg_list(v: &Value) -> Vec<BgEntry> {
         .map(|a| {
             a.iter()
                 .filter_map(|e| {
+                    let id = e["id"].as_str().map(String::from);
+                    let session_id = e["sessionId"].as_str().map(String::from);
+                    if id.is_none() && session_id.is_none() {
+                        return None;
+                    }
+                    // Newer versions give `state`; older ones only `status` (busy / idle) while alive.
+                    let state = match (e["state"].as_str(), e["status"].as_str()) {
+                        (Some(s), _) => s.to_string(),
+                        (None, Some("busy")) => "working".into(),
+                        (None, Some("waiting")) => "blocked".into(),
+                        _ => "alive".into(),
+                    };
                     Some(BgEntry {
-                        id: e["id"].as_str()?.to_string(),
-                        session_id: e["sessionId"].as_str().map(String::from),
+                        id,
+                        session_id,
                         name: e["name"].as_str().map(String::from),
-                        state: e["state"].as_str().unwrap_or("").to_string(),
+                        state,
                         waiting_for: e["waitingFor"].as_str().map(String::from),
                         cwd: e["cwd"].as_str().map(String::from),
                         pid: e["pid"].as_u64().map(|p| p as u32),
@@ -1143,11 +1156,21 @@ pub fn parse_bg_list(v: &Value) -> Vec<BgEntry> {
         .unwrap_or_default()
 }
 
-/// Asks Claude Code for its background sessions (`claude agents --json --all`).
+/// Asks Claude Code for its sessions (`claude agents --json --all`; without `--all` on versions that
+/// do not know it, which list running sessions only).
 pub fn claude_sessions() -> anyhow::Result<Vec<BgEntry>> {
-    let mut c = Command::new(claude_bin());
-    c.args(["agents", "--json", "--all"]);
-    let (ok, out) = run_with_timeout(c, Duration::from_secs(20))?;
+    let run = |all: bool| {
+        let mut c = Command::new(claude_bin());
+        c.args(["agents", "--json"]);
+        if all {
+            c.arg("--all");
+        }
+        run_with_timeout(c, Duration::from_secs(20))
+    };
+    let (mut ok, mut out) = run(true)?;
+    if !ok && out.contains("unknown option") {
+        (ok, out) = run(false)?;
+    }
     anyhow::ensure!(ok, "claude agents --json failed: {}", out.trim());
     let start = out
         .find('[')
@@ -1186,10 +1209,19 @@ pub fn change_for_entry(a: &Agent, e: Option<&BgEntry>) -> Option<Change> {
             c.waiting_for = Some(None);
             c.ended = e.state != "done";
         }
+        // Older versions: alive and idle. The hooks know better whether it is done or waiting;
+        // only an agent recorded as gone comes back.
+        "alive" => {
+            if matches!(a.state.as_str(), "stopped" | "failed") && a.ended_at.is_some() {
+                c.state = Some("done".into());
+            }
+        }
         _ => return None,
     }
-    if a.handle.as_deref() != Some(&e.id) {
-        c.handle = Some(e.id.clone());
+    if let Some(id) = &e.id {
+        if a.handle.as_ref() != Some(id) {
+            c.handle = Some(id.clone());
+        }
     }
     if let Some(cwd) = &e.cwd {
         if a.cwd.as_ref() != Some(cwd) && a.worktree.as_ref() != Some(cwd) {
@@ -1231,7 +1263,7 @@ pub fn reconcile(
                 }
                 let e = list.iter().find(|e| {
                     (a.session_id.is_some() && e.session_id == a.session_id)
-                        || (a.handle.is_some() && Some(&e.id) == a.handle.as_ref())
+                        || (a.handle.is_some() && e.id.is_some() && e.id == a.handle)
                 });
                 if e.is_none() && !a.is_active() {
                     continue;
@@ -1543,6 +1575,50 @@ mod tests {
             reconcile(&conn, Some(&list), &|_| true, 301)
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn reconcile_with_older_claude() {
+        // Claude Code 2.1.14x: no id, no state, only running sessions with busy / idle.
+        let (conn, _, g, _d) = setup();
+        let a = agent(&conn, &g);
+        let b = agent_with(&conn, &g, "s-2");
+        let c = agent_with(&conn, &g, "s-3");
+        update(
+            &conn,
+            a.id,
+            &Change {
+                handle: Some("bg1".into()),
+                ..Change::default()
+            },
+            150,
+        )
+        .unwrap();
+        update(&conn, b.id, &Change::state("done"), 150).unwrap();
+        let list = parse_bg_list(&json!([
+            {"pid": 10, "cwd": "/w/boat", "kind": "background", "startedAt": 1, "sessionId": "s-1", "name": "boat-race-1", "status": "busy"},
+            {"pid": 11, "cwd": "/w/boat", "kind": "background", "startedAt": 1, "sessionId": "s-2", "status": "idle"}
+        ]));
+        assert_eq!(list.len(), 2);
+        assert!(list[0].id.is_none());
+        reconcile(&conn, Some(&list), &|_| true, 300).unwrap();
+        let a2 = get(&conn, a.id).unwrap();
+        assert_eq!(a2.state, "working");
+        assert_eq!(
+            a2.handle.as_deref(),
+            Some("bg1"),
+            "kept: the old list has no id"
+        );
+        assert_eq!(
+            get(&conn, b.id).unwrap().state,
+            "done",
+            "idle does not override the hooks"
+        );
+        assert_eq!(
+            get(&conn, c.id).unwrap().state,
+            "stopped",
+            "not running any more"
         );
     }
 
