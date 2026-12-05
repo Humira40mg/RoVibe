@@ -182,6 +182,10 @@ CREATE TABLE journal (
 );
 CREATE INDEX journal_at ON journal(at);
 "#,
+    // 2 — language of each game's code (plan §6.5): unset, luau or roblox-ts.
+    r#"
+ALTER TABLE game ADD COLUMN language TEXT CHECK (language IN ('luau','roblox-ts'));
+"#,
 ];
 
 /// Opens the database, sets the connection pragmas and runs pending migrations.

@@ -12,6 +12,9 @@ serde_json.workspace = true
 toml.workspace = true
 rusqlite.workspace = true
 libc.workspace = true
+rbx_binary = "3.0"
+rbx_xml = "3.0"
+rbx_dom_weak = "4.2"
 
 [dev-dependencies]
 tempfile = "3"

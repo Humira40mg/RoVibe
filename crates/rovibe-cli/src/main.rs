@@ -102,6 +102,28 @@ enum GameCmd {
         game: String,
     },
     Edit(GameEditArgs),
+    /// Import a place built directly in Studio (.rbxl / .rbxlx) as a new Luau game: its scripts become a
+    /// Rojo project, the rest stays in the world file. The original file is never modified.
+    ImportPlace {
+        file: PathBuf,
+        /// Name of the new game.
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        env: Option<String>,
+        #[arg(long)]
+        slug: Option<String>,
+        #[arg(long)]
+        universe: Option<i64>,
+        #[arg(long)]
+        place: Option<i64>,
+    },
+    /// Choose the language of a game's code (luau or roblox-ts): installs the matching skill and
+    /// agent notes in its code folder and switches TypeScript tooling off for Luau games.
+    SetLanguage {
+        game: String,
+        language: String,
+    },
     /// Remove a game from the registry (its files are not touched).
     Rm {
         game: String,
@@ -476,6 +498,100 @@ fn game_cmd(c: GameCmd, json: bool) -> anyhow::Result<()> {
             let g = games::edit(&ctx.db, &a.game, e)?;
             show_game(&ctx, &g, json)
         }
+        GameCmd::ImportPlace {
+            file,
+            name,
+            env,
+            slug,
+            universe,
+            place,
+        } => {
+            let file = absolute(&file)?;
+            anyhow::ensure!(file.is_file(), "no file at {}", file.display());
+            let g = games::add(
+                &ctx.db,
+                &ctx.config,
+                games::NewGame {
+                    name,
+                    slug,
+                    environment: env,
+                    universe_id: universe,
+                    place_id: place,
+                    ..Default::default()
+                },
+            )?;
+            let folders = games::folders(&ctx.config, &g);
+            let code = folders
+                .get("code")
+                .cloned()
+                .context("the environment has no code folder")?;
+            let world = games::world_file(&ctx.config, &g).context("no worlds folder")?;
+            let backups = folders
+                .get("backups")
+                .cloned()
+                .unwrap_or_else(|| world.with_file_name("backups"));
+            let report = match rovibe_core::place_import::import_place(
+                &file, &code, &world, &backups, &g.slug,
+            ) {
+                Ok(r) => r,
+                Err(e) => {
+                    games::remove(&ctx.db, &g.slug)?;
+                    return Err(e);
+                }
+            };
+            let g = games::set_language(&ctx.db, &g.slug, "luau")?;
+            rovibe_core::langsetup::apply(&ctx.config, &code, "luau")?;
+            journal::log(
+                &ctx.db,
+                "user",
+                Some(g.id),
+                "game.import_place",
+                &serde_json::json!({ "source": file, "scripts": report.scripts_extracted,
+                                     "left_in_world": report.left_in_world.len() }),
+            )?;
+            if json {
+                return print_json(&serde_json::json!({ "game": g, "report": report }));
+            }
+            println!("imported « {} » as {} (Luau, Rojo)", g.name, g.slug);
+            println!(
+                "  {} scripts → {}",
+                report.scripts_extracted,
+                display_path(&code.join("src"))
+            );
+            println!("  world      → {}", display_path(&report.world));
+            println!(
+                "  original   → {} (read-only)",
+                display_path(&report.original_copy)
+            );
+            if !report.left_in_world.is_empty() {
+                println!(
+                    "  {} scripts stay inside the world (see {})",
+                    report.left_in_world.len(),
+                    display_path(&code.join("IMPORT.md"))
+                );
+            }
+            println!(
+                "next: start an agent in {} to restructure the copy in Luau (plan §6.5, step 3)",
+                display_path(&code)
+            );
+            Ok(())
+        }
+        GameCmd::SetLanguage { game, language } => {
+            let g = games::set_language(&ctx.db, &game, &language)?;
+            let code = games::folders(&ctx.config, &g)
+                .get("code")
+                .cloned()
+                .context("the game has no code folder")?;
+            let changed = rovibe_core::langsetup::apply(&ctx.config, &code, &language)?;
+            if json {
+                return print_json(&serde_json::json!({ "game": g, "changed": changed }));
+            }
+            println!("{} is now a {language} game", g.slug);
+            for f in changed {
+                println!("  updated {}", display_path(&f));
+            }
+            Ok(())
+        }
         GameCmd::Rm { game, yes } => {
             if !yes {
                 bail!(
@@ -504,6 +620,7 @@ fn show_game(ctx: &Ctx, g: &games::Game, json: bool) -> anyhow::Result<()> {
     println!("  universe     {}", opt(g.universe_id));
     println!("  place        {}", opt(g.place_id));
     println!("  world        {}", g.world_path.as_deref().unwrap_or("—"));
+    println!("  language     {}", g.language.as_deref().unwrap_or("—"));
     for (k, p) in &folders {
         let exists = if p.exists() { "" } else { "  (missing)" };
         println!("  {:<12} {}{exists}", k, display_path(p));

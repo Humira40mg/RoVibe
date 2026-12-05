@@ -25,6 +25,8 @@ pub struct Game {
     pub place_id: Option<i64>,
     pub world_path: Option<String>,
     pub notes: Option<String>,
+    /// `luau` or `roblox-ts`; `None` until chosen (plan §6.5).
+    pub language: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -58,7 +60,7 @@ pub struct GameEdit {
 }
 
 const COLS: &str = "id, slug, name, environment, folder_name, folders, repo_path, universe_id, place_id, \
-                    world_path, notes, created_at, updated_at";
+                    world_path, notes, created_at, updated_at, language";
 
 fn from_row(r: &Row) -> rusqlite::Result<Game> {
     let folders: Option<String> = r.get(5)?;
@@ -78,6 +80,7 @@ fn from_row(r: &Row) -> rusqlite::Result<Game> {
         notes: r.get(10)?,
         created_at: r.get(11)?,
         updated_at: r.get(12)?,
+        language: r.get(13)?,
     })
 }
 
@@ -259,6 +262,28 @@ pub fn edit(conn: &Connection, key: &str, e: GameEdit) -> anyhow::Result<Game> {
         Some(g.id),
         "game.edit",
         &serde_json::json!({ "slug": g.slug }),
+    )?;
+    get(conn, &g.slug)
+}
+
+pub const LANGUAGES: [&str; 2] = ["luau", "roblox-ts"];
+
+/// Sets the language of a game's code (`luau` or `roblox-ts`).
+pub fn set_language(conn: &Connection, key: &str, language: &str) -> anyhow::Result<Game> {
+    let g = get(conn, key)?;
+    if !LANGUAGES.contains(&language) {
+        bail!("unknown language « {language} » (luau or roblox-ts)");
+    }
+    conn.execute(
+        "UPDATE game SET language = ?2, updated_at = ?3 WHERE id = ?1",
+        params![g.id, language, now()],
+    )?;
+    crate::journal::log(
+        conn,
+        "user",
+        Some(g.id),
+        "game.language",
+        &serde_json::json!({ "language": language }),
     )?;
     get(conn, &g.slug)
 }

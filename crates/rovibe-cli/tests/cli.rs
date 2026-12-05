@@ -188,3 +188,93 @@ fn locks_from_the_command_line() {
         assert!(actions.contains(&a), "{a} missing in {actions:?}");
     }
 }
+
+#[test]
+fn import_a_studio_place_as_a_luau_game() {
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let h = home.path();
+    json(h, &["env", "add", "roblox", root.path().to_str().unwrap()]);
+    let place = root.path().join("legacy.rbxlx");
+    std::fs::write(
+        &place,
+        r#"<roblox version="4">
+  <Item class="ServerScriptService" referent="RBX1">
+    <Properties><string name="Name">ServerScriptService</string></Properties>
+    <Item class="Script" referent="RBX2">
+      <Properties>
+        <string name="Name">Main</string>
+        <ProtectedString name="Source"><![CDATA[print("hello")]]></ProtectedString>
+      </Properties>
+    </Item>
+  </Item>
+  <Item class="Workspace" referent="RBX3">
+    <Properties><string name="Name">Workspace</string></Properties>
+    <Item class="Part" referent="RBX4">
+      <Properties><string name="Name">Lava</string></Properties>
+      <Item class="Script" referent="RBX5">
+        <Properties>
+          <string name="Name">Kill</string>
+          <ProtectedString name="Source"><![CDATA[-- kill]]></ProtectedString>
+        </Properties>
+      </Item>
+    </Item>
+  </Item>
+</roblox>"#,
+    )
+    .unwrap();
+    let before = std::fs::read(&place).unwrap();
+    let r = json(
+        h,
+        &[
+            "game",
+            "import-place",
+            place.to_str().unwrap(),
+            "--name",
+            "Old Obby",
+        ],
+    );
+    assert_eq!(r["game"]["language"], "luau");
+    assert_eq!(r["report"]["scripts_extracted"], 1);
+    let code = root.path().join("Old Obby/code");
+    assert_eq!(
+        std::fs::read_to_string(code.join("src/ServerScriptService/Main.server.luau")).unwrap(),
+        "print(\"hello\")"
+    );
+    assert!(code.join(".claude/skills/luau-rojo/SKILL.md").exists());
+    assert!(!code.join(".claude/skills/roblox-ts").exists());
+    assert!(
+        std::fs::read_to_string(code.join("CLAUDE.md"))
+            .unwrap()
+            .contains("Never use roblox-ts")
+    );
+    assert!(
+        std::fs::read_to_string(code.join("IMPORT.md"))
+            .unwrap()
+            .contains("Lava")
+    );
+    assert!(
+        root.path().join("Old Obby/worlds/world.rbxlx").exists()
+            || root.path().join("Old Obby/worlds/world.rbxl").exists()
+    );
+    assert_eq!(std::fs::read(&place).unwrap(), before, "original untouched");
+
+    // A second import with the same name is refused and leaves no half-registered game.
+    let (ok, _, _) = rovibe(
+        h,
+        &[
+            "game",
+            "import-place",
+            place.to_str().unwrap(),
+            "--name",
+            "Old Obby",
+        ],
+    );
+    assert!(!ok);
+    let list = json(h, &["game", "list"]);
+    assert_eq!(list.as_array().unwrap().len(), 1);
+
+    let r = json(h, &["game", "set-language", "old-obby", "roblox-ts"]);
+    assert_eq!(r["game"]["language"], "roblox-ts");
+    assert!(code.join(".claude/skills/roblox-ts/SKILL.md").exists());
+}
