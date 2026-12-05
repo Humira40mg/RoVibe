@@ -251,6 +251,14 @@ impl App {
         });
         a.wire(app);
         a.refresh();
+        // Measurement hook (scripts/measure.sh without xdotool): open N terminals at start.
+        let n: usize = std::env::var("ROVIBE_OPEN_TERMINALS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        for _ in 0..n.min(9) {
+            a.new_terminal(None);
+        }
         Ok(a)
     }
 
