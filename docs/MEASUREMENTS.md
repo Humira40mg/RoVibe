@@ -72,3 +72,26 @@ Other timings on the laptop: release build 2 min 24 s; full test suite 34 tests 
 in Studio through `studio switch` 15.7 s; importing a 4.8 MB place 0.55 s (39 scripts extracted).
 The window adds no periodic wake-up while no lock is held (database changes arrive through inotify), and one
 refresh every 30 s while a lock is held.
+
+## Phase 3 — target laptop (2026-12-05)
+
+Release build (1 min 44 s), Cairo renderer, a library of 1 332 real assets indexed in place from five game folders
+(654 images, 224 textures, 195 models, 102 sound effects, 81 music tracks, 75 voices, 1 animation).
+
+| | RSS | PSS |
+|---|---|---|
+| Window, Agents page shown (the Assets page loads nothing until it is shown) | 145.2 MB | 83.8 MB |
+| Window, Assets page shown (500 tiles, thumbnails cached at cell size, 16 MB cap) | 167.2 MB | 105.4 MB |
+| … after a search and selecting a voice | 182.3 MB | 116.2 MB |
+| … after pressing Play once (GStreamer is loaded on the first play only) | 211.5 MB | 146.9 MB |
+| `scripts/measure.sh`, empty library, 0 / 1 / 3 terminals | 151.7 / 155.0 / 155.6 MB | 86.8 / 89.0 / 89.7 MB |
+| `rovibe mcp`, idle (now with the asset tools) | 9.2 MB | 6.8 MB |
+| `rovibe gateway`, idle, no server running | 11.2 MB | 8.5 MB |
+
+Idle CPU of the window: 0 ms over 10 s. Before the lazy loading and cell-size thumbnails, the Assets page cost
+214 MB RSS / 153 MB PSS with the same library.
+
+Other timings: indexing the five folders 15.8–20.9 s in total (waveforms and thumbnails included; database
+856 KB, previews 32 MB); a search 3–4 ms; a 3D preview with Blender (Workbench, CPU) about 1.1 s per model
+(3.9 s for the first); starting a generator server through the gateway 0.65–1.2 s; the barrier answers in 1 ms;
+`liberer_vram` stops a server in 0.2 s; backup of the database and previews 0.57 s (26 MB), restore 0.09 s.
