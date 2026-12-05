@@ -564,7 +564,7 @@ pub fn guard_hook(cfg: &Config, rovibe: &Path) -> Value {
 /// started it and pre-forks spare sessions with it, so another session could inherit it.
 /// RoVibe tools an agent may call without asking: they read, or write only to the game memory and the
 /// agent's own state. Locks, `studio_switch` and asset changes still ask (permission mode permitting).
-pub const ROVIBE_ALLOWED: [&str; 10] = [
+pub const ROVIBE_ALLOWED: [&str; 11] = [
     "game_list",
     "game_show",
     "lock_status",
@@ -575,6 +575,7 @@ pub const ROVIBE_ALLOWED: [&str; 10] = [
     "memory_read",
     "memory_related",
     "memory_write",
+    "stats_summary",
 ];
 
 pub fn session_settings(

@@ -35,6 +35,9 @@ pub struct Config {
     #[serde(default)]
     pub memory: MemorySettings,
 
+    #[serde(default)]
+    pub stats: StatsSettings,
+
     #[serde(default, rename = "mcp_server", skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<McpServerEntry>,
 }
@@ -487,6 +490,28 @@ impl Default for MemorySettings {
             briefing: true,
             briefing_chars: 3000,
             scan_on_import: true,
+        }
+    }
+}
+
+/// Game stats (plan §7).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct StatsSettings {
+    /// Days re-fetched each time (recent values move from `Projected` to final).
+    pub fetch_days: u32,
+    /// The window fetches on start when the last fetch is older than this (0 = never).
+    pub auto_fetch_hours: u32,
+    /// Add the RoVibe Stats module to a game's code after `game import-place`.
+    pub instrument_on_import: bool,
+}
+
+impl Default for StatsSettings {
+    fn default() -> Self {
+        StatsSettings {
+            fetch_days: 35,
+            auto_fetch_hours: 24,
+            instrument_on_import: true,
         }
     }
 }

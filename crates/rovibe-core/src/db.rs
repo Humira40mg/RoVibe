@@ -246,6 +246,19 @@ CREATE TABLE memory_link (
 );
 CREATE INDEX memory_link_dst ON memory_link(dst);
 "#,
+    // 7 — stats (plan §7): who wrote an annotation and which memory note it comes from; last fetch per game.
+    r#"
+ALTER TABLE annotation ADD COLUMN note TEXT;
+ALTER TABLE annotation ADD COLUMN author TEXT;
+ALTER TABLE annotation ADD COLUMN created_at INTEGER;
+CREATE INDEX annotation_game ON annotation(game_id, day);
+CREATE TABLE stat_fetch (
+  game_id INTEGER PRIMARY KEY REFERENCES game(id) ON DELETE CASCADE,
+  fetched_at INTEGER NOT NULL,
+  points INTEGER NOT NULL DEFAULT 0,
+  errors TEXT                            -- JSON {metric: message} for metrics that failed
+);
+"#,
 ];
 
 /// Opens the database, sets the connection pragmas and runs pending migrations.

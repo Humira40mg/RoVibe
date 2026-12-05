@@ -512,15 +512,45 @@ Indicators per game and per day (names verified on create.roblox.com/docs/cloud/
 | Traffic sources | `DailyActiveUsers` with `breakdown: ["AcquisitionSource"]`; funnel: `UniqueUsersWithPlaySessions` by `FunnelSource` | dimension values fetched once via `/dimension-values` |
 | Extra RFY depth | `RFYD1Playtime`, `RFYD2To7PlayDays`, `RFYD8To28PlayDays` | optional |
 
-TO VERIFY in phase 5 on one of your games: which `AcquisitionSource` values come back, real history depth served for
-a young game, and the data-point budget (`429` code `3000`) for a 35-day × N-metric fetch.
+Also fetched: the game's own events (`CustomEventCount` and `CustomEventSumValue` by `CustomEventName`, daily), the
+economy (`EconomyTransactionAmount` by `FlowType` and `CurrencyType`), and funnels (`FunnelStepCompletionRate` by
+`FunnelName` and `FunnelStep`, granularity `None`, stored as a snapshot of the last 28 days).
+
+API (verified 2026-12-05 on create.roblox.com/docs/cloud/guides/analytics): `POST
+https://apis.roblox.com/analytics-query-api/v1/universes/{id}/metrics` with `x-api-key`, body `{metric, granularity,
+startTime, endTime, breakdown?, filter?, limit?}`; answer `response.values[].{breakdowns[], dataPoints[].{time, value,
+status?}}`, or `202` with `done: false` and a `path` to poll with `GET`. `429` code `3000` = data-point budget
+exceeded (RoVibe retries with a shorter range).
+
+TO VERIFY on a real game: which `AcquisitionSource` values come back, real history depth served for a young game,
+and the data-point budget for a 35-day × N-metric fetch.
+
+### 7.1 Instrumentation template (requested on 2026-12-05)
+
+Roblox only records custom events, funnels, economy and progression when the game logs them with
+`AnalyticsService` (server side, published games only; not in Studio). Every game gets the same small server module,
+added by RoVibe (`rovibe stats instrument`, offered at game creation and after `import-place`):
+
+- `ServerScriptService/RoVibe/Stats` (Luau; a roblox-ts version for TS games): `Stats.event(player, name, value?,
+  fields?)`, `Stats.onboarding(player, stepName)`, `Stats.funnel(player, funnel, sessionId, stepName)`,
+  `Stats.earn` / `Stats.spend` (economy), `Stats.progress(player, path, level, status)`. Event names and funnel steps
+  are declared in one table at the top (Roblox allows 100 custom event names: names are stable, variations go in
+  custom fields); an undeclared name is refused with a warning. In Studio, calls are printed instead of sent.
+- `ServerScriptService/RoVibe/StatsAuto.server`: starts the onboarding funnel (step 1 on `PlayerAdded`).
+- What Roblox measures natively (retention, playtime, sessions, revenue, acquisition funnel) is not logged again.
+- Each game's agents set its funnel steps and events; a short guide (`docs/INSTRUMENT.md`, also given to agents as
+  a skill) says where to call what, and asks them to record what is measured in the game memory (§6.6). Updates
+  recorded as memory notes (`kind: update`) become chart annotations.
+- Optional: values a game saves itself in a DataStore can be read with a separate read-only key
+  (`universe-datastores.objects:read`), limited to 300 requests/minute per game; off by default.
 
 Values with status `Projected` are drawn dashed/hollow, `NotStatisticallySignificant` greyed with a "too few players"
 tooltip. Annotations (publish, ad campaign, thumbnail change…) are vertical markers on every chart. Screen per game:
 big tiles with 7-day and 28-day deltas, Cairo line charts with hover details, a one-sentence tooltip per indicator;
 an overview screen compares all games. MCP `stats_summary(game)` returns ~10 lines of text.
 
-API keys: one per purpose, never in the repo or the DB — `analytics` (`universe.analytics:read`), `agent-save`
+API keys: one per purpose, never in the repo, the config or the DB (Secret Service through `secret-tool` when
+available, otherwise a `0600` file in RoVibe's data folder) — `analytics` (`universe.analytics:read`), `agent-save`
 (`universe-places:write` only), `live-publish` (`universe:publish`, see §8).
 
 ---
