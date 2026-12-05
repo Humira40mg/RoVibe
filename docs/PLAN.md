@@ -409,6 +409,46 @@ Decision (2026-12-05): **leave the existing mcpctl as it is and build a separate
 `rovibe setup mcp` registers `rovibe` (tools) and `rovibe-gateway` in Claude Code. Switching your sessions from
 mcpctl to the RoVibe gateway is your call: RoVibe shows the command but never removes mcpctl from your Claude config.
 
+### 6.5 Importing a legacy Studio project (requested on 2026-12-05)
+
+Games built directly in Studio (no Rojo, no TypeScript) can be brought in **without touching the original**:
+
+1. **Source.** A local `.rbxl` / `.rbxlx`. A cloud-only place must first be saved to a file from Studio
+   (File > Save to File, or `save_place` on a place opened from disk). Open Cloud has an asset-delivery endpoint
+   (`asset-delivery-api/v1/assetId/{id}`) but it is not documented for place files and their versions: TO VERIFY in
+   phase 2, and not relied on.
+2. **Mechanical extraction** — `rovibe game import-place <file> --name "<Game>" [--env E]`, pure Rust with
+   `rbx_binary` / `rbx_xml` 3.0 (rbx-dom, the library Rojo itself uses): every `Script` / `LocalScript` /
+   `ModuleScript` becomes `.server.luau` / `.client.luau` / `.luau` under `code/src/<Service>/…`, nested scripts
+   become `init.*.luau` folders, and a `default.project.json` maps the services. Everything that is not code (parts,
+   terrain, models, UI) stays in `worlds/world.rbxl`, a copy of the original with its scripts emptied, so Rojo
+   syncs code on top of it. The original file is copied read-only to `worlds/backups/original-<ts>.rbxl`.
+   Script properties that a file cannot express (`Disabled`/`Enabled`, `RunContext`, attributes, tags) go into
+   `*.meta.json`. A report lists what was not handled (name clashes, scripts inside packages, linked sources).
+3. **Restructure by an agent, on the copy.** RoVibe starts an agent in the new `code/` folder with a generated
+   task: tidy the layout into `ReplicatedStorage/Shared`, `ServerScriptService/Server`,
+   `StarterPlayerScripts/Client`, add `--!strict` and types where safe, remove dead code, keep behaviour identical,
+   commit step by step in a fresh git repo, and run the game in Studio (via `studio switch --scratch`) to check
+   for errors. No conversion to TypeScript: the game stays in **Luau**.
+4. **Language per game.** `game.language = "luau" | "roblox-ts"` (new column, `luau` for imported games).
+   When RoVibe prepares a game's code folder for agents, it writes:
+   - `CLAUDE.md`: "This project is Luau only, managed with Rojo; never use roblox-ts, npm or `.ts` files."
+   - `.claude/settings.json` with `skillOverrides: { "<ts skill>": "off" }` and a permission deny rule
+     `Skill(<ts skill>)` as a second barrier (the docs list both; older Claude Code versions had bugs where
+     `"off"` did not block invocation, so both are written). If the TypeScript skill comes from a **plugin**,
+     `skillOverrides` does not apply: the project file sets `enabledPlugins: { "<plugin>@<marketplace>": false }`
+     instead.
+   - No roblox-ts tooling: no `package.json`, no `tsconfig.json`, no `rbxtsc` watch task; `rojo`, `selene`,
+     `stylua` and `luau-lsp` instead.
+   - A `roblox-ts` game gets the opposite (skill on, Luau-only notes off). The skill names are set once in config
+     (`[agents] typescript_skills = [...]`), so the public code names no specific skill.
+   The most robust alternative, if the user prefers it: move the TypeScript skill from the user scope
+   (`~/.claude/skills`) into each TypeScript project's own `.claude/skills/`, so it simply does not exist elsewhere.
+
+Phase: extraction (step 2) and the per-game language files (step 4) land in phase 2 next to `studio switch`,
+because the scratch copy is needed to test the result; the agent task (step 3) uses `agent start` from phase 4,
+and can be run by hand before that.
+
 ---
 
 ## 7. Stats
@@ -520,7 +560,7 @@ Each phase ends with passing tests, a short demo of the commands, RSS measuremen
    tabs, status bar, palette) with one working VTE terminal; minimal `rovibe mcp` (`game_list`); `ldd` test.
    Requires `vte4` (`sudo pacman -S vte4`).
 2. **Locks and studio-switch** — locks, queue, transient timers, reaping, Studio kill; RoVibe as Studio MCP client;
-   `studio switch` for world/scratch/cloud; world backups and size checks. Real TuxBlox tests and the answers to every
+   `studio switch` for world/scratch/cloud; world backups and size checks; legacy place import (§6.5 steps 2 and 4). Real TuxBlox tests and the answers to every
    TO VERIFY of §1 and §6.2.
 3. **Asset library** — store, previews, FTS5 search, MCP tools, gallery with playback, backup/restore, bulk import of
    existing folders and `asset_ids.json`; then the RoVibe gateway (§6.4) with the barrier and auto-registration, and
@@ -556,6 +596,9 @@ Each phase ends with passing tests, a short demo of the commands, RSS measuremen
 - Asset privacy: https://create.roblox.com/docs/projects/assets/privacy
 - TuxBlox: https://tuxblox.net/docs/advanced/command-line/launcher · https://tuxblox.net/docs/using-tuxblox/studio-mcp ·
   https://tuxblox.net/docs/getting-started/installing-tuxblox
-- Claude Code: https://code.claude.com/docs/en/agent-view · https://code.claude.com/docs/en/hooks
+- Claude Code: https://code.claude.com/docs/en/agent-view · https://code.claude.com/docs/en/hooks ·
+  https://code.claude.com/docs/en/skills (skillOverrides) · https://code.claude.com/docs/en/settings
+- rbx-dom (rbx_binary / rbx_xml 3.0.1, rbx_dom_weak 4.2.0 on crates.io, 2026-12-05) ·
+  https://create.roblox.com/docs/cloud/reference/domains/assetdelivery
 - Crate versions from crates.io on 2026-12-05: gtk4 0.11.5, libadwaita 0.9.2, vte4 0.10.0, relm4 0.11.0,
   rusqlite 0.43.0, rmcp 3.12.1, gstreamer 0.25.4, clap 4.6.10.
