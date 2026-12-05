@@ -186,6 +186,14 @@ CREATE INDEX journal_at ON journal(at);
     r#"
 ALTER TABLE game ADD COLUMN language TEXT CHECK (language IN ('luau','roblox-ts'));
 "#,
+    // 3 — launcher instances started by `studio switch`, stopped once Studio is closed.
+    r#"
+CREATE TABLE launcher (
+  pid INTEGER NOT NULL,
+  starttime INTEGER NOT NULL,
+  started_at INTEGER NOT NULL
+);
+"#,
 ];
 
 /// Opens the database, sets the connection pragmas and runs pending migrations.

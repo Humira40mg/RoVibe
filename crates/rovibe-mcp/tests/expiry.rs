@@ -43,6 +43,14 @@ async fn expiry_never_closes_unsaved_studio() -> anyhow::Result<()> {
         wait: Duration::ZERO,
     };
 
+    // 0. Studio runs but reports no open place (transient state): nothing was saved, so it stays open.
+    std::fs::write(fake.join("opened"), "")?;
+    ops::acquire(&ctx, take(holder.clone())).await?;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert_eq!(ops::reap(&ctx).await?.len(), 1);
+    assert!(studio.try_wait()?.is_none(), "Studio must not be closed when nothing was saved");
+    std::fs::write(fake.join("opened"), "/games/x/worlds/world.rbxl\n")?;
+
     // 1. The save needs the user: the lock is freed but Studio stays open.
     std::fs::write(fake.join("needs_user"), "")?;
     ops::acquire(&ctx, take(holder.clone())).await?;

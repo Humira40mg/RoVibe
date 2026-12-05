@@ -126,6 +126,8 @@ pub fn clean_scratch(cfg: &Config, g: &Game, now: i64, max_age_s: i64) -> usize 
         return 0;
     };
     let prefix = format!("{}-", g.slug);
+    // The document portal leaves Studio's lock files next to the copies: `.xdp-<copy>.lock-…`.
+    let portal_prefix = format!(".xdp-{}-", g.slug);
     let mut n = 0;
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
@@ -136,7 +138,8 @@ pub fn clean_scratch(cfg: &Config, g: &Game, now: i64, max_age_s: i64) -> usize 
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| now - d.as_secs() as i64 > max_age_s)
             .unwrap_or(false);
-        if name.starts_with(&prefix) && old && std::fs::remove_file(e.path()).is_ok() {
+        let ours = name.starts_with(&prefix) || name.starts_with(&portal_prefix);
+        if ours && old && std::fs::remove_file(e.path()).is_ok() {
             n += 1;
         }
     }

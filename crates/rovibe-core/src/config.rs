@@ -246,16 +246,19 @@ impl StudioSettings {
         if let Some(p) = &self.studio_mcp {
             return crate::util::expand_tilde(p);
         }
-        let tuxblox = crate::util::home_dir().join(".tuxblox/studio-mcp");
+        let home = crate::util::home_dir();
+        let tuxblox = home.join(".tuxblox/studio-mcp");
         if tuxblox.exists() {
             return tuxblox;
         }
+        // PATH, plus ~/.local/bin in case PATH is minimal (systemd user timers).
         std::env::var_os("PATH")
-            .and_then(|p| {
-                std::env::split_paths(&p)
-                    .map(|d| d.join("roblox-studio-mcp"))
-                    .find(|f| f.is_file())
-            })
+            .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+            .unwrap_or_default()
+            .into_iter()
+            .chain([home.join(".local/bin")])
+            .map(|d| d.join("roblox-studio-mcp"))
+            .find(|f| f.is_file())
             .unwrap_or(tuxblox)
     }
 

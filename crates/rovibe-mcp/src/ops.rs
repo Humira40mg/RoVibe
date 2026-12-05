@@ -167,10 +167,14 @@ pub async fn run_effects(ctx: &Mutex<Ctx>, reaped: &[Reaped]) {
             Resource::Studio => {
                 // Never close Studio without a successful save of everything open in it.
                 let (saved_ok, error) = match end_session(ctx, reason_str(r.reason)).await {
-                    Ok(Some(e)) => (e.saves.iter().all(|s| s.ok), None),
+                    Ok(Some(e)) => (
+                        e.saves.iter().all(|s| s.ok)
+                            && (!e.saves.is_empty() || studio_pids(ctx).is_empty()),
+                        None,
+                    ),
                     Ok(None) => match studio_mcp(ctx).await {
                         Ok(m) => {
-                            let s = save_all(&m).await;
+                            let s = save_all(&m, !studio_pids(ctx).is_empty()).await;
                             m.close().await;
                             match s {
                                 Ok(s) => (s.iter().all(|x| x.ok), None),
@@ -262,10 +266,37 @@ async fn studio_mcp(ctx: &Mutex<Ctx>) -> anyhow::Result<StudioMcp> {
     StudioMcp::spawn(&cmd, Duration::from_secs(10)).await
 }
 
-/// Saves every open Studio instance (File > Save, never a publish).
-async fn save_all(m: &StudioMcp) -> anyhow::Result<Vec<SaveReport>> {
+/// Studio's list of open places. While Studio is starting or showing a dialog it can briefly report
+/// nothing: when Studio processes are running, an empty answer is retried before being believed.
+async fn list_settled(m: &StudioMcp, studio_running: bool) -> anyhow::Result<Vec<StudioInstance>> {
+    let mut list = m.list().await?;
+    for _ in 0..3 {
+        if !list.is_empty() || !studio_running {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        list = m.list().await?;
+    }
+    Ok(list)
+}
+
+/// Saves every open Studio instance (File > Save, never a publish). If Studio is running but reports no
+/// open place, the answer contains one failed report, so callers never treat "nothing saved" as "saved".
+async fn save_all(m: &StudioMcp, studio_running: bool) -> anyhow::Result<Vec<SaveReport>> {
     let mut out = Vec::new();
-    for s in m.list().await? {
+    let list = list_settled(m, studio_running).await?;
+    if list.is_empty() && studio_running {
+        out.push(SaveReport {
+            studio_id: String::new(),
+            name: "Roblox Studio".into(),
+            status: "Unknown".into(),
+            message: Some(
+                "Studio is running but reports no open place; nothing could be saved".into(),
+            ),
+            ok: false,
+        });
+    }
+    for s in list {
         let r = m.save(&s.id).await;
         out.push(match r {
             Ok(r) => SaveReport {
@@ -304,12 +335,49 @@ async fn close_studio(ctx: &Mutex<Ctx>) -> Vec<u32> {
         Err(_) => return vec![],
     };
     let pids = procs::find_by_program(&needle);
-    if pids.is_empty() {
-        return vec![];
+    let killed = if pids.is_empty() {
+        vec![]
+    } else {
+        tokio::task::spawn_blocking(move || procs::terminate(&pids, grace))
+            .await
+            .unwrap_or_default()
+    };
+    stop_launchers(ctx).await;
+    killed
+}
+
+/// Launcher instances RoVibe started stay alive after Studio exits (a flatpak instance per launch):
+/// stop them once Studio is closed.
+async fn stop_launchers(ctx: &Mutex<Ctx>) {
+    let ids: Vec<ProcId> = match lock_ctx(ctx) {
+        Ok(c) => {
+            let rows: Vec<ProcId> =
+                c.db.prepare("SELECT pid, starttime FROM launcher")
+                    .and_then(|mut st| {
+                        st.query_map([], |r| {
+                            Ok(ProcId {
+                                pid: r.get(0)?,
+                                starttime: r.get::<_, i64>(1)? as u64,
+                            })
+                        })?
+                        .collect()
+                    })
+                    .unwrap_or_default();
+            let _ = c.db.execute("DELETE FROM launcher", []);
+            rows
+        }
+        Err(_) => return,
+    };
+    let pids: Vec<u32> = ids
+        .iter()
+        .filter(|i| i.is_alive())
+        .flat_map(|i| procs::tree(i.pid))
+        .collect();
+    if !pids.is_empty() {
+        let _ =
+            tokio::task::spawn_blocking(move || procs::terminate(&pids, Duration::from_secs(3)))
+                .await;
     }
-    tokio::task::spawn_blocking(move || procs::terminate(&pids, grace))
-        .await
-        .unwrap_or_default()
 }
 
 /// End of a Studio session: save what is open, back up the world of the open `world` session and check
@@ -341,7 +409,7 @@ async fn end_session_with(
         Some(s) => s,
         None => match studio_mcp(ctx).await {
             Ok(m) => {
-                let s = save_all(&m).await;
+                let s = save_all(&m, !studio_pids(ctx).is_empty()).await;
                 m.close().await;
                 s?
             }
@@ -477,7 +545,15 @@ async fn studio_switch_inner(
         (None, _) => s.place_id.is_some() && s.place_id == g.place_id,
     };
     // Already open: reuse it.
-    let open = m.list().await?;
+    let running = !studio_pids(ctx).is_empty();
+    let open = list_settled(&m, running).await?;
+    if open.is_empty() && running {
+        m.close().await;
+        bail!(
+            "Studio is running but reports no open place (start page, a dialog, or still loading). \
+             Nothing was closed; ask the user to close Studio or finish what it shows."
+        );
+    }
     if let Some(s) = open.iter().find(|s| wanted(s)) {
         let s = s.clone();
         m.close().await;
@@ -493,7 +569,7 @@ async fn studio_switch_inner(
     // Save and close what is open. Refuse to close Studio if a save needs the user.
     let mut saves = Vec::new();
     if !open.is_empty() {
-        saves = save_all(&m).await?;
+        saves = save_all(&m, running).await?;
         if let Some(bad) = saves.iter().find(|s| !s.ok) {
             m.close().await;
             bail!(
@@ -522,6 +598,12 @@ async fn studio_switch_inner(
     let mut cmd = std::process::Command::new(argv.first().context("empty [studio] launcher")?);
     cmd.args(&argv[1..]);
     let launcher_pid = spawn_detached(cmd)?;
+    if let (Some(id), Ok(c)) = (launcher_pid.and_then(ProcId::of), lock_ctx(ctx)) {
+        let _ = c.db.execute(
+            "INSERT INTO launcher (pid, starttime, started_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params![id.pid, id.starttime as i64, util::now()],
+        );
+    }
 
     // Wait for Studio to show the expected place.
     let started = Instant::now();

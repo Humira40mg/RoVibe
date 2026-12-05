@@ -69,8 +69,9 @@ impl StudioMcp {
     pub async fn spawn(command: &Path, timeout: Duration) -> anyhow::Result<StudioMcp> {
         if !command.exists() {
             bail!(
-                "Studio MCP server not found at {} — set [studio] studio_mcp in the config \
-                 (TuxBlox: Settings > Advanced > Copy MCP Gateway Location)",
+                "Studio MCP server not found (looked for {}, and roblox-studio-mcp on the PATH and in \
+                 ~/.local/bin) — set [studio] studio_mcp in the config to the command your Claude Code \
+                 `roblox-studio` server uses",
                 command.display()
             );
         }
