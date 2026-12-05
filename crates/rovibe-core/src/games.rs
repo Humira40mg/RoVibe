@@ -231,7 +231,9 @@ pub fn edit(conn: &Connection, key: &str, e: GameEdit) -> anyhow::Result<Game> {
         g.notes = v;
     }
     for (k, v) in e.folder_overrides {
-        if !FOLDER_KEYS.contains(&k.as_str()) || k == "library" {
+        if !FOLDER_KEYS.contains(&k.as_str())
+            || crate::config::SHARED_FOLDER_KEYS.contains(&k.as_str())
+        {
             bail!(
                 "unknown game folder « {k} » (expected one of: game, code, worlds, backups, captures, exports)"
             );
@@ -307,7 +309,7 @@ pub fn folders(cfg: &Config, g: &Game) -> BTreeMap<String, PathBuf> {
     let mut out = BTreeMap::new();
     let env = cfg.environment(&g.environment);
     for key in FOLDER_KEYS {
-        if key == "library" {
+        if crate::config::SHARED_FOLDER_KEYS.contains(&key) {
             continue;
         }
         let p = if let Some(o) = g.folder_overrides.get(key) {
@@ -333,6 +335,7 @@ pub fn folders(cfg: &Config, g: &Game) -> BTreeMap<String, PathBuf> {
     }
     if let Some(e) = env {
         out.insert("library".into(), e.resolve(&e.folders.library, ""));
+        out.insert("memory".into(), e.memory_root());
     }
     out
 }

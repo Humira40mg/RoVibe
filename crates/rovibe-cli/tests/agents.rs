@@ -88,7 +88,8 @@ impl Env {
         serde_json::from_str(&out).unwrap_or_else(|e| panic!("bad json from {args:?}: {e}\n{out}"))
     }
 
-    fn hook(&self, agent: Option<i64>, input: serde_json::Value) {
+    /// Runs `rovibe agent hook`; returns what it printed (only SessionStart may print: the memory briefing).
+    fn hook(&self, agent: Option<i64>, input: serde_json::Value) -> String {
         let id = agent.map(|i| i.to_string());
         let mut args = vec!["agent", "hook"];
         if let Some(i) = &id {
@@ -108,7 +109,10 @@ impl Env {
             .unwrap();
         let out = c.wait_with_output().unwrap();
         assert!(out.status.success(), "a hook must never fail");
-        assert!(out.stdout.is_empty(), "status hooks print nothing");
+        if input["hook_event_name"] != "SessionStart" {
+            assert!(out.stdout.is_empty(), "status hooks print nothing");
+        }
+        String::from_utf8_lossy(&out.stdout).into()
     }
 
     fn calls(&self) -> String {
@@ -178,11 +182,41 @@ fn start_hooks_sync_stop_forget() {
     // No `rovibe` server registered in this (empty) Claude config: it is passed on the command line.
     assert!(first.contains("--mcp-config "));
 
-    // Hooks. SessionStart tells RoVibe the session id Claude chose.
-    e.hook(
+    // Hooks. SessionStart tells RoVibe the session id Claude chose, and briefs the
+    // agent from the game memory (nothing yet: the hook prints nothing).
+    let out = e.hook(
         Some(id),
         serde_json::json!({"hook_event_name":"SessionStart","session_id":sid,"cwd":"/x","source":"startup"}),
     );
+    assert_eq!(out, "");
+    e.json(&[
+        "memory",
+        "write",
+        "Boats",
+        "--game",
+        "boat-race",
+        "--kind",
+        "system",
+        "--body",
+        "Boats spawn from BoatService.",
+    ]);
+    let out = e.hook(
+        Some(id),
+        serde_json::json!({"hook_event_name":"SessionStart","session_id":sid,"cwd":"/x","source":"clear"}),
+    );
+    let v: serde_json::Value = serde_json::from_str(&out).expect("SessionStart prints JSON");
+    assert_eq!(v["hookSpecificOutput"]["hookEventName"], "SessionStart");
+    let ctx = v["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(ctx.contains("Boats"), "{ctx}");
+    assert!(ctx.contains("memory_search"), "{ctx}");
+    // A resumed session already has it.
+    let out = e.hook(
+        Some(id),
+        serde_json::json!({"hook_event_name":"SessionStart","session_id":sid,"cwd":"/x","source":"resume"}),
+    );
+    assert_eq!(out, "");
     assert_eq!(
         e.json(&["agent", "show", "boat-race-1"])["session_id"],
         sid.as_str()

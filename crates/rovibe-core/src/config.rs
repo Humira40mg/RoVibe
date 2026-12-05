@@ -32,6 +32,9 @@ pub struct Config {
     #[serde(default)]
     pub gateway: GatewaySettings,
 
+    #[serde(default)]
+    pub memory: MemorySettings,
+
     #[serde(default, rename = "mcp_server", skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<McpServerEntry>,
 }
@@ -58,6 +61,13 @@ pub struct Folders {
     pub captures: String,
     pub exports: String,
     pub library: String,
+    /// The environment's memory vault (Markdown notes, Obsidian-compatible; plan §6.6).
+    #[serde(default = "default_memory_folder")]
+    pub memory: String,
+}
+
+fn default_memory_folder() -> String {
+    "_memory".into()
 }
 
 impl Default for Folders {
@@ -70,14 +80,18 @@ impl Default for Folders {
             captures: "{game}/captures".into(),
             exports: "{game}/exports".into(),
             library: "_library".into(),
+            memory: default_memory_folder(),
         }
     }
 }
 
 /// The folder kinds a game has. Order is the display order.
-pub const FOLDER_KEYS: [&str; 7] = [
-    "game", "code", "worlds", "backups", "captures", "exports", "library",
+pub const FOLDER_KEYS: [&str; 8] = [
+    "game", "code", "worlds", "backups", "captures", "exports", "library", "memory",
 ];
+
+/// Folder keys that belong to the environment, not to one game.
+pub const SHARED_FOLDER_KEYS: [&str; 2] = ["library", "memory"];
 
 /// Asset kinds of the library (plan §6.3) and their default subfolder.
 pub const ASSET_KINDS: [(&str, &str); 8] = [
@@ -108,6 +122,7 @@ impl Folders {
             "captures" => &self.captures,
             "exports" => &self.exports,
             "library" => &self.library,
+            "memory" => &self.memory,
             _ => return None,
         })
     }
@@ -121,6 +136,7 @@ impl Folders {
             "captures" => &mut self.captures,
             "exports" => &mut self.exports,
             "library" => &mut self.library,
+            "memory" => &mut self.memory,
             _ => bail!(
                 "unknown folder « {key} » (expected one of: {})",
                 FOLDER_KEYS.join(", ")
@@ -154,6 +170,11 @@ impl Environment {
         } else {
             self.root_path().join(p)
         }
+    }
+
+    /// The memory vault of this environment.
+    pub fn memory_root(&self) -> PathBuf {
+        self.resolve(&self.folders.memory, "")
     }
 
     pub fn folder(&self, key: &str, game_dir: &str) -> Option<PathBuf> {
@@ -444,6 +465,28 @@ impl Default for GatewaySettings {
             call_timeout_min: 30,
             log_max_mb: 5,
             gpu_wait_s: 120,
+        }
+    }
+}
+
+/// The game memory vault (plan §6.6).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct MemorySettings {
+    /// Give each agent a short briefing from the game's memory when its session starts.
+    pub briefing: bool,
+    /// Longest briefing, in characters.
+    pub briefing_chars: usize,
+    /// Map the game's script modules into the vault after `game import-place`.
+    pub scan_on_import: bool,
+}
+
+impl Default for MemorySettings {
+    fn default() -> Self {
+        MemorySettings {
+            briefing: true,
+            briefing_chars: 3000,
+            scan_on_import: true,
         }
     }
 }

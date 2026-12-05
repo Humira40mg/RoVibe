@@ -875,7 +875,7 @@ const STOPWORDS: [&str; 40] = [
     "un", "une", "et", "ou", "avec", "pour", "en", "au", "aux", "sur", "dans", "par",
 ];
 
-fn stem(w: &str) -> &str {
+pub fn stem(w: &str) -> &str {
     if w.len() > 3 && w.ends_with('s') && !w.ends_with("ss") {
         &w[..w.len() - 1]
     } else {

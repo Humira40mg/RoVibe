@@ -1,5 +1,6 @@
 //! `rovibe mcp`: the MCP server agents talk to (stdio): game registry, Studio/GPU locks and
-//! `studio_switch`; assets, memory and stats tools arrive with their phases (plan §9).
+//! `studio_switch`, the asset library, agent status and the game memory; stats tools arrive with
+//! their phase (plan §9).
 //!
 //! The owner of every lock taken here is this `rovibe mcp` process, which lives exactly as long as the
 //! agent's session: when the session ends, its locks are freed.
@@ -21,7 +22,7 @@ use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use rovibe_core::locks::{self, Holder, Resource};
 use rovibe_core::procs::ProcId;
 use rovibe_core::util::now;
-use rovibe_core::{Ctx, assets, games, journal};
+use rovibe_core::{Ctx, assets, games, journal, memory};
 use serde::Deserialize;
 
 pub const INSTRUCTIONS: &str = "RoVibe: the user's Roblox control room. Use it to look up the games you work on \
@@ -31,7 +32,10 @@ studio_id to use; take the `gpu` lock before GPU-heavy generation. Renew a lock 
 release it as soon as you are done (lock_release): locks expire, and Studio is saved and closed when the studio \
 lock expires. Before making any sound, music, voice, texture or model, search the asset library (assets_search): \
 reuse what exists; register what you make (assets_register) and record Roblox ids after uploads \
-(assets_mark_uploaded). When RoVibe started you as an agent, report with agent_status when you need the user. You can never publish to players.";
+(assets_mark_uploaded). Each game has a memory (Markdown notes on its systems, modules, decisions and lessons): \
+search it (memory_search) before building a system, since another game may already have one to reuse, and when you \
+finish something worth knowing, record what you built, where and why (memory_write). When RoVibe started you as an \
+agent, report with agent_status when you need the user. You can never publish to players.";
 
 #[derive(Clone)]
 pub struct RovibeServer {
@@ -163,6 +167,79 @@ pub struct AgentStatusArgs {
     pub state: String,
     /// One line for the user: what you need, or what you finished.
     pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MemorySearchArgs {
+    /// Words to look for in titles, tags and text. Empty: the latest notes.
+    #[serde(default)]
+    pub query: String,
+    /// Only notes of this game (slug or name). Omit to search every game: reuse is the point.
+    pub game: Option<String>,
+    /// system, module, asset-set, decision, lesson, update, index or note.
+    pub kind: Option<String>,
+    /// At most this many results (default 10).
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MemoryReadArgs {
+    /// Note title, or its path in the vault (`game-slug/Title`, `game-slug/modules/Name`).
+    pub note: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MemoryRelatedArgs {
+    /// Note title or path.
+    pub note: String,
+    /// How many links away (1 to 3, default 1).
+    pub depth: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MemoryWriteArgs {
+    /// Note title (or `game-slug/Title`). An existing note of the same game with this title is updated.
+    pub note: String,
+    /// Game slug; defaults to the game you were started for. `_shared` for notes about every game.
+    pub game: Option<String>,
+    /// system (how a feature works), module, asset-set, decision (what was chosen and why),
+    /// lesson (a pitfall to avoid), update (what changed in a release) or note.
+    pub kind: Option<String>,
+    /// Markdown. Link other notes with [[Title]]; name script files and asset ids.
+    pub body: String,
+    /// Add `body` at the end of the note instead of replacing it.
+    #[serde(default)]
+    pub append: bool,
+    pub tags: Option<Vec<String>>,
+    /// Source files this note is about, relative to the game's code folder.
+    pub files: Option<Vec<String>>,
+    /// Asset ids (from assets_search) this note uses.
+    pub assets: Option<Vec<i64>>,
+}
+
+/// The game this session works on, when RoVibe started it.
+fn own_game() -> Option<String> {
+    std::env::var("ROVIBE_GAME").ok().filter(|s| !s.is_empty())
+}
+
+/// The environment whose vault a memory call uses: the given game's, else this agent's game's, else the active one.
+fn memory_env<'a>(
+    ctx: &'a Ctx,
+    game: Option<&str>,
+) -> Result<&'a rovibe_core::config::Environment, String> {
+    let g = game
+        .filter(|g| *g != memory::SHARED)
+        .map(str::to_string)
+        .or_else(own_game);
+    let env = match g {
+        Some(g) => match games::get(&ctx.db, &g) {
+            Ok(g) => Some(g.environment),
+            Err(e) if game.is_some() => return Err(err(e)),
+            Err(_) => None,
+        },
+        None => None,
+    };
+    memory::environment(&ctx.config, env.as_deref()).map_err(err)
 }
 
 fn holder() -> Holder {
@@ -537,6 +614,115 @@ outside your control stops you, `done` with a one-line summary, `working` when y
             );
         }
         to_text(&after)
+    }
+
+    #[tool(
+        description = "Search the game memory: notes on systems, script modules, asset sets, decisions, lessons and \
+updates, across every game unless you give one. Do this before building a system: another game may already have it. \
+Results give the note path, kind, game and a snippet; read a note with memory_read."
+    )]
+    fn memory_search(&self, Parameters(a): Parameters<MemorySearchArgs>) -> Result<String, String> {
+        let ctx = self
+            .ctx
+            .lock()
+            .map_err(|_| "internal lock poisoned".to_string())?;
+        let env = memory_env(&ctx, a.game.as_deref())?;
+        let game = match a.game.as_deref() {
+            Some(g) if g != memory::SHARED => Some(games::get(&ctx.db, g).map_err(err)?.slug),
+            other => other.map(str::to_string),
+        };
+        let hits = memory::search(
+            &ctx.db,
+            env,
+            &memory::Query {
+                text: a.query,
+                game,
+                kind: a.kind,
+                limit: a.limit.unwrap_or(10).clamp(1, 50),
+            },
+        )
+        .map_err(err)?;
+        to_text(&hits)
+    }
+
+    #[tool(
+        description = "Read one memory note: its Markdown text, game, kind, tags, files, the notes it links to, the notes \
+linking to it (backlinks) and the assets it uses."
+    )]
+    fn memory_read(&self, Parameters(a): Parameters<MemoryReadArgs>) -> Result<String, String> {
+        let ctx = self
+            .ctx
+            .lock()
+            .map_err(|_| "internal lock poisoned".to_string())?;
+        let env = memory_env(&ctx, None)?;
+        to_text(&memory::read(&ctx.db, &ctx.config, env, &a.note).map_err(err)?)
+    }
+
+    #[tool(
+        description = "Notes around one note: what it links to and what links to it, up to `depth` links away. \
+Use it to see which modules a module depends on, or what uses a system."
+    )]
+    fn memory_related(
+        &self,
+        Parameters(a): Parameters<MemoryRelatedArgs>,
+    ) -> Result<String, String> {
+        let ctx = self
+            .ctx
+            .lock()
+            .map_err(|_| "internal lock poisoned".to_string())?;
+        let env = memory_env(&ctx, None)?;
+        let g = memory::related(&ctx.db, env, &a.note, a.depth.unwrap_or(1).clamp(1, 3), 60)
+            .map_err(err)?;
+        to_text(&g)
+    }
+
+    #[tool(
+        description = "Create or update a memory note (Markdown, readable in Obsidian by the user). Record what you \
+built, where (files, [[links]] to module notes) and why; a decision with its reason; a lesson when something went \
+wrong. Keep notes short and factual. Notes generated by the module scan keep your text below their scan block."
+    )]
+    fn memory_write(&self, Parameters(a): Parameters<MemoryWriteArgs>) -> Result<String, String> {
+        let ctx = self
+            .ctx
+            .lock()
+            .map_err(|_| "internal lock poisoned".to_string())?;
+        let env = memory_env(&ctx, a.game.as_deref())?.clone();
+        let shared = a.game.as_deref() == Some(memory::SHARED);
+        let game = match (shared, a.game.or_else(own_game)) {
+            (true, _) | (_, None) => None,
+            (false, Some(g)) => Some(games::get(&ctx.db, &g).map_err(err)?.slug),
+        };
+        let note = if shared && !a.note.contains('/') {
+            format!("{}/{}", memory::SHARED, a.note)
+        } else {
+            a.note
+        };
+        let author = holder().label;
+        let w = memory::write(
+            &ctx.db,
+            &ctx.config,
+            &env,
+            &memory::WriteNote {
+                note,
+                game,
+                kind: a.kind,
+                body: a.body,
+                append: a.append,
+                tags: a.tags,
+                files: a.files,
+                assets: a.assets,
+                author: author.clone(),
+            },
+        )
+        .map_err(err)?;
+        let _ = journal::log(
+            &ctx.db,
+            &author,
+            None,
+            "memory.write",
+            &serde_json::json!({ "note": w.path, "created": w.created }),
+        );
+        to_text(&w)
     }
 }
 

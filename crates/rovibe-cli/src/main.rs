@@ -13,6 +13,7 @@ use rovibe_core::{Ctx, Paths, games, journal};
 mod agent_cmd;
 mod assets_cmd;
 mod locks_cmd;
+mod memory_cmd;
 
 #[derive(Parser)]
 #[command(
@@ -51,6 +52,9 @@ enum Cmd {
     /// The asset library: search, import, previews, Roblox ids, backups.
     #[command(subcommand)]
     Assets(assets_cmd::AssetsCmd),
+    /// Game memory: Markdown notes (an Obsidian vault) on systems, modules, decisions and lessons.
+    #[command(subcommand)]
+    Memory(memory_cmd::MemoryCmd),
     /// MCP servers served by `rovibe gateway`.
     #[command(subcommand, name = "mcp-servers")]
     McpServers(assets_cmd::ServersCmd),
@@ -291,6 +295,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::Lock(c) => locks_cmd::lock_cmd(c, json),
         Cmd::Studio(c) => locks_cmd::studio_cmd(c, json),
         Cmd::Assets(c) => assets_cmd::assets_cmd(c, json),
+        Cmd::Memory(c) => memory_cmd::memory_cmd(c, json),
         Cmd::McpServers(c) => assets_cmd::servers_cmd(c, json),
         Cmd::Journal { game, since, limit } => {
             let ctx = Ctx::open()?;
@@ -620,8 +625,23 @@ fn game_cmd(c: GameCmd, json: bool) -> anyhow::Result<()> {
                 &serde_json::json!({ "source": file, "scripts": report.scripts_extracted,
                                      "left_in_world": report.left_in_world.len() }),
             )?;
+            // Map the extracted modules into the game memory; never fails the import.
+            let memory = if ctx.config.memory.scan_on_import {
+                Some(
+                    rovibe_core::memscan::scan(&ctx.db, &ctx.config, &g.slug)
+                        .map_err(|e| format!("{e:#}")),
+                )
+            } else {
+                None
+            };
             if json {
-                return print_json(&serde_json::json!({ "game": g, "report": report }));
+                let memory = memory.map(|m| match m {
+                    Ok(r) => serde_json::json!(r),
+                    Err(e) => serde_json::json!({ "error": e }),
+                });
+                return print_json(
+                    &serde_json::json!({ "game": g, "report": report, "memory": memory }),
+                );
             }
             println!("imported « {} » as {} (Luau, Rojo)", g.name, g.slug);
             println!(
@@ -640,6 +660,14 @@ fn game_cmd(c: GameCmd, json: bool) -> anyhow::Result<()> {
                     report.left_in_world.len(),
                     display_path(&code.join("IMPORT.md"))
                 );
+            }
+            match &memory {
+                Some(Ok(r)) => println!(
+                    "  memory     → {} module notes, {} links (rovibe memory show {}/Modules)",
+                    r.modules, r.links, g.slug
+                ),
+                Some(Err(e)) => println!("  memory     → module map not written: {e}"),
+                None => {}
             }
             println!(
                 "next: start an agent in {} to restructure the copy in Luau (plan §6.5, step 3)",

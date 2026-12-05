@@ -325,7 +325,11 @@ fn hook(agent: Option<i64>) -> anyhow::Result<()> {
     std::io::stdin().read_to_string(&mut input)?;
     let v: serde_json::Value = serde_json::from_str(&input).context("hook input is not JSON")?;
     let ctx = Ctx::open()?;
-    if let Some(e) = agents::apply_hook(&ctx.db, &v, agent, now())? {
+    let effect = agents::apply_hook(&ctx.db, &v, agent, now())?;
+    if v["hook_event_name"] == "SessionStart" {
+        session_briefing(&ctx, &v, agent, effect.as_ref().map(|e| &e.agent));
+    }
+    if let Some(e) = effect {
         if let (Some(msg), true) = (&e.notify, ctx.config.agents.notify) {
             let title = match &e.agent.game {
                 Some(g) => format!("{} · {}", e.agent.name, g),
@@ -335,6 +339,33 @@ fn hook(agent: Option<i64>) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Prints the game memory briefing as SessionStart context (Claude adds a hook's
+/// `additionalContext` to the conversation). A resumed session already has it.
+fn session_briefing(ctx: &Ctx, input: &serde_json::Value, id: Option<i64>, agent: Option<&Agent>) {
+    if !ctx.config.memory.briefing || input["source"] == "resume" {
+        return;
+    }
+    let game = match agent {
+        Some(a) => a.game.clone(),
+        None => id
+            .and_then(|id| agents::get(&ctx.db, id).ok())
+            .and_then(|a| a.game),
+    };
+    let Some(game) = game else { return };
+    // A broken vault must never stop the session from starting.
+    if let Ok(Some(b)) = rovibe_core::memory::briefing(
+        &ctx.db,
+        &ctx.config,
+        &game,
+        ctx.config.memory.briefing_chars,
+    ) {
+        println!(
+            "{}",
+            json!({ "hookSpecificOutput": { "hookEventName": "SessionStart", "additionalContext": b } })
+        );
+    }
 }
 
 fn exec_attach(a: &Agent) -> anyhow::Result<()> {

@@ -10,6 +10,8 @@ pub mod games;
 pub mod journal;
 pub mod langsetup;
 pub mod locks;
+pub mod memory;
+pub mod memscan;
 pub mod paths;
 pub mod place_import;
 pub mod previews;

@@ -208,6 +208,44 @@ ALTER TABLE agent ADD COLUMN model TEXT;
 CREATE UNIQUE INDEX agent_name ON agent(name);
 CREATE INDEX agent_game ON agent(game_id);
 "#,
+    // 6 — game memory (plan §6.6): index of the Markdown vault. The notes are the source of truth.
+    r#"
+CREATE TABLE memory_note (
+  id INTEGER PRIMARY KEY,
+  environment TEXT NOT NULL,
+  path TEXT NOT NULL,                    -- relative to the vault, '/' separated, without .md
+  title TEXT NOT NULL,
+  game TEXT, kind TEXT, tags TEXT, files TEXT, assets TEXT,
+  body TEXT NOT NULL DEFAULT '',
+  updated TEXT, author TEXT,
+  generated INTEGER NOT NULL DEFAULT 0,  -- written by `memory scan`
+  mtime INTEGER NOT NULL, size INTEGER NOT NULL,
+  UNIQUE (environment, path)
+);
+CREATE INDEX memory_note_game ON memory_note(environment, game);
+CREATE VIRTUAL TABLE memory_fts USING fts5(
+  title, tags, body,
+  content='memory_note', content_rowid='id',
+  tokenize = 'unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER memory_ai AFTER INSERT ON memory_note BEGIN
+  INSERT INTO memory_fts(rowid, title, tags, body) VALUES (new.id, new.title, new.tags, new.body);
+END;
+CREATE TRIGGER memory_ad AFTER DELETE ON memory_note BEGIN
+  INSERT INTO memory_fts(memory_fts, rowid, title, tags, body) VALUES ('delete', old.id, old.title, old.tags, old.body);
+END;
+CREATE TRIGGER memory_au AFTER UPDATE ON memory_note BEGIN
+  INSERT INTO memory_fts(memory_fts, rowid, title, tags, body) VALUES ('delete', old.id, old.title, old.tags, old.body);
+  INSERT INTO memory_fts(rowid, title, tags, body) VALUES (new.id, new.title, new.tags, new.body);
+END;
+CREATE TABLE memory_link (
+  src INTEGER NOT NULL REFERENCES memory_note(id) ON DELETE CASCADE,
+  target TEXT NOT NULL,                  -- as written, without alias or heading
+  dst INTEGER REFERENCES memory_note(id) ON DELETE SET NULL,
+  PRIMARY KEY (src, target)
+);
+CREATE INDEX memory_link_dst ON memory_link(dst);
+"#,
 ];
 
 /// Opens the database, sets the connection pragmas and runs pending migrations.
