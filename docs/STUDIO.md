@@ -38,15 +38,25 @@ rovibe studio list                                # what Studio has open (throug
 rovibe studio backups boat-game
 ```
 
-RoVibe talks to Studio through the Studio MCP server. Set its location once if it is not `~/.tuxblox/studio-mcp`:
+RoVibe talks to Studio through the Studio MCP server: `[studio] studio_mcp` in the config, else
+`~/.tuxblox/studio-mcp`, else a `roblox-studio-mcp` command on the PATH (use the same command as your Claude Code
+`roblox-studio` server: `claude mcp get roblox-studio`).
 
 ```toml
-# ~/.config/rovibe/config.toml
+# ~/.config/rovibe/config.toml (defaults shown)
 [studio]
-studio_mcp = "/full/path/to/studio-mcp"
-launcher = ["flatpak", "run", "<launcher id>"]   # `--open-file <path>` or a roblox-studio: link is appended
-process_match = "RobloxStudioBeta.exe"           # how Studio's processes are recognised
+# studio_mcp = "/full/path/to/studio-mcp"
+launcher = ["flatpak", "run", "--branch=stable", "--arch=x86_64", "--command=tuxblox", "--file-forwarding", "net.tuxblox.TuxBlox"]
+process_match = "RobloxStudioBeta.exe"   # program name of Studio's processes
+open_timeout_s = 120
 ```
+
+With `--file-forwarding` (as in TuxBlox's own `.desktop` files), RoVibe passes the world as `@@ <path> @@`, so the
+sandboxed launcher can open files outside your home folder (another drive, `/tmp`) through the document portal.
+Without it, a sandbox that only sees your home folder cannot open such files.
+
+Studio, under TuxBlox, reports only the file name of the place it has open (`world.rbxl`), so RoVibe recognises the
+world by its file name; only one Studio place is managed at a time (the `studio` lock).
 
 ## Importing a place built in Studio
 

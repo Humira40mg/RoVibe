@@ -289,7 +289,7 @@ async fn save_all(m: &StudioMcp) -> anyhow::Result<Vec<SaveReport>> {
 
 fn studio_pids(ctx: &Mutex<Ctx>) -> Vec<u32> {
     match lock_ctx(ctx) {
-        Ok(c) => procs::find_by_cmdline(&c.config.studio.process_match),
+        Ok(c) => procs::find_by_program(&c.config.studio.process_match),
         Err(_) => vec![],
     }
 }
@@ -303,7 +303,7 @@ async fn close_studio(ctx: &Mutex<Ctx>) -> Vec<u32> {
         ),
         Err(_) => return vec![],
     };
-    let pids = procs::find_by_cmdline(&needle);
+    let pids = procs::find_by_program(&needle);
     if pids.is_empty() {
         return vec![];
     }
@@ -411,7 +411,29 @@ pub async fn studio_switch(
     target: Target,
     caller: ProcId,
 ) -> anyhow::Result<Switched> {
-    let (g, launcher, file, timeout) = {
+    let r = studio_switch_inner(ctx, game_key, target, caller).await;
+    if let Err(e) = &r {
+        if let Ok(c) = lock_ctx(ctx) {
+            let game_id = games::get(&c.db, game_key).ok().map(|g| g.id);
+            let _ = journal::log(
+                &c.db,
+                "system",
+                game_id,
+                "studio.switch_failed",
+                &serde_json::json!({ "target": target, "error": format!("{e:#}") }),
+            );
+        }
+    }
+    r
+}
+
+async fn studio_switch_inner(
+    ctx: &Mutex<Ctx>,
+    game_key: &str,
+    target: Target,
+    caller: ProcId,
+) -> anyhow::Result<Switched> {
+    let (g, file, timeout) = {
         let c = lock_ctx(ctx)?;
         let held = locks::get(&c.db, Resource::Studio)?;
         match &held {
@@ -446,12 +468,7 @@ pub async fn studio_switch(
                 None
             }
         };
-        (
-            g,
-            c.config.studio.launcher.clone(),
-            file,
-            Duration::from_secs(c.config.studio.open_timeout_s),
-        )
+        (g, file, Duration::from_secs(c.config.studio.open_timeout_s))
     };
 
     let m = studio_mcp(ctx).await?;
@@ -492,17 +509,19 @@ pub async fn studio_switch(
     close_studio(ctx).await;
 
     // Launch the target, detached from this process.
-    let mut cmd = std::process::Command::new(launcher.first().context("empty [studio] launcher")?);
-    cmd.args(&launcher[1..]);
-    match &file {
-        Some(f) => {
-            cmd.arg("--open-file").arg(f);
+    let argv = {
+        let c = lock_ctx(ctx)?;
+        match &file {
+            Some(f) => c.config.studio.open_args(&f.to_string_lossy(), false),
+            None => c.config.studio.open_args(
+                &cloud_link(g.universe_id.unwrap(), g.place_id.unwrap()),
+                true,
+            ),
         }
-        None => {
-            cmd.arg(cloud_link(g.universe_id.unwrap(), g.place_id.unwrap()));
-        }
-    }
-    spawn_detached(cmd)?;
+    };
+    let mut cmd = std::process::Command::new(argv.first().context("empty [studio] launcher")?);
+    cmd.args(&argv[1..]);
+    let launcher_pid = spawn_detached(cmd)?;
 
     // Wait for Studio to show the expected place.
     let started = Instant::now();
@@ -524,8 +543,18 @@ pub async fn studio_switch(
             }
         }
         if started.elapsed() >= timeout {
+            // Do not leave the launcher (or an error dialog of it) behind.
+            if let Some(pid) = launcher_pid {
+                let tree = procs::tree(pid);
+                tokio::task::spawn_blocking(move || {
+                    procs::terminate(&tree, Duration::from_secs(3))
+                })
+                .await
+                .ok();
+            }
             bail!(
-                "Studio did not show {} within {} s (start page or another place?) — check the window",
+                "Studio did not show {} within {} s — the launcher may have shown an error (file outside \
+                 the folders it can read?), or Studio stayed on its start page",
                 file.as_ref()
                     .map(|f| f.display().to_string())
                     .unwrap_or_else(|| format!("place {}", g.place_id.unwrap_or(0))),
@@ -580,8 +609,8 @@ fn record_session(
     Ok(())
 }
 
-/// Starts a program in its own session so it outlives this process and its terminal.
-fn spawn_detached(mut cmd: std::process::Command) -> anyhow::Result<()> {
+/// Starts a program in its own session so it outlives this process and its terminal. Returns its pid.
+fn spawn_detached(mut cmd: std::process::Command) -> anyhow::Result<Option<u32>> {
     use std::os::unix::process::CommandExt;
     use std::process::Stdio;
     cmd.stdin(Stdio::null())
@@ -597,9 +626,10 @@ fn spawn_detached(mut cmd: std::process::Command) -> anyhow::Result<()> {
     let mut child = cmd
         .spawn()
         .with_context(|| format!("starting {:?}", cmd.get_program()))?;
+    let pid = child.id();
     // Reap the launcher when it exits so it does not linger as a zombie.
     std::thread::spawn(move || {
         let _ = child.wait();
     });
-    Ok(())
+    Ok(Some(pid))
 }

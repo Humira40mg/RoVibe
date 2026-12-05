@@ -57,3 +57,18 @@ Idle CPU is measured with 3 terminals open.
 **Decision:** RoVibe now defaults to the Cairo renderer (`GSK_RENDERER=cairo` unless you set the variable yourself).
 It meets the < 150 MB target with 3 terminals and keeps idle CPU near zero; the GL renderers burn 20–30 times more
 CPU at idle (the blinking cursor costs a full GL frame) for no visible benefit in a text UI.
+
+## Phase 2 — target laptop (2026-12-05)
+
+Release build, Cairo renderer (default), `scripts/measure.sh` without xdotool (terminals opened at start through
+`ROVIBE_OPEN_TERMINALS`), Studio page included.
+
+| | 0 terminals | 1 terminal | 3 terminals | idle CPU / 10 s |
+|---|---|---|---|---|
+| RoVibe window | 74.5 MB PSS (149.2 RSS) | 73.9 (149.1) | 74.8 (150.0) | 0 ms |
+| `rovibe mcp`, idle (now with the lock and Studio tools) | 5.6 MB PSS (8.0 RSS) | | | |
+
+Other timings on the laptop: release build 2 min 24 s; full test suite 34 tests passing; opening a 186 KB world
+in Studio through `studio switch` 15.7 s; importing a 4.8 MB place 0.55 s (39 scripts extracted).
+The window adds no periodic wake-up while no lock is held (database changes arrive through inotify), and one
+refresh every 30 s while a lock is held.

@@ -4,7 +4,7 @@
 
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{ServerCapabilities, ServerConfig};
+use rmcp::model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig};
 use rmcp::schemars::{self, JsonSchema};
 use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use serde::Deserialize;
@@ -33,24 +33,35 @@ impl Fake {
             .map(|(i, f)| {
                 let name = f.rsplit('/').next().unwrap_or(f);
                 serde_json::json!({ "id": format!("studio-{i}"), "name": name, "mode": "Edit",
-                                    "persistedToCloud": false, "file": f })
+                                    "persistedToCloud": false, "file": name })
             })
             .collect();
         serde_json::json!({ "studios": studios }).to_string()
     }
 
+    /// Like the real server: a human summary, then the JSON.
     #[tool(description = "save")]
-    fn save_place(&self, Parameters(a): Parameters<Id>) -> String {
+    fn save_place(&self, Parameters(a): Parameters<Id>) -> CallToolResult {
+        let v = self.save(&a.studio_id);
+        let summary = format!("{}: done.", v["status"].as_str().unwrap_or(""));
+        CallToolResult::success(vec![
+            ContentBlock::text(summary),
+            ContentBlock::text(v.to_string()),
+        ])
+    }
+}
+
+impl Fake {
+    fn save(&self, studio_id: &str) -> serde_json::Value {
         if self.dir.join("needs_user").exists() {
-            return serde_json::json!({ "status": "NeedsUserAction", "message": "never saved" })
-                .to_string();
+            return serde_json::json!({ "status": "NeedsUserAction", "message": "never saved" });
         }
         let n: u32 = std::fs::read_to_string(self.dir.join("saves"))
             .ok()
             .and_then(|s| s.trim().parse().ok())
             .unwrap_or(0);
         std::fs::write(self.dir.join("saves"), (n + 1).to_string()).unwrap();
-        serde_json::json!({ "status": "Saved", "filePath": a.studio_id }).to_string()
+        serde_json::json!({ "status": "Saved", "filePath": studio_id })
     }
 }
 

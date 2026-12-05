@@ -28,7 +28,7 @@ async fn expiry_never_closes_unsaved_studio() -> anyhow::Result<()> {
 
     // A stand-in "Studio" process whose command line carries the marker.
     let mut studio = std::process::Command::new("sh")
-        .args(["-c", &format!("sleep 60; : {marker}")])
+        .args(["-c", "sleep 60; true", &marker])
         .spawn()?;
     let holder = Holder {
         label: "agent:t".into(),

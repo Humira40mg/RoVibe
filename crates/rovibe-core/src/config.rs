@@ -196,13 +196,16 @@ impl Default for AgentSettings {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct StudioSettings {
-    /// Command that starts the TuxBlox launcher; `--open-file <path>` or a link is appended.
+    /// Command that starts the Studio launcher; `--open-file <path>` or a `roblox-studio:` link is appended.
+    /// With flatpak's `--file-forwarding`, the path is wrapped in `@@ … @@` (`@@u … @@` for a link) so the
+    /// sandbox can open files outside the home folder through the document portal.
     pub launcher: Vec<String>,
     /// Command of the Studio MCP server (TuxBlox: Settings > Advanced > Copy MCP Gateway Location).
-    /// When unset, RoVibe tries `~/.tuxblox/studio-mcp`.
+    /// When unset, RoVibe tries `~/.tuxblox/studio-mcp`, then `roblox-studio-mcp` on the PATH.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub studio_mcp: Option<String>,
-    /// Text found in the command line of Studio's processes; used to close Studio when a lock expires.
+    /// Program name of Studio's processes (matched against whole arguments, by file name); used to close
+    /// Studio when a lock expires.
     pub process_match: String,
     /// Seconds to wait for Studio to show the expected place after opening it.
     pub open_timeout_s: u64,
@@ -216,7 +219,18 @@ pub struct StudioSettings {
 impl Default for StudioSettings {
     fn default() -> Self {
         StudioSettings {
-            launcher: vec!["flatpak".into(), "run".into(), "net.tuxblox.TuxBlox".into()],
+            // As in TuxBlox's own .desktop files.
+            launcher: [
+                "flatpak",
+                "run",
+                "--branch=stable",
+                "--arch=x86_64",
+                "--command=tuxblox",
+                "--file-forwarding",
+                "net.tuxblox.TuxBlox",
+            ]
+            .map(String::from)
+            .to_vec(),
             studio_mcp: None,
             process_match: "RobloxStudioBeta.exe".into(),
             open_timeout_s: 120,
@@ -229,10 +243,33 @@ impl Default for StudioSettings {
 
 impl StudioSettings {
     pub fn studio_mcp_command(&self) -> std::path::PathBuf {
-        match &self.studio_mcp {
-            Some(p) => crate::util::expand_tilde(p),
-            None => crate::util::home_dir().join(".tuxblox/studio-mcp"),
+        if let Some(p) = &self.studio_mcp {
+            return crate::util::expand_tilde(p);
         }
+        let tuxblox = crate::util::home_dir().join(".tuxblox/studio-mcp");
+        if tuxblox.exists() {
+            return tuxblox;
+        }
+        std::env::var_os("PATH")
+            .and_then(|p| {
+                std::env::split_paths(&p)
+                    .map(|d| d.join("roblox-studio-mcp"))
+                    .find(|f| f.is_file())
+            })
+            .unwrap_or(tuxblox)
+    }
+
+    /// Arguments that open `target` (a file path, or a `roblox-studio:` link) with the launcher.
+    pub fn open_args(&self, target: &str, is_link: bool) -> Vec<String> {
+        let forwarding = self.launcher.iter().any(|a| a == "--file-forwarding");
+        let mut v = self.launcher.clone();
+        match (is_link, forwarding) {
+            (false, true) => v.extend(["--open-file", "@@", target, "@@"].map(String::from)),
+            (false, false) => v.extend(["--open-file", target].map(String::from)),
+            (true, true) => v.extend(["@@u", target, "@@"].map(String::from)),
+            (true, false) => v.push(target.into()),
+        }
+        v
     }
 }
 
@@ -348,6 +385,34 @@ impl Config {
 }
 
 #[cfg(test)]
+mod open_args_tests {
+    use super::StudioSettings;
+
+    #[test]
+    fn flatpak_file_forwarding_wraps_paths_and_links() {
+        let s = StudioSettings::default();
+        let a = s.open_args("/run/media/x/world.rbxl", false);
+        assert_eq!(
+            &a[a.len() - 4..],
+            ["--open-file", "@@", "/run/media/x/world.rbxl", "@@"]
+        );
+        let a = s.open_args("roblox-studio:1+task:EditPlace", true);
+        assert_eq!(
+            &a[a.len() - 3..],
+            ["@@u", "roblox-studio:1+task:EditPlace", "@@"]
+        );
+        let plain = StudioSettings {
+            launcher: vec!["studio".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            plain.open_args("/w.rbxl", false),
+            ["studio", "--open-file", "/w.rbxl"]
+        );
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -396,6 +461,6 @@ mod tests {
         );
         let ok = Config::parse("[[environment]]\nname='a'\nroot='~/R'\n").unwrap();
         assert_eq!(ok.environments[0].folders, Folders::default());
-        assert_eq!(ok.studio.launcher[2], "net.tuxblox.TuxBlox");
+        assert_eq!(ok.studio.launcher.last().unwrap(), "net.tuxblox.TuxBlox");
     }
 }

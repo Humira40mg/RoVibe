@@ -105,21 +105,27 @@ pub fn run_by_agent() -> bool {
         .any(|(_, c)| c == "claude")
 }
 
-/// Every pid whose command line contains `needle` (case-insensitive), excluding this process.
-pub fn find_by_cmdline(needle: &str) -> Vec<u32> {
-    let needle = needle.to_lowercase();
+/// Every pid (other than this one) that runs `program`: one of its arguments is that program, by
+/// file name (`/x/y/RobloxStudioBeta.exe`, `C:\\x\\RobloxStudioBeta.exe`), case-insensitive. Matching whole
+/// arguments, not substrings, keeps shells whose command line merely mentions the name out.
+pub fn find_by_program(program: &str) -> Vec<u32> {
+    let want = program.to_lowercase();
     let me = std::process::id();
-    let mut out = Vec::new();
-    for (pid, cmd) in all_cmdlines() {
-        if pid != me && cmd.to_lowercase().contains(&needle) {
-            out.push(pid);
-        }
-    }
+    let mut out: Vec<u32> = all_argvs()
+        .into_iter()
+        .filter(|(pid, argv)| {
+            *pid != me
+                && argv
+                    .iter()
+                    .any(|a| a.rsplit(['/', '\\']).next().unwrap_or(a).to_lowercase() == want)
+        })
+        .map(|(pid, _)| pid)
+        .collect();
     out.sort_unstable();
     out
 }
 
-fn all_cmdlines() -> Vec<(u32, String)> {
+fn all_argvs() -> Vec<(u32, Vec<String>)> {
     let Ok(rd) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
@@ -128,8 +134,12 @@ fn all_cmdlines() -> Vec<(u32, String)> {
         .filter_map(|pid| {
             let raw =
                 std::fs::read(Path::new("/proc").join(pid.to_string()).join("cmdline")).ok()?;
-            let cmd = String::from_utf8_lossy(&raw).replace('\0', " ");
-            Some((pid, cmd.trim().to_string()))
+            let argv = raw
+                .split(|b| *b == 0)
+                .filter(|a| !a.is_empty())
+                .map(|a| String::from_utf8_lossy(a).into_owned())
+                .collect();
+            Some((pid, argv))
         })
         .collect()
 }
@@ -216,6 +226,26 @@ mod tests {
             ancestors(me.pid).first().map(|a| a.0),
             Some(std::os::unix::process::parent_id())
         );
+    }
+
+    #[test]
+    fn find_by_program_matches_whole_arguments() {
+        let name = format!("rovibe-test-prog-{}", std::process::id());
+        let mut c = std::process::Command::new("sh")
+            .args(["-c", "sleep 30; true", &name])
+            .spawn()
+            .unwrap();
+        // A shell that only mentions the name inside a longer argument does not match.
+        let mut decoy = std::process::Command::new("sh")
+            .args(["-c", &format!("sleep 30; echo {name}")])
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(find_by_program(&name.to_uppercase()), vec![c.id()]);
+        for p in [&mut c, &mut decoy] {
+            p.kill().unwrap();
+            p.wait().unwrap();
+        }
     }
 
     #[test]

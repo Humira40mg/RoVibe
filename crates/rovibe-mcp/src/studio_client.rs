@@ -28,8 +28,8 @@ pub struct StudioInstance {
 }
 
 impl StudioInstance {
-    /// True if this instance has `path` open (compared by full path, then by file name, because the
-    /// Studio side may see the file through the compatibility layer's drive letters).
+    /// True if this instance has `path` open. Under TuxBlox, Studio reports only the file's base name
+    /// (`world.rbxl`), so the comparison falls back to the file name.
     pub fn has_file(&self, path: &Path) -> bool {
         let Some(f) = &self.file else { return false };
         let f = f.replace('\\', "/");
@@ -95,7 +95,13 @@ impl StudioMcp {
         Ok(StudioMcp { client, timeout })
     }
 
-    async fn call(&self, tool: &'static str, args: serde_json::Value) -> anyhow::Result<String> {
+    /// Calls a tool and returns its JSON answer. Studio MCP tools may return several text items
+    /// (a human summary, then the JSON): the first item that parses as JSON wins.
+    async fn call(
+        &self,
+        tool: &'static str,
+        args: serde_json::Value,
+    ) -> anyhow::Result<serde_json::Value> {
         let mut p = CallToolRequestParams::new(tool);
         if let serde_json::Value::Object(m) = args {
             if !m.is_empty() {
@@ -105,15 +111,25 @@ impl StudioMcp {
         let r = tokio::time::timeout(self.timeout, self.client.call_tool(p))
             .await
             .with_context(|| format!("{tool}: no answer from Studio in time"))??;
-        let text: String = r
+        let items: Vec<String> = r
             .content
             .iter()
             .filter_map(|c| c.as_text().map(|t| t.text.clone()))
             .collect();
         if r.is_error == Some(true) {
-            bail!("{tool}: {text}");
+            bail!("{tool}: {}", items.join(" "));
         }
-        Ok(text)
+        if let Some(v) = r.structured_content.clone() {
+            return Ok(v);
+        }
+        items
+            .iter()
+            .find_map(|t| {
+                serde_json::from_str::<serde_json::Value>(t.trim())
+                    .ok()
+                    .filter(|v| v.is_object())
+            })
+            .with_context(|| format!("unexpected {tool} answer: {}", items.join(" | ")))
     }
 
     pub async fn list(&self) -> anyhow::Result<Vec<StudioInstance>> {
@@ -125,17 +141,18 @@ impl StudioMcp {
         let text = self
             .call("list_roblox_studios", serde_json::json!({}))
             .await?;
-        let l: L = serde_json::from_str(&text)
+        let l: L = serde_json::from_value(text.clone())
             .with_context(|| format!("unexpected list_roblox_studios answer: {text}"))?;
         Ok(l.studios)
     }
 
     /// File > Save of one instance. Never publishes.
     pub async fn save(&self, studio_id: &str) -> anyhow::Result<SaveResult> {
-        let text = self
+        let v = self
             .call("save_place", serde_json::json!({ "studio_id": studio_id }))
             .await?;
-        serde_json::from_str(&text).with_context(|| format!("unexpected save_place answer: {text}"))
+        serde_json::from_value(v.clone())
+            .with_context(|| format!("unexpected save_place answer: {v}"))
     }
 
     pub async fn close(self) {
