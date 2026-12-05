@@ -31,7 +31,7 @@ studio_id to use; take the `gpu` lock before GPU-heavy generation. Renew a lock 
 release it as soon as you are done (lock_release): locks expire, and Studio is saved and closed when the studio \
 lock expires. Before making any sound, music, voice, texture or model, search the asset library (assets_search): \
 reuse what exists; register what you make (assets_register) and record Roblox ids after uploads \
-(assets_mark_uploaded). You can never publish to players.";
+(assets_mark_uploaded). When RoVibe started you as an agent, report with agent_status when you need the user. You can never publish to players.";
 
 #[derive(Clone)]
 pub struct RovibeServer {
@@ -154,6 +154,15 @@ pub struct AssetsOverrideArgs {
     pub justification: String,
     /// The generation tool (its name or its end, e.g. `generate_3d`); any tool when omitted.
     pub tool: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AgentStatusArgs {
+    /// `waiting` (you need the user: a decision, a login, a file), `blocked` (stuck on something
+    /// outside your control), `working` (back at it) or `done`.
+    pub state: String,
+    /// One line for the user: what you need, or what you finished.
+    pub note: Option<String>,
 }
 
 fn holder() -> Holder {
@@ -481,6 +490,53 @@ you get a ticket that lets your next call of that tool through (one call, valid 
         )
         .map_err(err)?;
         to_text(&t)
+    }
+
+    #[tool(
+        description = "Tell the user what state you are in, shown next to your name in RoVibe's sidebar: \
+`waiting` with a note when you need them (a decision, a login, a file only they have), `blocked` when something \
+outside your control stops you, `done` with a one-line summary, `working` when you resume. Only for agents started by RoVibe."
+    )]
+    fn agent_status(&self, Parameters(a): Parameters<AgentStatusArgs>) -> Result<String, String> {
+        let id: i64 = std::env::var("ROVIBE_AGENT_ID")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .ok_or(
+                "this session was not started by RoVibe (no ROVIBE_AGENT_ID): nothing to update",
+            )?;
+        if !["working", "waiting", "blocked", "done"].contains(&a.state.as_str()) {
+            return Err(format!(
+                "state « {} » is not one of working, waiting, blocked, done",
+                a.state
+            ));
+        }
+        let ctx = self
+            .ctx
+            .lock()
+            .map_err(|_| "internal lock poisoned".to_string())?;
+        let waiting = matches!(a.state.as_str(), "waiting" | "blocked");
+        let note = a.note.as_deref().and_then(rovibe_core::agents::summary);
+        let c = rovibe_core::agents::Change {
+            state: Some(a.state.clone()),
+            waiting_for: Some(if waiting { note.clone() } else { None }),
+            last_message: (!waiting && note.is_some()).then(|| note.clone()),
+            ..Default::default()
+        };
+        let before = rovibe_core::agents::get(&ctx.db, id).map_err(err)?;
+        let after = rovibe_core::agents::update(&ctx.db, id, &c, now())
+            .map_err(err)?
+            .unwrap_or(before.clone());
+        if waiting && before.state != after.state && ctx.config.agents.notify {
+            let title = match &after.game {
+                Some(g) => format!("{} · {g}", after.name),
+                None => after.name.clone(),
+            };
+            rovibe_core::agents::desktop_notify(
+                &title,
+                after.waiting_for.as_deref().unwrap_or("needs you"),
+            );
+        }
+        to_text(&after)
     }
 }
 

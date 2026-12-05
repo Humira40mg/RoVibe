@@ -1,5 +1,5 @@
-//! Embedded terminals (VTE) in tabs. Phase 1 opens shells; phase 4 attaches them to Claude Code
-//! background sessions (`claude attach <id>`), so closing a tab will only detach.
+//! Embedded terminals (VTE) in tabs: shells, and agent sessions (`rovibe agent attach`, which runs
+//! `claude attach <id>`). Closing an agent's tab only detaches: the session keeps running.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -12,6 +12,8 @@ pub struct TabInfo {
     pub terminal: vte::Terminal,
     pub game: Option<String>,
     pub title: String,
+    /// The agent whose session this tab shows.
+    pub agent: Option<i64>,
 }
 
 type Callback = Rc<RefCell<Option<Box<dyn Fn()>>>>;
@@ -91,6 +93,7 @@ impl Terminals {
         cwd: &std::path::Path,
         argv: Option<Vec<String>>,
         game: Option<String>,
+        agent: Option<i64>,
     ) {
         let term = vte::Terminal::new();
         term.set_scrollback_lines(10_000);
@@ -120,10 +123,13 @@ impl Terminals {
         let t2 = term.clone();
         close.connect_clicked(move |_| me.close(&t2));
 
-        // Window title set by the program (OSC 0/2) becomes the tab title.
+        // Window title set by the program (OSC 0/2) becomes the tab title (agent tabs keep their name).
         let me = self.clone();
         let l2 = label.clone();
         term.connect_window_title_changed(move |t| {
+            if agent.is_some() {
+                return;
+            }
             if let Some(title) = t.window_title().filter(|s| !s.is_empty()) {
                 l2.set_text(&title);
                 if let Some(i) = me.tabs.borrow_mut().iter_mut().find(|i| &i.terminal == t) {
@@ -161,12 +167,22 @@ impl Terminals {
             terminal: term.clone(),
             game,
             title: title.to_string(),
+            agent,
         });
         let n = self.notebook.append_page(&term, Some(&tab));
         self.notebook.set_tab_reorderable(&term, true);
         self.notebook.set_current_page(Some(n));
         term.grab_focus();
         self.changed();
+    }
+
+    /// The tab showing an agent's session, if one is open.
+    pub fn of_agent(&self, id: i64) -> Option<vte::Terminal> {
+        self.tabs
+            .borrow()
+            .iter()
+            .find(|t| t.agent == Some(id))
+            .map(|t| t.terminal.clone())
     }
 
     pub fn close(&self, term: &vte::Terminal) {

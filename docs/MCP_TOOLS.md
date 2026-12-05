@@ -121,6 +121,19 @@ content → the existing asset, `outcome: "duplicate"`). `assets_link_to_game { 
 Returns a ticket that lets one call of that tool through within 10 minutes. The justification is journaled and
 shown to the user.
 
+## Agents
+
+### `agent_status`
+
+`{ state, note? }` with `state` = `waiting` (needs the user: a decision, a login, a file), `blocked` (stuck on
+something outside the agent's control), `working` or `done`. Shown next to the agent in the sidebar; `waiting` and
+`blocked` also raise a desktop notification. Only for sessions started by RoVibe (`ROVIBE_AGENT_ID` set): others get
+an error. Hooks set the state on their own; this tool is for what hooks cannot see. See [ADD_AGENT.md](ADD_AGENT.md).
+
+```json
+{ "state": "waiting", "note": "Needs the Open Cloud key to upload the new sounds" }
+```
+
 ## Gateway tools
 
 `rovibe gateway` serves other MCP servers' tools as `<server>__<tool>`, plus `lister_mcp`, `demarrer_mcp`,
@@ -130,5 +143,5 @@ answer `structuredContent.status = "existing_assets_found"` with `candidates` in
 
 ## Coming
 
-`agent_status` (phase 4), memory tools (phase 5), `stats_summary` (phase 6), `publish_saved` (phase 7). Planned
+Memory tools (phase 5), `stats_summary` (phase 6), `publish_saved` (phase 7). Planned
 signatures: plan §9.

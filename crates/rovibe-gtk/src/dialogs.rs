@@ -261,3 +261,171 @@ pub fn import_games(parent: &gtk::Widget, ctx: Shared, toast: impl Fn(String) + 
         toast(format!("{added} game(s) added, {skipped} skipped"));
     });
 }
+
+/// What the "New agent" dialog asks for.
+pub struct AgentRequest {
+    pub game: String,
+    pub task: String,
+    pub name: Option<String>,
+    pub model: Option<String>,
+    pub permission_mode: Option<String>,
+}
+
+impl AgentRequest {
+    /// Arguments of `rovibe agent start`.
+    pub fn args(&self) -> Vec<String> {
+        let mut a = vec![
+            "agent".into(),
+            "start".into(),
+            "--game".into(),
+            self.game.clone(),
+            "--task".into(),
+            self.task.clone(),
+        ];
+        for (flag, v) in [
+            ("--name", &self.name),
+            ("--model", &self.model),
+            ("--permission-mode", &self.permission_mode),
+        ] {
+            if let Some(v) = v {
+                a.extend([flag.to_string(), v.clone()]);
+            }
+        }
+        a
+    }
+}
+
+const PERMISSION_MODES: [(&str, &str); 5] = [
+    ("", "Claude's default"),
+    ("manual", "Ask for everything (manual)"),
+    ("acceptEdits", "Accept file edits"),
+    ("auto", "Auto mode"),
+    ("plan", "Plan first"),
+];
+
+/// Called with the result of a start: closes the dialog (`Ok`) or shows the error in it.
+pub type StartDone = Rc<dyn Fn(Result<(), String>)>;
+
+/// Starts an agent on a game. `start` receives the request and a callback that closes the dialog
+/// (`Ok`) or shows the error in it (`Err`).
+pub fn new_agent(
+    parent: &gtk::Widget,
+    ctx: Shared,
+    selected: Option<String>,
+    start: Rc<dyn Fn(AgentRequest, StartDone)>,
+) {
+    let (slugs, names): (Vec<String>, Vec<String>) = {
+        let c = ctx.borrow();
+        let env = c.config.default_environment().map(|e| e.name.clone());
+        games::list(&c.db, env.as_deref())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|g| (g.slug, g.name))
+            .unzip()
+    };
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    let group = adw::PreferencesGroup::builder()
+        .description(
+            "The agent is a Claude Code session running in the background, in the game's code folder. \
+             It keeps working when you close its tab or RoVibe.",
+        )
+        .build();
+    let game_model = gtk::StringList::new(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    let game_row = adw::ComboRow::builder()
+        .title("Game")
+        .model(&game_model)
+        .build();
+    if let Some(i) = selected.and_then(|s| slugs.iter().position(|g| *g == s)) {
+        game_row.set_selected(i as u32);
+    }
+    group.add(&game_row);
+    let task_group = adw::PreferencesGroup::builder().title("Task").build();
+    let task = gtk::TextView::builder()
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .top_margin(8)
+        .bottom_margin(8)
+        .left_margin(8)
+        .right_margin(8)
+        .accepts_tab(false)
+        .build();
+    let task_frame = gtk::Frame::builder()
+        .child(
+            &gtk::ScrolledWindow::builder()
+                .child(&task)
+                .min_content_height(110)
+                .build(),
+        )
+        .build();
+    task_group.add(&task_frame);
+    let more = adw::PreferencesGroup::new();
+    let name = adw::EntryRow::builder().title("Name (optional)").build();
+    let model = adw::EntryRow::builder()
+        .title("Model (optional: sonnet, opus…)")
+        .build();
+    let mode_model =
+        gtk::StringList::new(&PERMISSION_MODES.iter().map(|(_, l)| *l).collect::<Vec<_>>());
+    let mode_row = adw::ComboRow::builder()
+        .title("Permissions")
+        .model(&mode_model)
+        .build();
+    if let Some(p) = &ctx.borrow().config.agents.permission_mode {
+        if let Some(i) = PERMISSION_MODES.iter().position(|(m, _)| m == p) {
+            mode_row.set_selected(i as u32);
+        }
+    }
+    more.add(&name);
+    more.add(&model);
+    more.add(&mode_row);
+    let err = error_label();
+    body.append(&group);
+    body.append(&task_group);
+    body.append(&more);
+    body.append(&err);
+    let (dialog, ok) = frame("New agent", body.upcast_ref(), "Start");
+    if slugs.is_empty() {
+        err.set_text("Add a game first.");
+        err.set_visible(true);
+        ok.set_sensitive(false);
+    }
+    let d = dialog.clone();
+    let task2 = task.clone();
+    ok.connect_clicked(move |b| {
+        let buf = task2.buffer();
+        let text = buf
+            .text(&buf.start_iter(), &buf.end_iter(), false)
+            .trim()
+            .to_string();
+        if text.is_empty() {
+            err.set_text("Describe the task.");
+            err.set_visible(true);
+            return;
+        }
+        let opt = |e: &adw::EntryRow| Some(e.text().trim().to_string()).filter(|s| !s.is_empty());
+        let req = AgentRequest {
+            game: slugs[game_row.selected() as usize].clone(),
+            task: text,
+            name: opt(&name),
+            model: opt(&model),
+            permission_mode: Some(PERMISSION_MODES[mode_row.selected() as usize].0.to_string())
+                .filter(|s| !s.is_empty()),
+        };
+        b.set_sensitive(false);
+        err.set_visible(false);
+        let (d, err, b) = (d.clone(), err.clone(), b.clone());
+        start(
+            req,
+            Rc::new(move |r| match r {
+                Ok(()) => {
+                    d.close();
+                }
+                Err(e) => {
+                    err.set_text(&e);
+                    err.set_visible(true);
+                    b.set_sensitive(true);
+                }
+            }),
+        );
+    });
+    dialog.present(Some(parent));
+    task.grab_focus();
+}

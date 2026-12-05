@@ -23,6 +23,7 @@ use rovibe_core::locks::Resource;
 enum SideRow {
     Game(String),
     Terminal(vte::Terminal),
+    Agent(i64),
 }
 
 pub struct App {
@@ -52,6 +53,11 @@ pub struct App {
     refresh_pending: Cell<bool>,
     tick_pending: Cell<bool>,
     reaping: Cell<bool>,
+    /// Agents shown in the sidebar (count, last change), to rebuild it only when they changed.
+    agents_sig: Cell<(i64, i64)>,
+    /// `rovibe agent sync` is running / the 10 s sync tick is scheduled.
+    syncing_agents: Cell<bool>,
+    agent_tick: Cell<bool>,
     _db_monitors: Vec<gio::FileMonitor>,
 }
 
@@ -123,9 +129,10 @@ impl App {
         let agents_stack = gtk::Stack::new();
         agents_stack.add_named(
             &placeholder(
-                "No terminal open",
-                "Ctrl+Shift+T opens a terminal in the selected game's folder.\n\
-                 Agent sessions (Claude Code in the background) arrive in phase 4.",
+                "No session open",
+                "Ctrl+Shift+A starts an agent (Claude Code in the background) on the selected game.\n\
+                 Click an agent in the sidebar to open its session; closing the tab leaves it running.\n\
+                 Ctrl+Shift+T opens a shell in the game's folder.",
                 "utilities-terminal-symbolic",
             ),
             Some("empty"),
@@ -195,7 +202,8 @@ impl App {
         side_buttons.set_margin_bottom(6);
         for (label, action, tip) in [
             ("+ Game", "app.add-game", "Ctrl+Shift+N"),
-            ("+ Terminal", "app.new-terminal", "Ctrl+Shift+T"),
+            ("+ Agent", "app.new-agent", "Ctrl+Shift+A"),
+            ("+ Shell", "app.new-terminal", "Ctrl+Shift+T"),
         ] {
             let b = gtk::Button::with_label(label);
             b.set_action_name(Some(action));
@@ -302,6 +310,9 @@ impl App {
             refresh_pending: Cell::new(false),
             tick_pending: Cell::new(false),
             reaping: Cell::new(false),
+            agents_sig: Cell::new((-1, -1)),
+            syncing_agents: Cell::new(false),
+            agent_tick: Cell::new(false),
             _db_monitors: db_monitors,
         });
         *app_cell.borrow_mut() = Rc::downgrade(&a);
@@ -323,6 +334,15 @@ impl App {
             .unwrap_or(0);
         for _ in 0..n.min(9) {
             a.new_terminal(None);
+        }
+        // Same: open agents' sessions at start (comma-separated ids), and the New agent dialog.
+        if let Ok(ids) = std::env::var("ROVIBE_OPEN_AGENTS") {
+            for id in ids.split(',').filter_map(|s| s.trim().parse::<i64>().ok()) {
+                a.open_agent(id);
+            }
+        }
+        if std::env::var_os("ROVIBE_NEW_AGENT_DIALOG").is_some() {
+            a.new_agent();
         }
         // Same, for screenshots: start on a page (agents, assets, stats, studio, mcp).
         if let Ok(p) = std::env::var("ROVIBE_PAGE") {
@@ -362,15 +382,17 @@ impl App {
         self.sidebar.connect_row_activated(move |_, row| {
             let i = row.index() as usize;
             let kind = me.side_rows.borrow().get(i).map(|r| match r {
-                SideRow::Game(s) => Ok(s.clone()),
-                SideRow::Terminal(t) => Err(t.clone()),
+                SideRow::Game(s) => SideRow::Game(s.clone()),
+                SideRow::Terminal(t) => SideRow::Terminal(t.clone()),
+                SideRow::Agent(id) => SideRow::Agent(*id),
             });
             match kind {
-                Some(Ok(slug)) => *me.selected_game.borrow_mut() = Some(slug),
-                Some(Err(t)) => {
+                Some(SideRow::Game(slug)) => *me.selected_game.borrow_mut() = Some(slug),
+                Some(SideRow::Terminal(t)) => {
                     me.stack.set_visible_child_name("agents");
                     me.terminals.select_terminal(&t);
                 }
+                Some(SideRow::Agent(id)) => me.open_agent(id),
                 None => {}
             }
         });
@@ -467,8 +489,23 @@ impl App {
                 me.refresh();
             });
         });
+        self.action(app, "new-agent", &["<Ctrl><Shift>a"], |a| a.new_agent());
         let w = self.window.clone();
         self.action(app, "quit", &["<Ctrl><Shift>q"], move |_| w.close());
+        for (name, f) in [
+            ("open-agent", App::open_agent as fn(&Rc<App>, i64)),
+            ("stop-agent", App::stop_agent),
+            ("forget-agent", App::forget_agent),
+        ] {
+            let a = gio::SimpleAction::new(name, Some(glib::VariantTy::INT64));
+            let me = self.clone();
+            a.connect_activate(move |_, p| {
+                if let Some(id) = p.and_then(|v| v.get::<i64>()) {
+                    f(&me, id);
+                }
+            });
+            app.add_action(&a);
+        }
 
         // Parameterised actions: terminal by index, page by name, environment, game.
         let a = gio::SimpleAction::new("terminal", Some(glib::VariantTy::INT32));
@@ -535,7 +572,8 @@ impl App {
 
     fn commands(self: &Rc<Self>) -> Vec<Command> {
         let mut c = vec![
-            Command::new("New terminal", "Ctrl+Shift+T", "app.new-terminal"),
+            Command::new("New agent…", "Ctrl+Shift+A", "app.new-agent"),
+            Command::new("New shell", "Ctrl+Shift+T", "app.new-terminal"),
             Command::new("Close terminal", "Ctrl+Shift+W", "app.close-terminal"),
             Command::new("Next terminal", "Ctrl+PgDn", "app.next-terminal"),
             Command::new("Previous terminal", "Ctrl+PgUp", "app.prev-terminal"),
@@ -575,6 +613,20 @@ impl App {
                     )
                     .with_target(g.slug),
                 );
+            }
+        }
+        if let Ok(list) = rovibe_core::agents::list(&ctx.db, false, None) {
+            for a in list {
+                c.push(
+                    Command::new(format!("Open agent {}", a.name), "", "app.open-agent")
+                        .with_target(a.id),
+                );
+                let (label, action) = if a.is_active() {
+                    ("Stop agent", "app.stop-agent")
+                } else {
+                    ("Forget agent", "app.forget-agent")
+                };
+                c.push(Command::new(format!("{label} {}", a.name), "", action).with_target(a.id));
             }
         }
         for (i, t) in self.terminals.tabs().iter().enumerate() {
@@ -630,6 +682,7 @@ impl App {
         };
         let _ = reloaded;
         self.refresh();
+        self.sync_agents();
     }
 
     /// Rebuilds everything that shows data: environment picker, sidebar, status bar.
@@ -696,6 +749,9 @@ impl App {
         let env = ctx.config.default_environment().map(|e| e.name.clone());
         let list = games::list(&ctx.db, env.as_deref()).unwrap_or_default();
         let tabs = self.terminals.tabs();
+        let mut agents = rovibe_core::agents::list(&ctx.db, false, None).unwrap_or_default();
+        agents.reverse(); // oldest first under each game
+        self.agents_sig.set(rovibe_core::agents::signature(&ctx.db));
 
         if env.is_none() {
             let l = gtk::Label::new(Some(
@@ -721,16 +777,28 @@ impl App {
             ));
             self.sidebar.append(&b);
             rows.push(SideRow::Game(g.slug.clone()));
+            for a in agents.iter().filter(|a| a.game_id == Some(g.id)) {
+                rows.push(self.agent_row(a));
+            }
             for t in tabs
                 .iter()
-                .filter(|t| t.game.as_deref() == Some(g.slug.as_str()))
+                .filter(|t| t.agent.is_none() && t.game.as_deref() == Some(g.slug.as_str()))
             {
                 rows.push(self.terminal_row(t));
             }
         }
         let loose: Vec<_> = tabs
             .iter()
-            .filter(|t| t.game.is_none() || !list.iter().any(|g| Some(&g.slug) == t.game.as_ref()))
+            .filter(|t| {
+                (t.game.is_none() || !list.iter().any(|g| Some(&g.slug) == t.game.as_ref()))
+                    && !t.agent.is_some_and(|id| {
+                        agents.iter().any(|a| {
+                            a.id == id
+                                && a.game_id
+                                    .is_some_and(|gid| list.iter().any(|g| g.id == gid))
+                        })
+                    })
+            })
             .collect();
         if !loose.is_empty() {
             let l = gtk::Label::new(Some("Other terminals"));
@@ -759,6 +827,216 @@ impl App {
             self.sidebar
                 .select_row(self.sidebar.row_at_index(i as i32).as_ref());
         }
+        self.schedule_agent_sync();
+    }
+
+    fn agent_row(self: &Rc<Self>, a: &rovibe_core::agents::Agent) -> SideRow {
+        let b = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        b.add_css_class("rv-agent");
+        let dot = gtk::Label::new(Some("●"));
+        dot.add_css_class(&format!("rv-dot-{}", a.state));
+        dot.set_valign(gtk::Align::Start);
+        let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        text.set_hexpand(true);
+        let open = self.terminals.of_agent(a.id).is_some();
+        let l = gtk::Label::new(Some(&if open {
+            format!("{} ▸", a.name)
+        } else {
+            a.name.clone()
+        }));
+        l.set_xalign(0.0);
+        l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let sub = gtk::Label::new(Some(&agent_line(a)));
+        sub.set_xalign(0.0);
+        sub.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        sub.add_css_class("rv-agent-sub");
+        text.append(&l);
+        text.append(&sub);
+        b.append(&dot);
+        b.append(&text);
+        if a.is_active() {
+            let stop = gtk::Button::from_icon_name("media-playback-stop-symbolic");
+            stop.add_css_class("flat");
+            stop.add_css_class("rv-agent-stop");
+            stop.set_valign(gtk::Align::Center);
+            stop.set_tooltip_text(Some("Stop (the conversation is kept)"));
+            stop.set_action_name(Some("app.stop-agent"));
+            stop.set_action_target_value(Some(&a.id.to_variant()));
+            b.append(&stop);
+        }
+        let mut tip = format!("{} · {}", a.name, a.state);
+        if let Some(t) = &a.task {
+            tip.push_str(&format!("\nTask: {t}"));
+        }
+        if let Some(m) = a.waiting_for.as_ref().or(a.last_message.as_ref()) {
+            tip.push_str(&format!("\n{m}"));
+        }
+        if let Some(w) = a.worktree.as_ref().or(a.cwd.as_ref()) {
+            tip.push_str(&format!("\n{w}"));
+        }
+        tip.push_str("\nClick to open its session");
+        b.set_tooltip_text(Some(&tip));
+        self.sidebar.append(&b);
+        SideRow::Agent(a.id)
+    }
+
+    /// Rebuilds the sidebar when an agent changed (hooks write the database from other processes).
+    fn refresh_agents(self: &Rc<Self>) {
+        let sig = rovibe_core::agents::signature(&self.ctx.borrow().db);
+        if sig != self.agents_sig.get() {
+            self.refresh_sidebar();
+        }
+    }
+
+    /// Asks Claude Code (and tmux) how the active agents really are. Hooks keep the states current;
+    /// this catches what they cannot see (a session killed, a reboot).
+    fn sync_agents(self: &Rc<Self>) {
+        let any = rovibe_core::agents::list(&self.ctx.borrow().db, false, None)
+            .is_ok_and(|l| l.iter().any(|a| a.is_active()));
+        if !any || self.syncing_agents.replace(true) {
+            return;
+        }
+        let me = self.clone();
+        run_rovibe(vec!["agent".into(), "sync".into()], move |_| {
+            me.syncing_agents.set(false);
+            me.refresh_agents();
+        });
+    }
+
+    /// While the window is in front and some agent is active, sync every 10 s.
+    fn schedule_agent_sync(self: &Rc<Self>) {
+        let any = rovibe_core::agents::list(&self.ctx.borrow().db, false, None)
+            .is_ok_and(|l| l.iter().any(|a| a.is_active()));
+        if !any || self.agent_tick.replace(true) {
+            return;
+        }
+        let me = self.clone();
+        glib::timeout_add_seconds_local_once(10, move || {
+            me.agent_tick.set(false);
+            if me.window.is_active() {
+                me.sync_agents();
+                me.schedule_agent_sync();
+            }
+        });
+    }
+
+    fn new_agent(self: &Rc<Self>) {
+        let me = self.clone();
+        dialogs::new_agent(
+            self.window.upcast_ref(),
+            self.ctx.clone(),
+            self.selected_game.borrow().clone(),
+            Rc::new(move |req, done| {
+                let me = me.clone();
+                let game = req.game.clone();
+                me.toast(&format!("Starting an agent on {game}…"));
+                run_rovibe(req.args(), move |r| match r {
+                    Ok(v) => {
+                        done(Ok(()));
+                        me.refresh_sidebar();
+                        if let Some(id) = v["id"].as_i64() {
+                            me.open_agent(id);
+                        }
+                    }
+                    Err(e) => {
+                        if e.contains("accept the trust prompt") {
+                            me.open_trust_terminal(&game);
+                        }
+                        done(Err(e));
+                        me.refresh_sidebar();
+                    }
+                });
+            }),
+        );
+    }
+
+    /// Claude Code refuses to start in a folder it does not trust yet: open `claude` there once.
+    fn open_trust_terminal(self: &Rc<Self>, game: &str) {
+        let folder = {
+            let ctx = self.ctx.borrow();
+            games::find(&ctx.db, game)
+                .ok()
+                .flatten()
+                .and_then(|g| rovibe_core::agents::start_folder(&ctx.config, &g).ok())
+        };
+        if let Some(f) = folder {
+            self.terminals.open(
+                "Trust this folder",
+                &f,
+                Some(vec![rovibe_core::agents::claude_bin()]),
+                Some(game.to_string()),
+                None,
+            );
+            self.toast("Accept the trust prompt in the new tab, quit Claude (/exit), then start the agent again");
+        }
+    }
+
+    /// Shows an agent's session in a tab (`rovibe agent attach`), or selects its tab.
+    fn open_agent(self: &Rc<Self>, id: i64) {
+        self.stack.set_visible_child_name("agents");
+        if let Some(t) = self.terminals.of_agent(id) {
+            self.terminals.select_terminal(&t);
+            return;
+        }
+        let a = rovibe_core::agents::get(&self.ctx.borrow().db, id);
+        let a = match a {
+            Ok(a) => a,
+            Err(e) => return self.toast(&format!("{e:#}")),
+        };
+        let cwd = a
+            .worktree
+            .as_ref()
+            .or(a.cwd.as_ref())
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(rovibe_core::util::home_dir);
+        let argv = vec![
+            crate::studio_page::rovibe_bin()
+                .to_string_lossy()
+                .into_owned(),
+            "agent".into(),
+            "attach".into(),
+            id.to_string(),
+        ];
+        self.terminals
+            .open(&a.name, &cwd, Some(argv), a.game.clone(), Some(id));
+        self.refresh_sidebar();
+    }
+
+    fn stop_agent(self: &Rc<Self>, id: i64) {
+        let me = self.clone();
+        run_rovibe(
+            vec!["agent".into(), "stop".into(), id.to_string()],
+            move |r| {
+                match r {
+                    Ok(v) => me.toast(&format!(
+                        "{} stopped · its conversation is kept, click it to resume",
+                        v["name"].as_str().unwrap_or("agent")
+                    )),
+                    Err(e) => me.toast(&e),
+                }
+                if let Some(t) = me.terminals.of_agent(id) {
+                    me.terminals.close(&t);
+                }
+                me.refresh_sidebar();
+            },
+        );
+    }
+
+    fn forget_agent(self: &Rc<Self>, id: i64) {
+        let me = self.clone();
+        run_rovibe(
+            vec!["agent".into(), "forget".into(), id.to_string()],
+            move |r| {
+                if let Err(e) = r {
+                    me.toast(&e);
+                }
+                if let Some(t) = me.terminals.of_agent(id) {
+                    me.terminals.close(&t);
+                }
+                me.refresh_sidebar();
+            },
+        );
     }
 
     fn terminal_row(&self, t: &crate::terminals::TabInfo) -> SideRow {
@@ -830,6 +1108,7 @@ impl App {
             me.refresh_pending.set(false);
             me.refresh_status();
             me.refresh_assets();
+            me.refresh_agents();
             me.after_status();
         });
     }
@@ -1091,6 +1370,27 @@ impl App {
             }
         };
         self.stack.set_visible_child_name("agents");
-        self.terminals.open(&title, &cwd, None, game);
+        self.terminals.open(&title, &cwd, None, game, None);
+    }
+}
+
+/// The sidebar's second line for an agent.
+fn agent_line(a: &rovibe_core::agents::Agent) -> String {
+    match a.state.as_str() {
+        "working" => a
+            .task
+            .clone()
+            .map(|t| format!("working · {t}"))
+            .unwrap_or_else(|| "working".into()),
+        "waiting" | "blocked" => a.waiting_for.clone().unwrap_or_else(|| "needs you".into()),
+        "done" => a.last_message.clone().unwrap_or_else(|| "done".into()),
+        "failed" => format!(
+            "failed{}",
+            a.last_message
+                .as_ref()
+                .map(|m| format!(" · {m}"))
+                .unwrap_or_default()
+        ),
+        s => s.to_string(),
     }
 }

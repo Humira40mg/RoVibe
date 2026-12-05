@@ -694,35 +694,8 @@ fn register(ctx: &Ctx, file: &std::path::Path, new: NewAsset, json: bool) -> any
 
 /// Claude Code settings for the guard hook (matcher on the watched tool names).
 pub fn hook_config(cfg: &rovibe_core::Config) -> serde_json::Value {
-    let tools: Vec<String> = cfg
-        .assets
-        .guarded_tools
-        .iter()
-        .map(|g| regex_escape(&g.tool))
-        .collect();
-    let rovibe = std::env::current_exe()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "rovibe".into());
-    json!({
-        "hooks": {
-            "PreToolUse": [{
-                "matcher": format!("^mcp__.+__({})$", tools.join("|")),
-                "hooks": [{ "type": "command", "command": format!("{rovibe} assets guard"), "timeout": 20 }]
-            }]
-        }
-    })
-}
-
-fn regex_escape(s: &str) -> String {
-    s.chars()
-        .flat_map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                vec![c]
-            } else {
-                vec!['\\', c]
-            }
-        })
-        .collect()
+    let rovibe = std::env::current_exe().unwrap_or_else(|_| "rovibe".into());
+    json!({ "hooks": { "PreToolUse": [rovibe_core::agents::guard_hook(cfg, &rovibe)] } })
 }
 
 // ------------------------------------------------------------------ MCP servers of the gateway

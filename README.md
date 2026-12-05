@@ -29,7 +29,8 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 
 ## Status
 
-**Phase 3 of 7 (asset library and gateway) is in progress**; phases 1 (foundation) and 2 (locks and Studio) are done:
+**Phase 4 of 7 (agents) is in progress**; phases 1 (foundation), 2 (locks and Studio) and 3 (assets and gateway)
+are done:
 - environments, game registry, SQLite with migrations, the `rovibe` CLI (`--json` everywhere), the window with its
   layout, command palette and embedded terminals;
 - Studio and GPU locks shared by agents (FIFO queue, expiry, hard cap, freed when the agent's session ends),
@@ -38,7 +39,10 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
   the matching agent skill;
 - the asset library (dedup, previews, full-text search, Roblox ids, backups, gallery with playback) and
   `rovibe gateway`, which serves local MCP servers on demand, shares the GPU, and stops agents from generating
-  what already exists.
+  what already exists;
+- agents: Claude Code background sessions started per game, their state in the sidebar (working, waiting for you,
+  done, failed) from Claude Code hooks, sessions opened in tabs, desktop notifications, and four sub-agents
+  (checker, playtester, 3D artist, audio).
 
 The roadmap is in [`docs/PLAN.md`](docs/PLAN.md); measurements are in [`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md).
 
@@ -77,17 +81,23 @@ rovibe assets import ~/Roblox/my-game                  # index a game's sounds, 
 rovibe assets search cannon fire --kind sfx
 rovibe mcp-servers add ~/mcp/sfx-gen --generators generate_sfx --kind sfx
 claude mcp add --scope user rovibe-gateway -- "$(command -v rovibe)" gateway
+
+rovibe agent start --game my-game --task "Add a daily reward"   # a Claude Code background session
+rovibe agent list                                              # working / waiting / done / failed
+rovibe agent attach my-game-1                                  # open it (it keeps running when you leave)
 ```
 
 See [`docs/ADD_GAME.md`](docs/ADD_GAME.md), [`docs/STUDIO.md`](docs/STUDIO.md), [`docs/ASSETS.md`](docs/ASSETS.md),
-[`docs/GATEWAY.md`](docs/GATEWAY.md) and [`docs/MCP_TOOLS.md`](docs/MCP_TOOLS.md).
+[`docs/GATEWAY.md`](docs/GATEWAY.md), [`docs/ADD_AGENT.md`](docs/ADD_AGENT.md) and
+[`docs/MCP_TOOLS.md`](docs/MCP_TOOLS.md).
 
 ## Keyboard
 
 | Keys | Action |
 |---|---|
 | Ctrl+Shift+K | command palette |
-| Ctrl+Shift+T / Ctrl+Shift+W | open a terminal in the selected game's folder / close it |
+| Ctrl+Shift+A | new agent on the selected game |
+| Ctrl+Shift+T / Ctrl+Shift+W | open a shell in the selected game's folder / close the tab (an agent keeps running) |
 | Alt+1…9, Ctrl+PgUp / PgDn | switch terminal |
 | Ctrl+1…5 | Agents, Assets, Stats, Studio & locks, MCP Control |
 | Ctrl+Shift+C / Ctrl+Shift+V | copy / paste in the terminal |

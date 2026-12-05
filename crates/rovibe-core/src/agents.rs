@@ -1,0 +1,1693 @@
+//! Agents (plan §5): Claude Code sessions started for a game, and what they are doing.
+//!
+//! An agent is a Claude Code background session (`claude --bg`, the default) or, as a fallback, plain
+//! `claude` inside a detached tmux session. RoVibe picks the session id itself (`--session-id`), so the
+//! hooks Claude runs (`rovibe agent hook --agent <id>`) and `claude agents --json` both point back to the
+//! row here. Hooks are passed per session with `--settings <file>`: the user's own Claude settings are
+//! never edited to run agents.
+//!
+//! States: `working` (busy), `waiting` (needs you: permission, question, dialog), `done` (finished its
+//! turn), `failed` (API error or did not start), `stopped` (process gone; `attach` resumes it).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, bail};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::config::Config;
+use crate::games::{self, Game};
+use crate::paths::Paths;
+use crate::util::{now, slugify};
+
+pub const STATES: [&str; 6] = ["working", "waiting", "done", "blocked", "failed", "stopped"];
+/// States in which an agent may still change on its own.
+pub const ACTIVE: [&str; 3] = ["working", "waiting", "blocked"];
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Agent {
+    pub id: i64,
+    pub name: String,
+    pub game_id: Option<i64>,
+    /// Slug of the game.
+    pub game: Option<String>,
+    pub task: Option<String>,
+    /// Folder the session was started in.
+    pub cwd: Option<String>,
+    /// Where it really works when Claude moved it to a worktree.
+    pub worktree: Option<String>,
+    /// `claude-bg` or `tmux`.
+    pub backend: String,
+    /// What `claude attach` / `tmux attach -t` take.
+    pub handle: Option<String>,
+    pub session_id: Option<String>,
+    pub model: Option<String>,
+    pub state: String,
+    pub waiting_for: Option<String>,
+    /// One-line summary of its last answer (or the error).
+    pub last_message: Option<String>,
+    pub started_at: Option<i64>,
+    pub updated_at: Option<i64>,
+    pub ended_at: Option<i64>,
+}
+
+impl Agent {
+    /// How the agent appears in locks and the journal.
+    pub fn label(&self) -> String {
+        format!("agent:{}", self.name)
+    }
+
+    pub fn is_active(&self) -> bool {
+        ACTIVE.contains(&self.state.as_str())
+    }
+}
+
+const SELECT: &str = "SELECT a.id, a.name, a.game_id, g.slug, a.task, a.cwd, a.worktree, a.backend, \
+     a.handle, a.claude_session_id, a.model, a.state, a.waiting_for, a.last_message, a.started_at, \
+     a.updated_at, a.ended_at FROM agent a LEFT JOIN game g ON g.id = a.game_id";
+
+fn from_row(r: &Row) -> rusqlite::Result<Agent> {
+    Ok(Agent {
+        id: r.get(0)?,
+        name: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+        game_id: r.get(2)?,
+        game: r.get(3)?,
+        task: r.get(4)?,
+        cwd: r.get(5)?,
+        worktree: r.get(6)?,
+        backend: r.get(7)?,
+        handle: r.get(8)?,
+        session_id: r.get(9)?,
+        model: r.get(10)?,
+        state: r.get(11)?,
+        waiting_for: r.get(12)?,
+        last_message: r.get(13)?,
+        started_at: r.get(14)?,
+        updated_at: r.get(15)?,
+        ended_at: r.get(16)?,
+    })
+}
+
+/// Agents, newest first. Without `all`, those stopped or failed more than a day ago are left out.
+pub fn list(conn: &Connection, all: bool, game_id: Option<i64>) -> anyhow::Result<Vec<Agent>> {
+    let cutoff = if all { i64::MIN } else { now() - 86_400 };
+    let sql = format!(
+        "{SELECT} WHERE (?1 IS NULL OR a.game_id = ?1) \
+         AND (a.state NOT IN ('stopped','failed') OR coalesce(a.updated_at, 0) >= ?2) \
+         ORDER BY a.id DESC"
+    );
+    let mut st = conn.prepare(&sql)?;
+    let rows = st.query_map(params![game_id, cutoff], from_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+pub fn get(conn: &Connection, id: i64) -> anyhow::Result<Agent> {
+    conn.query_row(&format!("{SELECT} WHERE a.id = ?1"), [id], from_row)
+        .optional()?
+        .with_context(|| format!("no agent #{id}"))
+}
+
+/// Finds an agent by id, name, Claude background id or session id.
+pub fn find(conn: &Connection, key: &str) -> anyhow::Result<Option<Agent>> {
+    let key = key.trim().trim_start_matches('#');
+    if let Ok(id) = key.parse::<i64>() {
+        if let Some(a) = conn
+            .query_row(&format!("{SELECT} WHERE a.id = ?1"), [id], from_row)
+            .optional()?
+        {
+            return Ok(Some(a));
+        }
+    }
+    Ok(conn
+        .query_row(
+            &format!(
+                "{SELECT} WHERE a.name = ?1 OR a.handle = ?1 OR a.claude_session_id = ?1 \
+                 ORDER BY a.id DESC LIMIT 1"
+            ),
+            [key],
+            from_row,
+        )
+        .optional()?)
+}
+
+pub fn resolve(conn: &Connection, key: &str) -> anyhow::Result<Agent> {
+    find(conn, key)?.with_context(|| format!("no agent « {key} » (see `rovibe agent list`)"))
+}
+
+pub fn by_session(conn: &Connection, session_id: &str) -> anyhow::Result<Option<Agent>> {
+    Ok(conn
+        .query_row(
+            &format!("{SELECT} WHERE a.claude_session_id = ?1"),
+            [session_id],
+            from_row,
+        )
+        .optional()?)
+}
+
+/// What a new row holds before the session is started.
+#[derive(Debug, Clone, Default)]
+pub struct NewAgent {
+    pub name: String,
+    pub game_id: Option<i64>,
+    pub task: Option<String>,
+    pub cwd: Option<String>,
+    pub backend: String,
+    pub model: Option<String>,
+    pub session_id: Option<String>,
+}
+
+pub fn create(conn: &Connection, n: &NewAgent, at: i64) -> anyhow::Result<Agent> {
+    conn.execute(
+        "INSERT INTO agent (name, game_id, task, cwd, backend, model, claude_session_id, state, \
+         started_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,'working',?8,?8)",
+        params![
+            n.name,
+            n.game_id,
+            n.task,
+            n.cwd,
+            n.backend,
+            n.model,
+            n.session_id,
+            at
+        ],
+    )
+    .with_context(|| format!("creating agent « {} »", n.name))?;
+    get(conn, conn.last_insert_rowid())
+}
+
+/// A name nobody uses yet: `wanted` (slugified) or `<game>-<n>`.
+pub fn free_name(conn: &Connection, wanted: Option<&str>, game: &str) -> anyhow::Result<String> {
+    let taken = |n: &str| -> anyhow::Result<bool> {
+        Ok(conn
+            .query_row("SELECT 1 FROM agent WHERE name = ?1", [n], |_| Ok(()))
+            .optional()?
+            .is_some())
+    };
+    if let Some(w) = wanted.map(slugify).filter(|w| !w.is_empty()) {
+        if !taken(&w)? {
+            return Ok(w);
+        }
+        for i in 2.. {
+            let n = format!("{w}-{i}");
+            if !taken(&n)? {
+                return Ok(n);
+            }
+        }
+    }
+    for i in 1.. {
+        let n = format!("{game}-{i}");
+        if !taken(&n)? {
+            return Ok(n);
+        }
+    }
+    unreachable!()
+}
+
+/// A state change. `None` fields are left as they are; `Some(None)` clears.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Change {
+    pub state: Option<String>,
+    pub waiting_for: Option<Option<String>>,
+    pub last_message: Option<Option<String>>,
+    pub session_id: Option<String>,
+    pub worktree: Option<Option<String>>,
+    pub handle: Option<String>,
+    pub ended: bool,
+}
+
+impl Change {
+    pub fn state(s: &str) -> Change {
+        Change {
+            state: Some(s.into()),
+            ..Change::default()
+        }
+    }
+
+    /// True when applying it to `a` would change nothing.
+    fn is_noop(&self, a: &Agent) -> bool {
+        self.state.as_ref().is_none_or(|s| *s == a.state)
+            && self
+                .waiting_for
+                .as_ref()
+                .is_none_or(|w| *w == a.waiting_for)
+            && self
+                .last_message
+                .as_ref()
+                .is_none_or(|m| *m == a.last_message)
+            && self
+                .session_id
+                .as_ref()
+                .is_none_or(|s| Some(s) == a.session_id.as_ref())
+            && self.worktree.as_ref().is_none_or(|w| *w == a.worktree)
+            && self
+                .handle
+                .as_ref()
+                .is_none_or(|h| Some(h) == a.handle.as_ref())
+            && (!self.ended || a.ended_at.is_some())
+    }
+}
+
+/// Applies `c` to agent `id`. Returns the updated agent, or `None` when nothing changed (no write).
+pub fn update(conn: &Connection, id: i64, c: &Change, at: i64) -> anyhow::Result<Option<Agent>> {
+    let a = get(conn, id)?;
+    if c.is_noop(&a) {
+        return Ok(None);
+    }
+    if let Some(s) = &c.state {
+        anyhow::ensure!(STATES.contains(&s.as_str()), "unknown agent state « {s} »");
+    }
+    let reopened = c.state.as_deref().is_some_and(|s| ACTIVE.contains(&s));
+    conn.execute(
+        "UPDATE agent SET state = coalesce(?2, state), \
+           waiting_for = CASE WHEN ?3 THEN ?4 ELSE waiting_for END, \
+           last_message = CASE WHEN ?5 THEN ?6 ELSE last_message END, \
+           claude_session_id = coalesce(?7, claude_session_id), \
+           worktree = CASE WHEN ?8 THEN ?9 ELSE worktree END, \
+           handle = coalesce(?10, handle), \
+           ended_at = CASE WHEN ?11 THEN coalesce(ended_at, ?12) WHEN ?13 THEN NULL ELSE ended_at END, \
+           updated_at = ?12 \
+         WHERE id = ?1",
+        params![
+            id,
+            c.state,
+            c.waiting_for.is_some(),
+            c.waiting_for.clone().flatten(),
+            c.last_message.is_some(),
+            c.last_message.clone().flatten(),
+            c.session_id,
+            c.worktree.is_some(),
+            c.worktree.clone().flatten(),
+            c.handle,
+            c.ended,
+            at,
+            reopened,
+        ],
+    )?;
+    Ok(Some(get(conn, id)?))
+}
+
+/// Count and last change of the agents, to notice changes made by hooks in other processes.
+pub fn signature(conn: &Connection) -> (i64, i64) {
+    use std::hash::{Hash, Hasher};
+    conn.query_row(
+        "SELECT count(*), coalesce(group_concat(id || char(31) || state || char(31) || \
+         coalesce(waiting_for, '') || char(31) || coalesce(last_message, '') || char(31) || \
+         coalesce(worktree, ''), char(30)), '') FROM (SELECT * FROM agent ORDER BY id)",
+        [],
+        |r| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            r.get::<_, String>(1)?.hash(&mut h);
+            Ok((r.get(0)?, h.finish() as i64))
+        },
+    )
+    .unwrap_or((0, 0))
+}
+
+/// Deletes the row (the Claude conversation itself is kept by Claude Code).
+pub fn forget(conn: &Connection, id: i64) -> anyhow::Result<()> {
+    conn.execute(
+        "UPDATE lock SET holder_agent = NULL WHERE holder_agent = ?1",
+        [id],
+    )?;
+    conn.execute("DELETE FROM agent WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+/// First meaningful line of an answer, without Markdown decoration, at most 200 characters.
+pub fn summary(text: &str) -> Option<String> {
+    let line = text
+        .lines()
+        .map(|l| {
+            l.trim()
+                .trim_start_matches(['#', '*', '-', '>', '`', ' '])
+                .trim_end_matches(['*', '`', ' '])
+                .trim()
+        })
+        .find(|l| !l.is_empty())?;
+    let mut s: String = line.chars().take(200).collect();
+    if line.chars().count() > 200 {
+        s.push('…');
+    }
+    Some(s)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hooks
+
+/// Notification types that mean "the agent needs you".
+const NEEDS_YOU: [&str; 5] = [
+    "permission_prompt",
+    "idle_prompt",
+    "agent_needs_input",
+    "elicitation_dialog",
+    "elicitation_url_dialog",
+];
+
+/// What a hook did: the agent after the change and, when the user should hear about it, a message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HookEffect {
+    pub agent: Agent,
+    pub notify: Option<String>,
+}
+
+/// The change one Claude Code hook event means for an agent currently in `a`'s state.
+pub fn change_for_hook(a: &Agent, input: &Value) -> Option<(Change, Option<String>)> {
+    let event = input["hook_event_name"].as_str()?;
+    let s = |k: &str| input[k].as_str().map(str::to_string);
+    let mut c = Change::default();
+    let mut notify = None;
+    match event {
+        "SessionStart" => {
+            c.state = Some("working".into());
+            c.waiting_for = Some(None);
+            c.session_id = s("session_id");
+            if let (Some(cwd), Some(start)) = (s("cwd"), a.cwd.as_ref()) {
+                if &cwd != start {
+                    c.worktree = Some(Some(cwd));
+                }
+            }
+        }
+        "UserPromptSubmit" => {
+            c.state = Some("working".into());
+            c.waiting_for = Some(None);
+        }
+        "PermissionRequest" => {
+            c.state = Some("waiting".into());
+            let tool = s("tool_name").unwrap_or_else(|| "a tool".into());
+            c.waiting_for = Some(Some(format!("permission: {tool}")));
+            notify = Some(format!("asks permission to use {tool}"));
+        }
+        "PostToolUse" | "PostToolUseFailure" => {
+            if a.state != "waiting" {
+                return None;
+            }
+            c.state = Some("working".into());
+            c.waiting_for = Some(None);
+        }
+        "Notification" => {
+            let t = s("notification_type").unwrap_or_default();
+            if !NEEDS_YOU.contains(&t.as_str()) {
+                return None;
+            }
+            // Finished an hour ago and idle: still "done", not news.
+            if t == "idle_prompt" && a.state != "working" {
+                return None;
+            }
+            let msg = s("message").unwrap_or_else(|| t.replace('_', " "));
+            c.state = Some("waiting".into());
+            c.waiting_for = Some(Some(msg.clone()));
+            if a.state != "waiting" {
+                notify = Some(msg);
+            }
+        }
+        "Stop" => {
+            c.state = Some("done".into());
+            c.waiting_for = Some(None);
+            if let Some(m) = s("last_assistant_message").as_deref().and_then(summary) {
+                c.last_message = Some(Some(m));
+            }
+            notify = Some(
+                c.last_message
+                    .clone()
+                    .flatten()
+                    .map(|m| format!("finished: {m}"))
+                    .unwrap_or_else(|| "finished".into()),
+            );
+        }
+        "StopFailure" => {
+            c.state = Some("failed".into());
+            c.waiting_for = Some(None);
+            let err = s("error").unwrap_or_else(|| "unknown".into());
+            let detail = s("last_assistant_message")
+                .or_else(|| s("error_details"))
+                .and_then(|m| summary(&m));
+            c.last_message = Some(Some(match detail {
+                Some(d) => format!("{err}: {d}"),
+                None => err.clone(),
+            }));
+            notify = Some(format!("failed: {err}"));
+        }
+        "SessionEnd" => {
+            // /clear and /resume go on in the same process under another session id.
+            if matches!(s("reason").as_deref(), Some("clear" | "resume")) {
+                return None;
+            }
+            c.state = Some("stopped".into());
+            c.waiting_for = Some(None);
+            c.ended = true;
+        }
+        _ => return None,
+    }
+    Some((c, notify))
+}
+
+/// Handles one hook input. `agent_id` comes from `--agent` (set by `agent start`); otherwise the
+/// session id is looked up, and sessions RoVibe did not start are ignored (`Ok(None)`).
+pub fn apply_hook(
+    conn: &Connection,
+    input: &Value,
+    agent_id: Option<i64>,
+    at: i64,
+) -> anyhow::Result<Option<HookEffect>> {
+    let a = match agent_id {
+        Some(id) => match get(conn, id) {
+            Ok(a) => a,
+            Err(_) => return Ok(None),
+        },
+        None => match input["session_id"].as_str() {
+            Some(sid) => match by_session(conn, sid)? {
+                Some(a) => a,
+                None => return Ok(None),
+            },
+            None => return Ok(None),
+        },
+    };
+    let Some((c, notify)) = change_for_hook(&a, input) else {
+        return Ok(None);
+    };
+    let Some(updated) = update(conn, a.id, &c, at)? else {
+        return Ok(None);
+    };
+    if updated.state != a.state && matches!(updated.state.as_str(), "done" | "failed" | "stopped") {
+        crate::journal::log(
+            conn,
+            &updated.label(),
+            updated.game_id,
+            &format!("agent.{}", updated.state),
+            &json!({ "agent": updated.id, "message": updated.last_message }),
+        )?;
+    }
+    Ok(Some(HookEffect {
+        agent: updated,
+        notify,
+    }))
+}
+
+/// Shows a desktop notification with `notify-send` when it is installed. Never waits for it.
+pub fn desktop_notify(title: &str, body: &str) {
+    if let Some(bin) = crate::util::find_program("notify-send") {
+        let _ = Command::new(bin)
+            .args([
+                "--app-name=RoVibe",
+                "--icon=utilities-terminal",
+                title,
+                body,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Settings handed to each session
+
+fn shell_quote(s: &str) -> String {
+    if !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-+:=@".contains(c))
+    {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', r"'\''"))
+    }
+}
+
+fn regex_escape(s: &str) -> String {
+    let mut o = String::new();
+    for c in s.chars() {
+        if "\\.+*?()|[]{}^$".contains(c) {
+            o.push('\\');
+        }
+        o.push(c);
+    }
+    o
+}
+
+/// The PreToolUse hook entry that runs `rovibe assets guard` before the guarded generation tools.
+pub fn guard_hook(cfg: &Config, rovibe: &Path) -> Value {
+    let tools: Vec<String> = cfg
+        .assets
+        .guarded_tools
+        .iter()
+        .map(|g| regex_escape(&g.tool))
+        .collect();
+    json!({
+        "matcher": format!("^mcp__.+__({})$", tools.join("|")),
+        "hooks": [{
+            "type": "command",
+            "command": format!("{} assets guard", shell_quote(&rovibe.to_string_lossy())),
+            "timeout": 20
+        }]
+    })
+}
+
+/// The `--settings` JSON of one agent: its status hooks and the asset guard.
+pub fn session_settings(cfg: &Config, rovibe: &Path, agent_id: i64) -> Value {
+    let cmd = format!(
+        "{} agent hook --agent {agent_id}",
+        shell_quote(&rovibe.to_string_lossy())
+    );
+    // Informational hooks never hold Claude up; SessionStart and SessionEnd are short and must
+    // finish (the process may exit right after SessionEnd).
+    let quick = |matcher: Option<&str>| {
+        let mut v = json!({ "hooks": [{ "type": "command", "command": cmd, "async": true }] });
+        if let Some(m) = matcher {
+            v["matcher"] = json!(m);
+        }
+        json!([v])
+    };
+    let sync = json!([{ "hooks": [{ "type": "command", "command": cmd, "timeout": 5 }] }]);
+    json!({
+        "hooks": {
+            "SessionStart": sync,
+            "UserPromptSubmit": quick(None),
+            "PermissionRequest": quick(None),
+            "PostToolUse": quick(None),
+            "Notification": quick(Some(&NEEDS_YOU.join("|"))),
+            "Stop": quick(None),
+            "StopFailure": quick(None),
+            "SessionEnd": sync,
+            "PreToolUse": [guard_hook(cfg, rovibe)],
+        }
+    })
+}
+
+/// Names of the MCP servers registered for the user (and for `cwd`) in Claude Code's own config,
+/// read only. Unknown layout or no file: empty.
+pub fn registered_mcp_servers(cwd: &Path) -> Vec<String> {
+    let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(crate::util::home_dir);
+    let file = dir.join(".claude.json");
+    let Ok(v) = std::fs::read_to_string(&file)
+        .map_err(anyhow::Error::from)
+        .and_then(|s| Ok(serde_json::from_str::<Value>(&s)?))
+    else {
+        return vec![];
+    };
+    let mut out: Vec<String> = v["mcpServers"]
+        .as_object()
+        .map(|o| o.keys().cloned().collect())
+        .unwrap_or_default();
+    let mut p = Some(cwd);
+    while let Some(d) = p {
+        if let Some(o) = v["projects"][d.to_string_lossy().as_ref()]["mcpServers"].as_object() {
+            out.extend(o.keys().cloned());
+        }
+        p = d.parent();
+    }
+    if let Ok(s) = std::fs::read_to_string(cwd.join(".mcp.json")) {
+        if let Ok(m) = serde_json::from_str::<Value>(&s) {
+            if let Some(o) = m["mcpServers"].as_object() {
+                out.extend(o.keys().cloned());
+            }
+        }
+    }
+    out
+}
+
+/// The `--mcp-config` JSON of one agent, or `None` when it needs nothing extra.
+pub fn session_mcp(
+    cfg: &Config,
+    rovibe: &Path,
+    env: &BTreeMap<String, String>,
+    registered: &[String],
+) -> Option<Value> {
+    let mut servers = serde_json::Map::new();
+    let want = |name: &str| match cfg.agents.mcp.as_str() {
+        "never" => false,
+        "always" => true,
+        _ => !registered.iter().any(|r| r == name),
+    };
+    let exe = rovibe.to_string_lossy();
+    if want("rovibe") {
+        servers.insert(
+            "rovibe".into(),
+            json!({ "type": "stdio", "command": exe, "args": ["mcp"], "env": env }),
+        );
+    }
+    if !cfg.mcp_servers.is_empty() && want("rovibe-gateway") {
+        servers.insert(
+            "rovibe-gateway".into(),
+            json!({ "type": "stdio", "command": exe, "args": ["gateway"], "env": env }),
+        );
+    }
+    (!servers.is_empty()).then(|| json!({ "mcpServers": servers }))
+}
+
+/// Sub-agents every RoVibe agent can delegate to (plan §5): name and Markdown definition.
+pub const SUBAGENTS: [(&str, &str); 4] = [
+    (
+        "rovibe-checker",
+        include_str!("../templates/agents/rovibe-checker.md"),
+    ),
+    (
+        "rovibe-playtester",
+        include_str!("../templates/agents/rovibe-playtester.md"),
+    ),
+    (
+        "rovibe-3d-artist",
+        include_str!("../templates/agents/rovibe-3d-artist.md"),
+    ),
+    (
+        "rovibe-audio",
+        include_str!("../templates/agents/rovibe-audio.md"),
+    ),
+];
+
+/// One sub-agent Markdown file (front matter + prompt) as a `--agents` JSON definition.
+pub fn subagent_definition(md: &str) -> Value {
+    let mut def = serde_json::Map::new();
+    let body = match md
+        .strip_prefix("---\n")
+        .and_then(|r| r.split_once("\n---\n"))
+    {
+        Some((front, body)) => {
+            for line in front.lines() {
+                let Some((k, v)) = line.split_once(':') else {
+                    continue;
+                };
+                let (k, v) = (k.trim(), v.trim());
+                match k {
+                    "tools" | "disallowedTools" => {
+                        def.insert(
+                            k.into(),
+                            json!(
+                                v.split(',')
+                                    .map(str::trim)
+                                    .filter(|t| !t.is_empty())
+                                    .collect::<Vec<_>>()
+                            ),
+                        );
+                    }
+                    "name" => {}
+                    _ => {
+                        def.insert(k.into(), json!(v));
+                    }
+                }
+            }
+            body
+        }
+        None => md,
+    };
+    def.insert("prompt".into(), json!(body.trim()));
+    Value::Object(def)
+}
+
+/// The `--agents` JSON with RoVibe's sub-agents.
+pub fn subagents_json() -> Value {
+    Value::Object(
+        SUBAGENTS
+            .iter()
+            .map(|(n, md)| (n.to_string(), subagent_definition(md)))
+            .collect(),
+    )
+}
+
+fn brief(g: &Game, name: &str) -> String {
+    format!(
+        "You are the RoVibe agent « {name} » working on the Roblox game « {} » (slug `{}`). Other agents \
+         may work on other games at the same time. Use the `rovibe` MCP tools: game_show for this game's \
+         folders and ids; take the `studio` lock before any Roblox Studio call and the `gpu` lock before \
+         GPU-heavy generation, and release them when done; search the asset library (assets_search) before \
+         making any sound, texture or model. Call agent_status when you are blocked on something only the \
+         user can do. Never publish to players.",
+        g.name, g.slug
+    )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Starting, attaching, stopping
+
+/// What `agent start` accepts.
+#[derive(Debug, Clone, Default)]
+pub struct StartOptions {
+    pub task: String,
+    pub name: Option<String>,
+    pub model: Option<String>,
+    pub permission_mode: Option<String>,
+    /// A Claude Code agent definition to run as the main agent (`--agent`).
+    pub agent: Option<String>,
+    pub backend: Option<String>,
+    /// Start somewhere else than the game's code folder.
+    pub cwd: Option<PathBuf>,
+}
+
+/// A command line: program, arguments, extra environment, folder.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Launch {
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub cwd: PathBuf,
+}
+
+impl Launch {
+    fn command(&self) -> Command {
+        let mut c = Command::new(&self.program);
+        c.args(&self.args).envs(&self.env).current_dir(&self.cwd);
+        c
+    }
+}
+
+/// The folder an agent of `g` starts in: the code folder, else the game folder.
+pub fn start_folder(cfg: &Config, g: &Game) -> anyhow::Result<PathBuf> {
+    let f = games::folders(cfg, g);
+    [f.get("code"), f.get("game")]
+        .into_iter()
+        .flatten()
+        .find(|p| p.is_dir())
+        .cloned()
+        .with_context(|| {
+            format!(
+                "« {} » has no code or game folder on disk yet ({}): create it, or pass --cwd",
+                g.slug,
+                f.get("code")
+                    .map(|p| crate::util::display_path(p))
+                    .unwrap_or_default()
+            )
+        })
+}
+
+fn new_uuid() -> anyhow::Result<String> {
+    Ok(std::fs::read_to_string("/proc/sys/kernel/random/uuid")
+        .context("reading /proc/sys/kernel/random/uuid")?
+        .trim()
+        .to_string())
+}
+
+/// Program used for `claude` (tests point it to a fake with `ROVIBE_CLAUDE`).
+pub fn claude_bin() -> String {
+    std::env::var("ROVIBE_CLAUDE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "claude".into())
+}
+
+fn tmux_session(a: &Agent) -> String {
+    format!("rovibe-{}", a.name)
+}
+
+/// Builds the command that starts `a`. Writes its settings (and MCP config) under the state folder.
+pub fn plan_launch(
+    cfg: &Config,
+    paths: &Paths,
+    g: &Game,
+    a: &Agent,
+    o: &StartOptions,
+    rovibe: &Path,
+    cwd: &Path,
+) -> anyhow::Result<Launch> {
+    let dir = paths.state_dir.join("agents").join(a.id.to_string());
+    std::fs::create_dir_all(&dir)?;
+    let settings = dir.join("settings.json");
+    crate::util::write_atomic(
+        &settings,
+        serde_json::to_string_pretty(&session_settings(cfg, rovibe, a.id))?.as_bytes(),
+    )?;
+
+    let mut env: BTreeMap<String, String> = cfg.agents.env.clone();
+    env.insert("ROVIBE_GAME".into(), g.slug.clone());
+    env.insert("ROVIBE_AGENT".into(), a.name.clone());
+    env.insert("ROVIBE_AGENT_ID".into(), a.id.to_string());
+    env.insert("ROVIBE_AGENT_LABEL".into(), a.label());
+    if let Some(h) = std::env::var_os("ROVIBE_HOME").filter(|v| !v.is_empty()) {
+        env.insert("ROVIBE_HOME".into(), h.to_string_lossy().into_owned());
+    }
+
+    let mut claude: Vec<String> = Vec::new();
+    // `--mcp-config` takes several values: an option must follow it, never the prompt.
+    if let Some(m) = session_mcp(cfg, rovibe, &env, &registered_mcp_servers(cwd)) {
+        let f = dir.join("mcp.json");
+        crate::util::write_atomic(&f, serde_json::to_string_pretty(&m)?.as_bytes())?;
+        claude.extend(["--mcp-config".into(), f.to_string_lossy().into_owned()]);
+    }
+    if let Some(sid) = &a.session_id {
+        claude.extend(["--session-id".into(), sid.clone()]);
+    }
+    claude.extend(["--name".into(), a.name.clone()]);
+    claude.extend(["--settings".into(), settings.to_string_lossy().into_owned()]);
+    if let Some(m) = o.model.as_ref().or(cfg.agents.model.as_ref()) {
+        claude.extend(["--model".into(), m.clone()]);
+    }
+    if let Some(p) = o
+        .permission_mode
+        .as_ref()
+        .or(cfg.agents.permission_mode.as_ref())
+    {
+        claude.extend(["--permission-mode".into(), p.clone()]);
+    }
+    if let Some(ag) = &o.agent {
+        claude.extend(["--agent".into(), ag.clone()]);
+    }
+    if cfg.agents.subagents {
+        // Inline JSON: a file path is only read in non-interactive mode.
+        claude.extend(["--agents".into(), subagents_json().to_string()]);
+    }
+    if cfg.agents.brief {
+        claude.extend(["--append-system-prompt".into(), brief(g, &a.name)]);
+    }
+    claude.extend(cfg.agents.claude_args.iter().cloned());
+    let task = o.task.trim().to_string();
+    if task.starts_with('-') {
+        claude.push("--".into());
+    }
+
+    let backend = o.backend.as_deref().unwrap_or(&cfg.agents.backend);
+    Ok(match backend {
+        "tmux" => {
+            let mut args = vec![
+                "new-session".into(),
+                "-d".into(),
+                "-s".into(),
+                tmux_session(a),
+                "-c".into(),
+                cwd.to_string_lossy().into_owned(),
+            ];
+            for (k, v) in &env {
+                args.extend(["-e".into(), format!("{k}={v}")]);
+            }
+            args.push(claude_bin());
+            args.extend(claude);
+            args.push(task);
+            Launch {
+                program: "tmux".into(),
+                args,
+                env,
+                cwd: cwd.to_path_buf(),
+            }
+        }
+        _ => {
+            let mut args = vec!["--bg".into()];
+            args.extend(claude);
+            args.push(task);
+            Launch {
+                program: claude_bin(),
+                args,
+                env,
+                cwd: cwd.to_path_buf(),
+            }
+        }
+    })
+}
+
+/// Runs `c` and returns (success, stdout + stderr), killing it after `limit`.
+fn run_with_timeout(mut c: Command, limit: Duration) -> anyhow::Result<(bool, String)> {
+    let mut child = c
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("starting the command")?;
+    let t0 = Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break Some(s);
+        }
+        if t0.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let mut out = String::new();
+    use std::io::Read;
+    if let Some(mut s) = child.stdout.take() {
+        let _ = s.read_to_string(&mut out);
+    }
+    if let Some(mut s) = child.stderr.take() {
+        let _ = s.read_to_string(&mut out);
+    }
+    match status {
+        Some(s) => Ok((s.success(), strip_ansi(&out))),
+        None => bail!("no answer after {} s", limit.as_secs()),
+    }
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\u{1b}' {
+            if it.peek() == Some(&'[') {
+                it.next();
+                for d in it.by_ref() {
+                    if d.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The id in `backgrounded · <id> · <name>`.
+pub fn parse_backgrounded(out: &str) -> Option<String> {
+    out.lines().find_map(|l| {
+        let l = l.trim();
+        let rest = l.strip_prefix("backgrounded")?;
+        let id = rest.split('·').map(str::trim).find(|p| !p.is_empty())?;
+        Some(id.to_string())
+    })
+}
+
+/// Starts an agent for `g`. On failure the row is kept as `failed` with the reason.
+pub fn start(
+    conn: &Connection,
+    cfg: &Config,
+    paths: &Paths,
+    g: &Game,
+    o: &StartOptions,
+    rovibe: &Path,
+) -> anyhow::Result<Agent> {
+    anyhow::ensure!(!o.task.trim().is_empty(), "give the agent a task");
+    let backend = o.backend.clone().unwrap_or(cfg.agents.backend.clone());
+    anyhow::ensure!(
+        crate::config::AGENT_BACKENDS.contains(&backend.as_str()),
+        "unknown backend « {backend} »"
+    );
+    let cwd = match &o.cwd {
+        Some(c) => {
+            anyhow::ensure!(c.is_dir(), "{} is not a folder", c.display());
+            std::fs::canonicalize(c)?
+        }
+        None => start_folder(cfg, g)?,
+    };
+    let at = now();
+    let name = free_name(conn, o.name.as_deref(), &g.slug)?;
+    let a = create(
+        conn,
+        &NewAgent {
+            name,
+            game_id: Some(g.id),
+            task: Some(o.task.trim().to_string()),
+            cwd: Some(cwd.to_string_lossy().into_owned()),
+            backend: backend.clone(),
+            model: o.model.clone().or(cfg.agents.model.clone()),
+            session_id: Some(new_uuid()?),
+        },
+        at,
+    )?;
+    let launch = plan_launch(cfg, paths, g, &a, o, rovibe, &cwd)?;
+    let result = run_with_timeout(launch.command(), Duration::from_secs(60));
+    let fail = |why: String| -> anyhow::Error {
+        let _ = update(
+            conn,
+            a.id,
+            &Change {
+                state: Some("failed".into()),
+                last_message: Some(summary(&why)),
+                ended: true,
+                ..Change::default()
+            },
+            now(),
+        );
+        let hint = if why.contains("not trusted") {
+            format!(
+                "\nOpen a terminal in {}, run `claude` once and accept the trust prompt, then start the agent again.",
+                cwd.display()
+            )
+        } else {
+            String::new()
+        };
+        anyhow::anyhow!("agent « {} » did not start: {}{hint}", a.name, why.trim())
+    };
+    let (ok, out) = match result {
+        Ok(r) => r,
+        Err(e) => return Err(fail(format!("{e:#}"))),
+    };
+    if !ok {
+        return Err(fail(if out.trim().is_empty() {
+            format!("{} exited with an error", launch.program)
+        } else {
+            out
+        }));
+    }
+    let handle = match backend.as_str() {
+        "tmux" => tmux_session(&a),
+        _ => parse_backgrounded(&out).unwrap_or_else(|| a.name.clone()),
+    };
+    let a = update(
+        conn,
+        a.id,
+        &Change {
+            handle: Some(handle),
+            ..Change::default()
+        },
+        now(),
+    )?
+    .unwrap_or(a);
+    crate::journal::log(
+        conn,
+        "user",
+        a.game_id,
+        "agent.start",
+        &json!({ "agent": a.id, "name": a.name, "task": a.task, "backend": a.backend }),
+    )?;
+    Ok(a)
+}
+
+/// The command that shows the agent's session in a terminal (`claude attach`, `tmux attach`).
+pub fn attach_command(a: &Agent) -> Vec<String> {
+    let handle = a
+        .handle
+        .clone()
+        .or(a.session_id.clone())
+        .unwrap_or(a.name.clone());
+    match a.backend.as_str() {
+        "tmux" => vec!["tmux".into(), "attach-session".into(), "-t".into(), handle],
+        _ => vec![claude_bin(), "attach".into(), handle],
+    }
+}
+
+/// Stops the session (its conversation is kept) and marks the agent stopped.
+pub fn stop(conn: &Connection, a: &Agent) -> anyhow::Result<Agent> {
+    if let Some(h) = &a.handle {
+        let mut c = match a.backend.as_str() {
+            "tmux" => {
+                let mut c = Command::new("tmux");
+                c.args(["kill-session", "-t", h]);
+                c
+            }
+            _ => {
+                let mut c = Command::new(claude_bin());
+                c.args(["stop", h]);
+                c
+            }
+        };
+        if let Some(cwd) = a.cwd.as_deref().filter(|d| Path::new(d).is_dir()) {
+            c.current_dir(cwd);
+        }
+        let (ok, out) = run_with_timeout(c, Duration::from_secs(30))?;
+        // Already gone is fine; anything else is reported.
+        if !ok && a.is_active() && !out.to_lowercase().contains("no ") {
+            bail!("could not stop « {} »: {}", a.name, out.trim());
+        }
+    }
+    let c = Change {
+        state: Some("stopped".into()),
+        waiting_for: Some(None),
+        ended: true,
+        ..Change::default()
+    };
+    let out = update(conn, a.id, &c, now())?.unwrap_or_else(|| a.clone());
+    crate::journal::log(
+        conn,
+        "user",
+        a.game_id,
+        "agent.stop",
+        &json!({ "agent": a.id, "name": a.name }),
+    )?;
+    Ok(out)
+}
+
+/// One entry of `claude agents --json`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct BgEntry {
+    pub id: String,
+    pub session_id: Option<String>,
+    pub name: Option<String>,
+    pub state: String,
+    pub waiting_for: Option<String>,
+    pub cwd: Option<String>,
+    pub pid: Option<u32>,
+}
+
+pub fn parse_bg_list(v: &Value) -> Vec<BgEntry> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|e| {
+                    Some(BgEntry {
+                        id: e["id"].as_str()?.to_string(),
+                        session_id: e["sessionId"].as_str().map(String::from),
+                        name: e["name"].as_str().map(String::from),
+                        state: e["state"].as_str().unwrap_or("").to_string(),
+                        waiting_for: e["waitingFor"].as_str().map(String::from),
+                        cwd: e["cwd"].as_str().map(String::from),
+                        pid: e["pid"].as_u64().map(|p| p as u32),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Asks Claude Code for its background sessions (`claude agents --json --all`).
+pub fn claude_sessions() -> anyhow::Result<Vec<BgEntry>> {
+    let mut c = Command::new(claude_bin());
+    c.args(["agents", "--json", "--all"]);
+    let (ok, out) = run_with_timeout(c, Duration::from_secs(20))?;
+    anyhow::ensure!(ok, "claude agents --json failed: {}", out.trim());
+    let start = out
+        .find('[')
+        .context("claude agents --json printed no list")?;
+    let v: Value =
+        serde_json::from_str(out[start..].trim()).context("reading claude agents --json")?;
+    Ok(parse_bg_list(&v))
+}
+
+/// The change that brings `a` in line with what Claude Code reports (`None` = not listed).
+pub fn change_for_entry(a: &Agent, e: Option<&BgEntry>) -> Option<Change> {
+    let Some(e) = e else {
+        // Gone from Claude's list while we thought it ran.
+        return a.is_active().then(|| Change {
+            state: Some("stopped".into()),
+            waiting_for: Some(None),
+            ended: true,
+            ..Change::default()
+        });
+    };
+    let mut c = Change::default();
+    match e.state.as_str() {
+        "working" => {
+            c.state = Some("working".into());
+            c.waiting_for = Some(None);
+        }
+        "blocked" => {
+            c.state = Some("waiting".into());
+            // Keep the hook's more precise text when there is one.
+            if a.state != "waiting" || a.waiting_for.is_none() {
+                c.waiting_for = Some(e.waiting_for.clone().or(Some("needs you".into())));
+            }
+        }
+        "done" | "failed" | "stopped" => {
+            c.state = Some(e.state.clone());
+            c.waiting_for = Some(None);
+            c.ended = e.state != "done";
+        }
+        _ => return None,
+    }
+    if a.handle.as_deref() != Some(&e.id) {
+        c.handle = Some(e.id.clone());
+    }
+    if let Some(cwd) = &e.cwd {
+        if a.cwd.as_ref() != Some(cwd) && a.worktree.as_ref() != Some(cwd) {
+            c.worktree = Some(Some(cwd.clone()));
+        }
+    }
+    Some(c)
+}
+
+/// Reconciles the agents still marked active (and the Claude ones listed) with reality. Returns those
+/// that changed.
+pub fn reconcile(
+    conn: &Connection,
+    sessions: Option<&[BgEntry]>,
+    tmux_alive: &dyn Fn(&str) -> bool,
+    at: i64,
+) -> anyhow::Result<Vec<Agent>> {
+    let mut changed = vec![];
+    for a in list(conn, false, None)? {
+        let c = match a.backend.as_str() {
+            "tmux" => {
+                if !a.is_active() {
+                    continue;
+                }
+                match &a.handle {
+                    Some(h) if !tmux_alive(h) => Some(Change {
+                        state: Some("stopped".into()),
+                        waiting_for: Some(None),
+                        ended: true,
+                        ..Change::default()
+                    }),
+                    _ => None,
+                }
+            }
+            _ => {
+                let Some(list) = sessions else { continue };
+                if a.handle.is_none() && a.session_id.is_none() {
+                    continue;
+                }
+                let e = list.iter().find(|e| {
+                    (a.session_id.is_some() && e.session_id == a.session_id)
+                        || (a.handle.is_some() && Some(&e.id) == a.handle.as_ref())
+                });
+                if e.is_none() && !a.is_active() {
+                    continue;
+                }
+                change_for_entry(&a, e)
+            }
+        };
+        if let Some(c) = c {
+            if let Some(u) = update(conn, a.id, &c, at)? {
+                changed.push(u);
+            }
+        }
+    }
+    Ok(changed)
+}
+
+/// True when tmux has a session of that name.
+pub fn tmux_has(session: &str) -> bool {
+    Command::new("tmux")
+        .args(["has-session", "-t", session])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+// ---------------------------------------------------------------------------------------------
+// `rovibe setup hooks`: the asset guard in the user's own Claude settings (optional)
+
+/// Claude Code's user settings file.
+pub fn claude_settings_file() -> PathBuf {
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate::util::home_dir().join(".claude"))
+        .join("settings.json")
+}
+
+fn is_ours(hook: &Value) -> bool {
+    hook["command"]
+        .as_str()
+        .is_some_and(|c| c.contains("rovibe") && c.ends_with(" assets guard"))
+}
+
+/// `settings` with RoVibe's guard removed, then added again unless `remove`. Other hooks are kept.
+pub fn merge_guard(mut settings: Value, guard: Option<Value>) -> Value {
+    if !settings.is_object() {
+        settings = json!({});
+    }
+    let hooks = settings
+        .as_object_mut()
+        .unwrap()
+        .entry("hooks")
+        .or_insert_with(|| json!({}));
+    if !hooks.is_object() {
+        *hooks = json!({});
+    }
+    let pre = hooks
+        .as_object_mut()
+        .unwrap()
+        .entry("PreToolUse")
+        .or_insert_with(|| json!([]));
+    if let Some(arr) = pre.as_array_mut() {
+        for entry in arr.iter_mut() {
+            if let Some(hs) = entry["hooks"].as_array_mut() {
+                hs.retain(|h| !is_ours(h));
+            }
+        }
+        arr.retain(|e| e["hooks"].as_array().is_none_or(|h| !h.is_empty()));
+        if let Some(g) = guard {
+            arr.push(g);
+        }
+    }
+    let h = settings["hooks"].as_object_mut().unwrap();
+    if h["PreToolUse"].as_array().is_some_and(|a| a.is_empty()) {
+        h.remove("PreToolUse");
+    }
+    if h.is_empty() {
+        settings.as_object_mut().unwrap().remove("hooks");
+    }
+    settings
+}
+
+/// Writes the merged settings, keeping a copy of the old file next to it. Returns the backup path
+/// (`None` when nothing changed or there was no file).
+pub fn install_guard(
+    file: &Path,
+    guard: Option<Value>,
+    at: i64,
+) -> anyhow::Result<(bool, Option<PathBuf>)> {
+    let old = std::fs::read_to_string(file).ok();
+    let current: Value = match &old {
+        Some(s) if !s.trim().is_empty() => serde_json::from_str(s)
+            .with_context(|| format!("{} is not valid JSON: fix it first", file.display()))?,
+        _ => json!({}),
+    };
+    let merged = merge_guard(current.clone(), guard);
+    if merged == current {
+        return Ok((false, None));
+    }
+    let backup = match &old {
+        Some(s) => {
+            let b = file.with_file_name(format!(
+                "settings.json.rovibe-backup-{}",
+                crate::util::stamp(at)
+            ));
+            std::fs::write(&b, s)?;
+            Some(b)
+        }
+        None => None,
+    };
+    if let Some(p) = file.parent() {
+        std::fs::create_dir_all(p)?;
+    }
+    crate::util::write_atomic(
+        file,
+        (serde_json::to_string_pretty(&merged)? + "\n").as_bytes(),
+    )?;
+    Ok((true, backup))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::games::NewGame;
+
+    fn setup() -> (Connection, Config, Game, tempfile::TempDir) {
+        let d = tempfile::tempdir().unwrap();
+        let conn = crate::db::open_in_memory().unwrap();
+        let mut cfg = Config::default();
+        cfg.environments.push(crate::config::Environment::new(
+            "main",
+            &d.path().to_string_lossy(),
+        ));
+        cfg.active_environment = Some("main".into());
+        let g = games::add(
+            &conn,
+            &cfg,
+            NewGame {
+                name: "Boat Race".into(),
+                ..NewGame::default()
+            },
+        )
+        .unwrap();
+        (conn, cfg, g, d)
+    }
+
+    fn agent(conn: &Connection, g: &Game) -> Agent {
+        agent_with(conn, g, "s-1")
+    }
+
+    fn agent_with(conn: &Connection, g: &Game, sid: &str) -> Agent {
+        create(
+            conn,
+            &NewAgent {
+                name: free_name(conn, None, &g.slug).unwrap(),
+                game_id: Some(g.id),
+                task: Some("fix the shop".into()),
+                cwd: Some("/w/boat".into()),
+                backend: "claude-bg".into(),
+                session_id: Some(sid.into()),
+                ..NewAgent::default()
+            },
+            100,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn names_are_unique() {
+        let (conn, _, g, _d) = setup();
+        let a = agent(&conn, &g);
+        assert_eq!(a.name, "boat-race-1");
+        assert_eq!(free_name(&conn, None, &g.slug).unwrap(), "boat-race-2");
+        assert_eq!(
+            free_name(&conn, Some("Boat Race 1"), &g.slug).unwrap(),
+            "boat-race-1-2"
+        );
+        assert_eq!(free_name(&conn, Some("UI"), &g.slug).unwrap(), "ui");
+        assert_eq!(resolve(&conn, "boat-race-1").unwrap().id, a.id);
+        assert_eq!(resolve(&conn, &format!("#{}", a.id)).unwrap().id, a.id);
+        assert_eq!(resolve(&conn, "s-1").unwrap().id, a.id);
+        assert!(find(&conn, "nobody").unwrap().is_none());
+    }
+
+    #[test]
+    fn hooks_drive_the_state() {
+        let (conn, _, g, _d) = setup();
+        let a = agent(&conn, &g);
+        let hook =
+            |v: Value, by_id: bool| apply_hook(&conn, &v, by_id.then_some(a.id), 200).unwrap();
+        // Start in a worktree: recorded.
+        let e = hook(
+            json!({"hook_event_name":"SessionStart","session_id":"s-1","cwd":"/w/boat/.claude/worktrees/x","source":"startup"}),
+            true,
+        );
+        assert!(
+            e.is_none()
+                || e.unwrap().agent.worktree.as_deref() == Some("/w/boat/.claude/worktrees/x")
+        );
+        assert_eq!(
+            get(&conn, a.id).unwrap().worktree.as_deref(),
+            Some("/w/boat/.claude/worktrees/x")
+        );
+        // Permission prompt → waiting, notified once.
+        let e = hook(
+            json!({"hook_event_name":"PermissionRequest","session_id":"s-1","tool_name":"Bash"}),
+            false,
+        )
+        .unwrap();
+        assert_eq!(e.agent.state, "waiting");
+        assert_eq!(e.agent.waiting_for.as_deref(), Some("permission: Bash"));
+        assert!(e.notify.is_some());
+        let e = hook(
+            json!({"hook_event_name":"Notification","session_id":"s-1","notification_type":"permission_prompt","message":"Claude needs your permission to use Bash"}),
+            false,
+        )
+        .unwrap();
+        assert!(
+            e.notify.is_none(),
+            "already waiting: no second notification"
+        );
+        // Tool ran → working again; further tool calls change nothing.
+        let e = hook(
+            json!({"hook_event_name":"PostToolUse","session_id":"s-1"}),
+            false,
+        )
+        .unwrap();
+        assert_eq!(e.agent.state, "working");
+        assert!(e.agent.waiting_for.is_none());
+        assert!(
+            hook(
+                json!({"hook_event_name":"PostToolUse","session_id":"s-1"}),
+                false
+            )
+            .is_none()
+        );
+        // Stop → done with the summary.
+        let e = hook(
+            json!({"hook_event_name":"Stop","session_id":"s-1","last_assistant_message":"## Done\n\nThe shop now sells boats."}),
+            false,
+        )
+        .unwrap();
+        assert_eq!(e.agent.state, "done");
+        assert_eq!(e.agent.last_message.as_deref(), Some("Done"));
+        assert_eq!(e.notify.as_deref(), Some("finished: Done"));
+        // Idle after done: not news.
+        assert!(hook(json!({"hook_event_name":"Notification","session_id":"s-1","notification_type":"idle_prompt","message":"waiting"}), false).is_none());
+        // New prompt → working; /clear keeps it alive under a new session id.
+        hook(
+            json!({"hook_event_name":"UserPromptSubmit","session_id":"s-1","prompt":"go on"}),
+            true,
+        );
+        assert!(
+            hook(
+                json!({"hook_event_name":"SessionEnd","session_id":"s-1","reason":"clear"}),
+                true
+            )
+            .is_none()
+        );
+        let e = hook(
+            json!({"hook_event_name":"SessionStart","session_id":"s-2","cwd":"/w/boat/.claude/worktrees/x","source":"clear"}),
+            true,
+        );
+        assert!(e.is_none() || e.unwrap().agent.session_id.as_deref() == Some("s-2"));
+        assert_eq!(get(&conn, a.id).unwrap().session_id.as_deref(), Some("s-2"));
+        // API error → failed.
+        let e = hook(json!({"hook_event_name":"StopFailure","session_id":"s-2","error":"rate_limit","last_assistant_message":"API Error: Rate limit reached"}), false).unwrap();
+        assert_eq!(e.agent.state, "failed");
+        assert_eq!(
+            e.agent.last_message.as_deref(),
+            Some("rate_limit: API Error: Rate limit reached")
+        );
+        // Exit → stopped, ended.
+        let e = hook(
+            json!({"hook_event_name":"SessionEnd","session_id":"s-2","reason":"other"}),
+            false,
+        )
+        .unwrap();
+        assert_eq!(e.agent.state, "stopped");
+        assert!(e.agent.ended_at.is_some());
+        // Unknown sessions are ignored.
+        assert!(hook(json!({"hook_event_name":"Stop","session_id":"zzz"}), false).is_none());
+        let j = crate::journal::recent(&conn, None, 0, 10).unwrap();
+        assert!(j.iter().any(|e| e.action == "agent.done"));
+        assert!(j.iter().any(|e| e.action == "agent.stopped"));
+    }
+
+    #[test]
+    fn reconcile_with_claude() {
+        let (conn, _, g, _d) = setup();
+        let a = agent(&conn, &g);
+        let b = agent_with(&conn, &g, "s-9");
+        let list = parse_bg_list(&json!([
+            {"id":"bg1","sessionId":"s-1","state":"blocked","waitingFor":"permission prompt","cwd":"/w/boat","pid":42},
+            {"id":"other","sessionId":"x","state":"working"}
+        ]));
+        let changed = reconcile(&conn, Some(&list), &|_| true, 300).unwrap();
+        assert_eq!(changed.len(), 2);
+        let a2 = get(&conn, a.id).unwrap();
+        assert_eq!(a2.state, "waiting");
+        assert_eq!(a2.waiting_for.as_deref(), Some("permission prompt"));
+        assert_eq!(a2.handle.as_deref(), Some("bg1"));
+        // b is not in Claude's list any more: stopped.
+        let b2 = get(&conn, b.id).unwrap();
+        assert_eq!(b2.state, "stopped");
+        assert!(b2.ended_at.is_some());
+        // Nothing new → no writes.
+        assert!(
+            reconcile(&conn, Some(&list), &|_| true, 301)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn launch_command_line() {
+        let (conn, cfg, g, d) = setup();
+        let paths = Paths::under(d.path());
+        let a = agent(&conn, &g);
+        let o = StartOptions {
+            task: "-fix the shop".into(),
+            model: Some("sonnet".into()),
+            ..StartOptions::default()
+        };
+        let l = plan_launch(
+            &cfg,
+            &paths,
+            &g,
+            &a,
+            &o,
+            Path::new("/usr/bin/rovibe"),
+            d.path(),
+        )
+        .unwrap();
+        assert_eq!(l.args[0], "--bg");
+        assert_eq!(l.args.last().unwrap(), "-fix the shop");
+        assert_eq!(l.args[l.args.len() - 2], "--");
+        let i = l.args.iter().position(|x| x == "--session-id").unwrap();
+        assert_eq!(l.args[i + 1], "s-1");
+        assert!(
+            l.args
+                .windows(2)
+                .any(|w| w[0] == "--model" && w[1] == "sonnet")
+        );
+        assert_eq!(l.env["ROVIBE_AGENT_ID"], a.id.to_string());
+        assert_eq!(l.env["ROVIBE_GAME"], "boat-race");
+        let s: Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                paths
+                    .state_dir
+                    .join(format!("agents/{}/settings.json", a.id)),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            s["hooks"]["Stop"][0]["hooks"][0]["command"],
+            format!("/usr/bin/rovibe agent hook --agent {}", a.id)
+        );
+        assert!(
+            s["hooks"]["PreToolUse"][0]["matcher"]
+                .as_str()
+                .unwrap()
+                .contains("generate_3d")
+        );
+        // `--mcp-config` (when present) is followed by an option, never by the task.
+        if let Some(i) = l.args.iter().position(|x| x == "--mcp-config") {
+            assert!(l.args[i + 2].starts_with("--"));
+        }
+        let mut cfg2 = cfg.clone();
+        cfg2.agents.backend = "tmux".into();
+        let l = plan_launch(
+            &cfg2,
+            &paths,
+            &g,
+            &a,
+            &StartOptions {
+                task: "x".into(),
+                ..Default::default()
+            },
+            Path::new("/r"),
+            d.path(),
+        )
+        .unwrap();
+        assert_eq!(l.program, "tmux");
+        assert!(l.args.contains(&format!("rovibe-{}", a.name)));
+        assert!(!l.args.contains(&"--bg".to_string()));
+    }
+
+    #[test]
+    fn mcp_only_when_missing() {
+        let cfg = Config::default();
+        let env = BTreeMap::new();
+        let r = Path::new("/r");
+        assert!(session_mcp(&cfg, r, &env, &[]).unwrap()["mcpServers"]["rovibe"].is_object());
+        assert!(session_mcp(&cfg, r, &env, &["rovibe".into()]).is_none());
+        let mut c = cfg.clone();
+        c.agents.mcp = "never".into();
+        assert!(session_mcp(&c, r, &env, &[]).is_none());
+    }
+
+    #[test]
+    fn subagents_parse() {
+        let v = subagents_json();
+        assert_eq!(v.as_object().unwrap().len(), 4);
+        let c = &v["rovibe-checker"];
+        assert_eq!(c["tools"], json!(["Read", "Grep", "Glob", "Bash"]));
+        assert!(
+            c["description"]
+                .as_str()
+                .unwrap()
+                .starts_with("Reviews code")
+        );
+        assert!(c["prompt"].as_str().unwrap().starts_with("You check work"));
+        assert!(
+            v["rovibe-playtester"].get("tools").is_none(),
+            "inherits every tool, MCP included"
+        );
+    }
+
+    #[test]
+    fn parse_outputs() {
+        assert_eq!(
+            parse_backgrounded("backgrounded · 7f3a2c · boat-race-1\n").as_deref(),
+            Some("7f3a2c")
+        );
+        assert_eq!(parse_backgrounded("Workspace not trusted"), None);
+        assert_eq!(strip_ansi("\u{1b}[1mbold\u{1b}[0m"), "bold");
+        assert_eq!(
+            summary("\n\n**Fixed** the bug.\nmore").as_deref(),
+            Some("Fixed** the bug.")
+        );
+    }
+
+    #[test]
+    fn guard_merge_keeps_other_hooks() {
+        let cfg = Config::default();
+        let g = guard_hook(&cfg, Path::new("/bin/rovibe"));
+        let user = json!({"model":"opus","hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"mine.sh"}]}],"Stop":[{"hooks":[{"type":"command","command":"x"}]}]}});
+        let once = merge_guard(user.clone(), Some(g.clone()));
+        let twice = merge_guard(once.clone(), Some(g.clone()));
+        assert_eq!(once, twice);
+        assert_eq!(once["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
+        assert_eq!(once["model"], "opus");
+        assert_eq!(merge_guard(once, None), user);
+
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("settings.json");
+        std::fs::write(&f, serde_json::to_string(&user).unwrap()).unwrap();
+        let (changed, backup) = install_guard(&f, Some(g.clone()), 1000).unwrap();
+        assert!(changed);
+        assert_eq!(
+            serde_json::from_str::<Value>(&std::fs::read_to_string(backup.unwrap()).unwrap())
+                .unwrap(),
+            user
+        );
+        assert_eq!(install_guard(&f, Some(g), 1001).unwrap(), (false, None));
+    }
+}

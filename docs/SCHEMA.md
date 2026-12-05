@@ -20,6 +20,10 @@ Migration 4 (phase 3) adds `asset.stored` (`0` = file indexed in place in a game
 RoVibe; `1` = copy owned by the library), an index on `asset.kind`, and makes `(asset_id, roblox_asset_id)` unique
 in `asset_upload`.
 
+Migration 5 (phase 4) adds `agent.backend` (`claude-bg` or `tmux`), `agent.handle` (what `claude attach` or
+`tmux attach-session -t` take) and `agent.model`, makes agent names unique, and indexes `agent.game_id`.
+`agent.claude_session_id` is chosen by RoVibe (`--session-id`) so hook events map back to the row.
+
 The exact columns are in the migration source; `sqlite3 ~/.local/share/rovibe/rovibe.db .schema` prints them.
 
 Configuration is not in the database: environments, agent settings, the Studio launcher and gateway servers are in

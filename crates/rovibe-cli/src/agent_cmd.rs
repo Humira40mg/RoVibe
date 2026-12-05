@@ -1,0 +1,404 @@
+//! `rovibe agent …` (plan §5) and `rovibe setup hooks`.
+
+use std::io::Read;
+use std::path::PathBuf;
+
+use anyhow::Context;
+use clap::Subcommand;
+use rovibe_core::agents::{self, Agent, StartOptions};
+use rovibe_core::util::now;
+use rovibe_core::{Ctx, games, journal};
+use serde_json::json;
+
+use crate::{fmt_time, print_json};
+
+#[derive(Subcommand)]
+pub enum AgentCmd {
+    /// Start an agent on a game: a Claude Code background session in the game's code folder.
+    Start {
+        #[arg(long)]
+        game: String,
+        /// What the agent should do (its first prompt).
+        #[arg(long)]
+        task: String,
+        /// Short name (default: <game>-<n>).
+        #[arg(long)]
+        name: Option<String>,
+        /// Claude model (alias such as `sonnet`, or a full name).
+        #[arg(long)]
+        model: Option<String>,
+        /// Claude Code permission mode (manual, acceptEdits, auto, plan…).
+        #[arg(long)]
+        permission_mode: Option<String>,
+        /// Run a Claude Code agent definition as the main agent.
+        #[arg(long)]
+        agent: Option<String>,
+        /// claude-bg (default) or tmux.
+        #[arg(long)]
+        backend: Option<String>,
+        /// Start in this folder instead of the game's code folder.
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+        /// Open the session in this terminal right away.
+        #[arg(long)]
+        attach: bool,
+    },
+    /// Agents and their state (synced with `claude agents` first).
+    List {
+        /// Include agents stopped more than a day ago.
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        game: Option<String>,
+        /// Do not ask Claude Code, show what the hooks recorded.
+        #[arg(long)]
+        no_sync: bool,
+    },
+    /// One agent in full.
+    Show { agent: String },
+    /// Open an agent's session in this terminal (detach with ← or Ctrl+Z; it keeps running).
+    Attach { agent: String },
+    /// Stop an agent's session. Its conversation is kept: `attach` resumes it.
+    Stop { agent: String },
+    /// Remove an agent from RoVibe (Claude Code keeps the conversation).
+    Forget {
+        agent: String,
+        /// Also when it is still running.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Bring the recorded states in line with Claude Code and tmux.
+    Sync,
+    /// Set an agent's state by hand.
+    Status {
+        agent: String,
+        /// working, waiting, blocked, done, failed or stopped.
+        state: String,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Claude Code hook handler: reads the hook JSON on stdin and updates the agent (used by `start`).
+    Hook {
+        #[arg(long)]
+        agent: Option<i64>,
+    },
+    /// RoVibe's sub-agent definitions (checker, playtester, 3D artist, audio) as `--agents` JSON.
+    Subagents,
+}
+
+#[derive(Subcommand)]
+pub enum SetupCmd {
+    /// Add the asset guard (PreToolUse) to your own Claude Code settings, for sessions RoVibe did not
+    /// start. Agents started by RoVibe get it anyway. Merged, idempotent, old file backed up.
+    Hooks {
+        /// Take it out again.
+        #[arg(long)]
+        remove: bool,
+        /// Show the resulting settings without writing them.
+        #[arg(long)]
+        dry_run: bool,
+        /// Settings file (default: ~/.claude/settings.json, or $CLAUDE_CONFIG_DIR/settings.json).
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+}
+
+fn rovibe_exe() -> PathBuf {
+    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("rovibe"))
+}
+
+fn line(a: &Agent) -> String {
+    let what = match a.state.as_str() {
+        "waiting" | "blocked" => a.waiting_for.clone().unwrap_or_default(),
+        "done" | "failed" => a.last_message.clone().unwrap_or_default(),
+        _ => a.task.clone().unwrap_or_default(),
+    };
+    let what: String = what.chars().take(70).collect();
+    format!(
+        "#{:<4} {:<20} {:<14} {:<8} {}",
+        a.id,
+        a.name,
+        a.game.as_deref().unwrap_or("-"),
+        a.state,
+        what
+    )
+}
+
+/// Reconciles with Claude Code (and tmux) when there is something to reconcile.
+fn sync(ctx: &Ctx) -> anyhow::Result<Vec<Agent>> {
+    let rows = agents::list(&ctx.db, false, None)?;
+    if rows.is_empty() {
+        return Ok(vec![]);
+    }
+    let sessions = if rows.iter().any(|a| a.backend == "claude-bg") {
+        match agents::claude_sessions() {
+            Ok(s) => Some(s),
+            Err(e) => {
+                eprintln!("rovibe: cannot ask Claude Code ({e:#}); showing recorded states");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    agents::reconcile(&ctx.db, sessions.as_deref(), &agents::tmux_has, now())
+}
+
+pub fn agent_cmd(c: AgentCmd, json: bool) -> anyhow::Result<()> {
+    // The hook runs for every tool call: keep it lean and never fail the agent's turn.
+    if let AgentCmd::Hook { agent } = c {
+        if let Err(e) = hook(agent) {
+            eprintln!("rovibe agent hook: {e:#}");
+        }
+        return Ok(());
+    }
+    let ctx = Ctx::open()?;
+    match c {
+        AgentCmd::Start {
+            game,
+            task,
+            name,
+            model,
+            permission_mode,
+            agent,
+            backend,
+            cwd,
+            attach,
+        } => {
+            let g = games::get(&ctx.db, &game)?;
+            let a = agents::start(
+                &ctx.db,
+                &ctx.config,
+                &ctx.paths,
+                &g,
+                &StartOptions {
+                    task,
+                    name,
+                    model,
+                    permission_mode,
+                    agent,
+                    backend,
+                    cwd,
+                },
+                &rovibe_exe(),
+            )?;
+            if attach {
+                return exec_attach(&a);
+            }
+            if json {
+                return print_json(&a);
+            }
+            println!(
+                "agent #{} « {} » started on {} ({})",
+                a.id,
+                a.name,
+                g.slug,
+                a.worktree.as_deref().or(a.cwd.as_deref()).unwrap_or("")
+            );
+            println!("open it: rovibe agent attach {}", a.name);
+            Ok(())
+        }
+        AgentCmd::List { all, game, no_sync } => {
+            if !no_sync {
+                sync(&ctx)?;
+            }
+            let gid = match game {
+                Some(g) => Some(games::get(&ctx.db, &g)?.id),
+                None => None,
+            };
+            let list = agents::list(&ctx.db, all, gid)?;
+            if json {
+                return print_json(&list);
+            }
+            if list.is_empty() {
+                println!("no agent (start one: rovibe agent start --game <game> --task \"…\")");
+            }
+            for a in &list {
+                println!("{}", line(a));
+            }
+            Ok(())
+        }
+        AgentCmd::Show { agent } => {
+            let a = agents::resolve(&ctx.db, &agent)?;
+            if json {
+                return print_json(&a);
+            }
+            println!("#{} {} ({})", a.id, a.name, a.state);
+            for (k, v) in [
+                ("game", a.game.clone()),
+                ("task", a.task.clone()),
+                ("folder", a.cwd.clone()),
+                ("worktree", a.worktree.clone()),
+                ("backend", Some(a.backend.clone())),
+                ("handle", a.handle.clone()),
+                ("session", a.session_id.clone()),
+                ("model", a.model.clone()),
+                ("waiting for", a.waiting_for.clone()),
+                ("last message", a.last_message.clone()),
+                ("started", a.started_at.map(fmt_time)),
+                ("updated", a.updated_at.map(fmt_time)),
+                ("ended", a.ended_at.map(fmt_time)),
+            ] {
+                if let Some(v) = v {
+                    println!("  {k:<13} {v}");
+                }
+            }
+            Ok(())
+        }
+        AgentCmd::Attach { agent } => {
+            let a = agents::resolve(&ctx.db, &agent)?;
+            exec_attach(&a)
+        }
+        AgentCmd::Stop { agent } => {
+            let a = agents::resolve(&ctx.db, &agent)?;
+            let a = agents::stop(&ctx.db, &a)?;
+            if json {
+                return print_json(&a);
+            }
+            println!(
+                "« {} » stopped (resume it with: rovibe agent attach {})",
+                a.name, a.name
+            );
+            Ok(())
+        }
+        AgentCmd::Forget { agent, force } => {
+            let a = agents::resolve(&ctx.db, &agent)?;
+            anyhow::ensure!(
+                force || !a.is_active(),
+                "« {} » is {}: stop it first, or pass --force",
+                a.name,
+                a.state
+            );
+            agents::forget(&ctx.db, a.id)?;
+            let _ =
+                std::fs::remove_dir_all(ctx.paths.state_dir.join("agents").join(a.id.to_string()));
+            journal::log(
+                &ctx.db,
+                "user",
+                a.game_id,
+                "agent.forget",
+                &json!({ "agent": a.id, "name": a.name }),
+            )?;
+            if json {
+                return print_json(&json!({ "forgotten": a.id }));
+            }
+            println!("« {} » forgotten", a.name);
+            Ok(())
+        }
+        AgentCmd::Sync => {
+            let changed = sync(&ctx)?;
+            if json {
+                return print_json(&changed);
+            }
+            if changed.is_empty() {
+                println!("up to date");
+            }
+            for a in &changed {
+                println!("{}", line(a));
+            }
+            Ok(())
+        }
+        AgentCmd::Status { agent, state, note } => {
+            let a = agents::resolve(&ctx.db, &agent)?;
+            let waiting = matches!(state.as_str(), "waiting" | "blocked");
+            let c = agents::Change {
+                state: Some(state.clone()),
+                waiting_for: Some(if waiting { note.clone() } else { None }),
+                last_message: (!waiting && note.is_some()).then(|| note.clone()),
+                ended: matches!(state.as_str(), "stopped" | "failed"),
+                ..Default::default()
+            };
+            let a = agents::update(&ctx.db, a.id, &c, now())?.unwrap_or(a);
+            if json {
+                return print_json(&a);
+            }
+            println!("{}", line(&a));
+            Ok(())
+        }
+        AgentCmd::Subagents => print_json(&agents::subagents_json()),
+        AgentCmd::Hook { .. } => unreachable!(),
+    }
+}
+
+fn hook(agent: Option<i64>) -> anyhow::Result<()> {
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input)?;
+    let v: serde_json::Value = serde_json::from_str(&input).context("hook input is not JSON")?;
+    let ctx = Ctx::open()?;
+    if let Some(e) = agents::apply_hook(&ctx.db, &v, agent, now())? {
+        if let (Some(msg), true) = (&e.notify, ctx.config.agents.notify) {
+            let title = match &e.agent.game {
+                Some(g) => format!("{} · {}", e.agent.name, g),
+                None => e.agent.name.clone(),
+            };
+            agents::desktop_notify(&title, msg);
+        }
+    }
+    Ok(())
+}
+
+fn exec_attach(a: &Agent) -> anyhow::Result<()> {
+    use std::os::unix::process::CommandExt;
+    let argv = agents::attach_command(a);
+    let mut c = std::process::Command::new(&argv[0]);
+    c.args(&argv[1..]);
+    // `claude attach` resumes a stopped session in its folder.
+    if let Some(d) = a
+        .worktree
+        .as_deref()
+        .or(a.cwd.as_deref())
+        .filter(|d| std::path::Path::new(d).is_dir())
+    {
+        c.current_dir(d);
+    }
+    let err = c.exec();
+    anyhow::bail!("cannot run {}: {err}", argv.join(" "))
+}
+
+pub fn setup_cmd(c: SetupCmd, json: bool) -> anyhow::Result<()> {
+    match c {
+        SetupCmd::Hooks {
+            remove,
+            dry_run,
+            file,
+        } => {
+            let ctx = Ctx::open()?;
+            let file = file.unwrap_or_else(agents::claude_settings_file);
+            let guard = (!remove).then(|| agents::guard_hook(&ctx.config, &rovibe_exe()));
+            if dry_run {
+                let current = std::fs::read_to_string(&file)
+                    .ok()
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_else(|| json!({}));
+                return print_json(&agents::merge_guard(current, guard));
+            }
+            let (changed, backup) = agents::install_guard(&file, guard, now())?;
+            if changed {
+                journal::log(
+                    &ctx.db,
+                    "user",
+                    None,
+                    if remove {
+                        "setup.hooks_removed"
+                    } else {
+                        "setup.hooks"
+                    },
+                    &json!({ "file": file, "backup": backup }),
+                )?;
+            }
+            if json {
+                return print_json(&json!({ "file": file, "changed": changed, "backup": backup }));
+            }
+            match (changed, &backup) {
+                (false, _) => println!("{}: already up to date", file.display()),
+                (true, Some(b)) => println!(
+                    "{} updated (previous copy: {})",
+                    file.display(),
+                    b.display()
+                ),
+                (true, None) => println!("{} written", file.display()),
+            }
+            Ok(())
+        }
+    }
+}

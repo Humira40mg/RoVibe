@@ -200,6 +200,14 @@ ALTER TABLE asset ADD COLUMN stored INTEGER NOT NULL DEFAULT 1;
 CREATE INDEX asset_kind ON asset(kind);
 CREATE UNIQUE INDEX asset_upload_once ON asset_upload(asset_id, roblox_asset_id);
 "#,
+    // 5 — agents (plan §5): how each one runs (`claude-bg` id or tmux session) and its model.
+    r#"
+ALTER TABLE agent ADD COLUMN backend TEXT NOT NULL DEFAULT 'claude-bg';
+ALTER TABLE agent ADD COLUMN handle TEXT;
+ALTER TABLE agent ADD COLUMN model TEXT;
+CREATE UNIQUE INDEX agent_name ON agent(name);
+CREATE INDEX agent_game ON agent(game_id);
+"#,
 ];
 
 /// Opens the database, sets the connection pragmas and runs pending migrations.

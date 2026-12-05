@@ -1,0 +1,285 @@
+//! `rovibe agent …` against a fake `claude` (ROVIBE_CLAUDE), in a throw-away ROVIBE_HOME.
+
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+const FAKE_CLAUDE: &str = r#"#!/bin/sh
+# Fake Claude Code: records its arguments, answers like `claude --bg` / `claude agents --json`.
+log="$FAKE_DIR/calls.log"
+printf '%s\n' "$*" >> "$log"
+pwd >> "$log"
+env | grep '^ROVIBE_' | sort >> "$log"
+echo "--" >> "$log"
+case "$1" in
+  --bg)
+    if [ -f "$FAKE_DIR/untrusted" ]; then
+      echo "Workspace not trusted. Run \`claude\` in $(pwd) once and accept the trust prompt, then retry." >&2
+      exit 1
+    fi
+    printf '\033[2mbackgrounded\033[0m · bg-%s · %s\n' "$ROVIBE_AGENT_ID" "$ROVIBE_AGENT"
+    ;;
+  agents) cat "$FAKE_DIR/agents.json" ;;
+  stop) echo "stopped $2" ;;
+  attach) echo "attached $2" ;;
+esac
+"#;
+
+struct Env {
+    home: tempfile::TempDir,
+    fake: tempfile::TempDir,
+    _root: tempfile::TempDir,
+    claude_cfg: tempfile::TempDir,
+}
+
+impl Env {
+    fn new() -> Env {
+        let home = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let fake = tempfile::tempdir().unwrap();
+        let claude_cfg = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("Boat Race/code")).unwrap();
+        let bin = fake.path().join("claude");
+        std::fs::write(&bin, FAKE_CLAUDE).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(fake.path().join("agents.json"), "[]").unwrap();
+        let e = Env {
+            home,
+            fake,
+            _root: root,
+            claude_cfg,
+        };
+        e.json(&["env", "add", "main", e._root.path().to_str().unwrap()]);
+        e.json(&["env", "set-folder", "main", "code", "{game}/code"]);
+        e.json(&["game", "import", e._root.path().to_str().unwrap()]);
+        e
+    }
+
+    fn cmd(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_rovibe"));
+        c.env("ROVIBE_HOME", self.home.path())
+            .env("ROVIBE_NO_TIMERS", "1")
+            .env("ROVIBE_CLAUDE", self.fake.path().join("claude"))
+            .env("FAKE_DIR", self.fake.path())
+            .env("CLAUDE_CONFIG_DIR", self.claude_cfg.path())
+            .env_remove("ROVIBE_AGENT_LABEL")
+            .env_remove("ROVIBE_AGENT_ID")
+            .args(args);
+        c
+    }
+
+    fn run(&self, args: &[&str]) -> (bool, String, String) {
+        let out = self.cmd(args).output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into(),
+            String::from_utf8_lossy(&out.stderr).into(),
+        )
+    }
+
+    fn json(&self, args: &[&str]) -> serde_json::Value {
+        let mut a = args.to_vec();
+        a.push("--json");
+        let (ok, out, err) = self.run(&a);
+        assert!(ok, "rovibe {args:?} failed: {err}{out}");
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("bad json from {args:?}: {e}\n{out}"))
+    }
+
+    fn hook(&self, agent: Option<i64>, input: serde_json::Value) {
+        let id = agent.map(|i| i.to_string());
+        let mut args = vec!["agent", "hook"];
+        if let Some(i) = &id {
+            args.extend(["--agent", i.as_str()]);
+        }
+        let mut c = self
+            .cmd(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        c.stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes())
+            .unwrap();
+        let out = c.wait_with_output().unwrap();
+        assert!(out.status.success(), "a hook must never fail");
+        assert!(out.stdout.is_empty(), "status hooks print nothing");
+    }
+
+    fn calls(&self) -> String {
+        std::fs::read_to_string(self.fake.path().join("calls.log")).unwrap_or_default()
+    }
+}
+
+#[test]
+fn start_hooks_sync_stop_forget() {
+    let e = Env::new();
+    let a = e.json(&[
+        "agent",
+        "start",
+        "--game",
+        "boat-race",
+        "--task",
+        "Add a shop",
+        "--model",
+        "sonnet",
+    ]);
+    let id = a["id"].as_i64().unwrap();
+    assert_eq!(a["name"], "boat-race-1");
+    assert_eq!(a["state"], "working");
+    assert_eq!(
+        a["handle"],
+        format!("bg-{id}"),
+        "id parsed from the colored output"
+    );
+    let sid = a["session_id"].as_str().unwrap().to_string();
+    assert_eq!(sid.len(), 36);
+
+    // What Claude was given.
+    let calls = e.calls();
+    let first = calls.lines().next().unwrap();
+    assert!(first.starts_with("--bg "), "{first}");
+    assert!(first.ends_with(" Add a shop"), "{first}");
+    assert!(first.contains(&format!("--session-id {sid}")));
+    assert!(first.contains("--model sonnet") && first.contains("--agents {"));
+    assert!(calls.contains("Boat Race/code"), "runs in the code folder");
+    assert!(calls.contains(&format!("ROVIBE_AGENT_ID={id}")));
+    assert!(calls.contains("ROVIBE_GAME=boat-race"));
+    let settings = e
+        .home
+        .path()
+        .join(format!("state/agents/{id}/settings.json"));
+    let s: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+    assert!(
+        s["hooks"]["SessionEnd"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("agent hook --agent {id}"))
+    );
+    // No `rovibe` server registered in this (empty) Claude config: it is passed on the command line.
+    assert!(first.contains("--mcp-config "));
+
+    // Hooks.
+    e.hook(
+        Some(id),
+        serde_json::json!({"hook_event_name":"PermissionRequest","session_id":sid,"tool_name":"Bash"}),
+    );
+    let a = e.json(&["agent", "show", "boat-race-1"]);
+    assert_eq!(a["state"], "waiting");
+    assert_eq!(a["waiting_for"], "permission: Bash");
+    e.hook(None, serde_json::json!({"hook_event_name":"Stop","session_id":sid,"last_assistant_message":"Shop added with 3 items."}));
+    let a = e.json(&["agent", "show", &id.to_string()]);
+    assert_eq!(a["state"], "done");
+    assert_eq!(a["last_message"], "Shop added with 3 items.");
+    // Garbage and unknown sessions are ignored silently.
+    e.hook(
+        None,
+        serde_json::json!({"hook_event_name":"Stop","session_id":"other"}),
+    );
+
+    // Claude says it is blocked again.
+    std::fs::write(
+        e.fake.path().join("agents.json"),
+        serde_json::json!([{"id": format!("bg-{id}"), "sessionId": sid, "state": "blocked", "waitingFor": "input needed", "kind": "background"}]).to_string(),
+    )
+    .unwrap();
+    let list = e.json(&["agent", "list"]);
+    assert_eq!(list[0]["state"], "waiting");
+    assert_eq!(list[0]["waiting_for"], "input needed");
+
+    let (ok, _, err) = e.run(&["agent", "forget", "boat-race-1"]);
+    assert!(!ok && err.contains("stop it first"), "{err}");
+    let a = e.json(&["agent", "stop", "boat-race-1"]);
+    assert_eq!(a["state"], "stopped");
+    assert!(e.calls().contains(&format!("stop bg-{id}")));
+    // Gone from Claude's list: stays stopped.
+    std::fs::write(e.fake.path().join("agents.json"), "[]").unwrap();
+    assert_eq!(e.json(&["agent", "sync"]), serde_json::json!([]));
+
+    e.json(&["agent", "forget", "boat-race-1"]);
+    assert!(!settings.exists());
+    assert_eq!(e.json(&["agent", "list", "--all"]), serde_json::json!([]));
+    let j = e.json(&["journal"]);
+    let actions: Vec<_> = j
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["action"].as_str().unwrap().to_string())
+        .collect();
+    for want in ["agent.start", "agent.done", "agent.stop", "agent.forget"] {
+        assert!(
+            actions.iter().any(|a| a == want),
+            "{want} missing from {actions:?}"
+        );
+    }
+}
+
+#[test]
+fn untrusted_folder_is_explained() {
+    let e = Env::new();
+    std::fs::write(e.fake.path().join("untrusted"), "").unwrap();
+    let (ok, _, err) = e.run(&["agent", "start", "--game", "boat-race", "--task", "x"]);
+    assert!(!ok);
+    assert!(err.contains("accept the trust prompt"), "{err}");
+    let list = e.json(&["agent", "list"]);
+    assert_eq!(list[0]["state"], "failed");
+    assert!(
+        list[0]["last_message"]
+            .as_str()
+            .unwrap()
+            .contains("not trusted")
+    );
+}
+
+#[test]
+fn registered_servers_are_not_passed_again() {
+    let e = Env::new();
+    std::fs::write(
+        e.claude_cfg.path().join(".claude.json"),
+        r#"{"mcpServers":{"rovibe":{"command":"rovibe","args":["mcp"]}}}"#,
+    )
+    .unwrap();
+    e.json(&["agent", "start", "--game", "boat-race", "--task", "x"]);
+    assert!(!e.calls().contains("--mcp-config"));
+}
+
+#[test]
+fn setup_hooks_merges_and_removes() {
+    let e = Env::new();
+    let f = e.claude_cfg.path().join("settings.json");
+    let user = r#"{"theme":"dark","hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"mine.sh"}]}]}}"#;
+    std::fs::write(&f, user).unwrap();
+    let dry = e.json(&["setup", "hooks", "--dry-run"]);
+    assert_eq!(dry["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        std::fs::read_to_string(&f).unwrap(),
+        user,
+        "dry run writes nothing"
+    );
+    let r = e.json(&["setup", "hooks"]);
+    assert_eq!(r["changed"], true);
+    assert!(Path::new(r["backup"].as_str().unwrap()).exists());
+    assert_eq!(e.json(&["setup", "hooks"])["changed"], false, "idempotent");
+    let r = e.json(&["setup", "hooks", "--remove"]);
+    assert_eq!(r["changed"], true);
+    let back: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+    assert_eq!(
+        back,
+        serde_json::from_str::<serde_json::Value>(user).unwrap()
+    );
+    // Clean up the backups the test made.
+    for entry in std::fs::read_dir(e.claude_cfg.path()).unwrap() {
+        let p = entry.unwrap().path();
+        assert!(
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("settings.json")
+        );
+    }
+}

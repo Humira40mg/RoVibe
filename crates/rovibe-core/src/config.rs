@@ -167,6 +167,9 @@ impl Environment {
     }
 }
 
+/// How agents run: Claude Code background sessions, or plain `claude` inside tmux (fallback).
+pub const AGENT_BACKENDS: [&str; 2] = ["claude-bg", "tmux"];
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AgentSettings {
@@ -184,6 +187,19 @@ pub struct AgentSettings {
     /// Same for plugins (`name@marketplace`), which `skillOverrides` does not reach.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub typescript_plugins: Vec<String>,
+    /// Claude Code permission mode for new agents (`manual`, `acceptEdits`, `auto`, `plan`…); Claude's
+    /// own default when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+    /// Give agents RoVibe's MCP servers on the command line (`--mcp-config`): `auto` (only those not
+    /// already registered in Claude Code), `always` or `never`.
+    pub mcp: String,
+    /// Desktop notification (`notify-send`) when an agent waits for you, finishes or fails.
+    pub notify: bool,
+    /// Add a short RoVibe brief (game, agent name, locks, asset library) to each agent's system prompt.
+    pub brief: bool,
+    /// Offer RoVibe's sub-agents (checker, playtester, 3D artist, audio) to each agent (`--agents`).
+    pub subagents: bool,
 }
 
 impl Default for AgentSettings {
@@ -195,6 +211,11 @@ impl Default for AgentSettings {
             env: BTreeMap::new(),
             typescript_skills: vec![],
             typescript_plugins: vec![],
+            permission_mode: None,
+            mcp: "auto".into(),
+            notify: true,
+            brief: true,
+            subagents: true,
         }
     }
 }
@@ -479,6 +500,19 @@ impl Config {
                     );
                 }
             }
+        }
+        if !AGENT_BACKENDS.contains(&self.agents.backend.as_str()) {
+            bail!(
+                "agents.backend « {} » is not one of {}",
+                self.agents.backend,
+                AGENT_BACKENDS.join(", ")
+            );
+        }
+        if !["auto", "always", "never"].contains(&self.agents.mcp.as_str()) {
+            bail!(
+                "agents.mcp « {} » is not one of auto, always, never",
+                self.agents.mcp
+            );
         }
         if let Some(a) = &self.active_environment {
             if !self.environments.iter().any(|e| &e.name == a) {

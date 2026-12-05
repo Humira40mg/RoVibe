@@ -10,6 +10,7 @@ use rovibe_core::config::{Environment, FOLDER_KEYS};
 use rovibe_core::util::{display_path, now};
 use rovibe_core::{Ctx, Paths, games, journal};
 
+mod agent_cmd;
 mod assets_cmd;
 mod locks_cmd;
 
@@ -35,6 +36,12 @@ enum Cmd {
     /// The game registry.
     #[command(subcommand)]
     Game(GameCmd),
+    /// Agents: Claude Code sessions working on your games.
+    #[command(subcommand)]
+    Agent(agent_cmd::AgentCmd),
+    /// Optional setup of other tools (Claude Code hooks).
+    #[command(subcommand)]
+    Setup(agent_cmd::SetupCmd),
     /// Studio and GPU locks shared by agents.
     #[command(subcommand)]
     Lock(locks_cmd::LockCmd),
@@ -279,6 +286,8 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Cmd::Env(c) => env_cmd(c, json),
         Cmd::Game(c) => game_cmd(c, json),
+        Cmd::Agent(c) => agent_cmd::agent_cmd(c, json),
+        Cmd::Setup(c) => agent_cmd::setup_cmd(c, json),
         Cmd::Lock(c) => locks_cmd::lock_cmd(c, json),
         Cmd::Studio(c) => locks_cmd::studio_cmd(c, json),
         Cmd::Assets(c) => assets_cmd::assets_cmd(c, json),
@@ -693,7 +702,7 @@ fn show_game(ctx: &Ctx, g: &games::Game, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn print_json<T: serde::Serialize>(v: &T) -> anyhow::Result<()> {
+pub(crate) fn print_json<T: serde::Serialize>(v: &T) -> anyhow::Result<()> {
     println!("{}", serde_json::to_string_pretty(v)?);
     Ok(())
 }
@@ -724,7 +733,7 @@ fn parse_duration(s: &str) -> anyhow::Result<i64> {
 }
 
 /// UTC `YYYY-MM-DD HH:MM`.
-fn fmt_time(t: i64) -> String {
+pub(crate) fn fmt_time(t: i64) -> String {
     let (y, m, d, h, mi, _) = rovibe_core::util::civil(t);
     format!("{y:04}-{m:02}-{d:02} {h:02}:{mi:02}")
 }

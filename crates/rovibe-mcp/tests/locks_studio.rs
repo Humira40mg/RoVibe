@@ -82,6 +82,7 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
     assert_eq!(
         names,
         [
+            "agent_status",
             "assets_get",
             "assets_link_to_game",
             "assets_mark_uploaded",
