@@ -13,6 +13,12 @@ use adw::prelude::*;
 pub const APP_ID: &str = "io.github.humira40mg.RoVibe";
 
 fn main() -> gtk::glib::ExitCode {
+    // Measured on the target laptop (docs/MEASUREMENTS.md): the Cairo renderer uses ~12 MB less and
+    // 20x less idle CPU than the GL renderers, and this UI is text and lists. Respect an explicit choice.
+    if std::env::var_os("GSK_RENDERER").is_none() {
+        // SAFETY: called before any other thread exists (GTK is not initialised yet).
+        unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
+    }
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_startup(|_| {
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);

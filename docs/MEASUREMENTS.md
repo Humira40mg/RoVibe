@@ -38,6 +38,22 @@ Reading:
 - On the cloud machine the GL renderer costs ~75 MB more than Cairo. If it is the same on the NVIDIA laptop,
   RoVibe will default to Cairo, which is plenty for a UI made of text and lists.
 
-## Phase 1 — target machine
+## Phase 1 — target machine (2026-12-05)
 
-To do: Arch Linux, Qtile (X11), NVIDIA. Needs `sudo pacman -S vte4` first.
+Arch Linux, Qtile on X11, NVIDIA RTX 4070 Laptop (driver 620.73), GTK 4.24.2, libadwaita 1.10.0, VTE 0.84.2,
+release build of commit 6a54f59 (`scripts/measure.sh` without xdotool: one start per terminal count).
+Idle CPU is measured with 3 terminals open.
+
+| Renderer | 0 terminals | 1 terminal | 3 terminals | idle CPU / 10 s |
+|---|---|---|---|---|
+| GTK default (GL) | 152.8 MB RSS (112.1 PSS) | 157.7 (116.3) | 158.4 (116.8) | 390 ms (~4 % of a core) |
+| **`GSK_RENDERER=cairo`** | **141.9 MB RSS (101.0 PSS)** | 143.7 (102.5) | **144.7 (103.1)** | **20 ms** |
+| `GSK_RENDERER=ngl` | 155.5 MB RSS (114.7 PSS) | 158.2 (116.8) | 158.5 (116.9) | 610 ms |
+
+- `rovibe mcp` idle: **6.3 MB RSS, 3.9 MB PSS**.
+- Window created after 160–200 ms whatever the renderer (time until the window manager lists it).
+- Build from scratch: 1 min 28 s; binaries `rovibe` 5.0 MB, `rovibe-app` 3.0 MB; all 16 tests pass.
+
+**Decision:** RoVibe now defaults to the Cairo renderer (`GSK_RENDERER=cairo` unless you set the variable yourself).
+It meets the < 150 MB target with 3 terminals and keeps idle CPU near zero; the GL renderers burn 20–30 times more
+CPU at idle (the blinking cursor costs a full GL frame) for no visible benefit in a text UI.
