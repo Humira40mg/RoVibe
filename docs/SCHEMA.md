@@ -22,7 +22,7 @@ in `asset_upload`.
 
 Migration 5 (phase 4) adds `agent.backend` (`claude-bg` or `tmux`), `agent.handle` (what `claude attach` or
 `tmux attach-session -t` take) and `agent.model`, makes agent names unique, and indexes `agent.game_id`.
-`agent.claude_session_id` is chosen by RoVibe (`--session-id`) so hook events map back to the row.
+`agent.claude_session_id` is recorded by the first hook of the session (hooks name the agent with `--agent <id>`).
 
 The exact columns are in the migration source; `sqlite3 ~/.local/share/rovibe/rovibe.db .schema` prints them.
 

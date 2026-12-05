@@ -41,11 +41,12 @@ then opens a tab running `claude` in that folder: accept the prompt, quit with `
 
 ## What RoVibe gives each session
 
-Everything is passed on the command line; your own Claude Code settings are not edited.
+Everything is passed on the command line; your own Claude Code settings are not edited. Claude Code picks the
+session id of a background session itself; the first hook (`SessionStart`, which carries `--agent <id>`) records it,
+and `claude agents --json` is matched on it afterwards.
 
 | Flag | What |
 |---|---|
-| `--session-id <uuid>` | chosen by RoVibe, so hooks and `claude agents` map back to the agent |
 | `--name <name>` | the agent's name, also usable with `claude attach` |
 | `--settings <file>` | status hooks (below) and the asset guard (`rovibe assets guard` before guarded generation tools) |
 | `--mcp-config <file>` | `rovibe` (and `rovibe-gateway` when servers are registered), only those not already registered in Claude Code (`agents.mcp = "auto"`) |
@@ -66,7 +67,7 @@ and never fails the agent's turn. Informational events run asynchronously.
 
 | Hook event | New state |
 |---|---|
-| `SessionStart` | working (records the worktree and a new session id after `/clear`) |
+| `SessionStart` | working (records the session id, the worktree, and the new id after `/clear`) |
 | `UserPromptSubmit` | working |
 | `PermissionRequest` | waiting · `permission: <tool>` |
 | `PostToolUse`, `PostToolUseFailure` | working, if it was waiting |
@@ -75,7 +76,7 @@ and never fails the agent's turn. Informational events run asynchronously.
 | `StopFailure` | failed · the error |
 | `SessionEnd` (not `clear` / `resume`) | stopped |
 
-The window also asks `claude agents --json --all` every 10 seconds while it is in front and an agent is active,
+The window also asks `claude agents --json` (`--all` where the version knows it) every 10 seconds while it is in front and an agent is active,
 and when it comes back to the front: that catches a session killed outside Claude Code or lost at reboot.
 
 Agents can set their own state with the MCP tool `agent_status` (`waiting` with a note when they need you).

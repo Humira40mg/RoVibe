@@ -136,15 +136,18 @@ fn start_hooks_sync_stop_forget() {
         a["handle"], "bg-boat-race-1",
         "id parsed from the colored output"
     );
-    let sid = a["session_id"].as_str().unwrap().to_string();
-    assert_eq!(sid.len(), 36);
+    assert!(
+        a["session_id"].is_null(),
+        "claude --bg picks the session id"
+    );
+    let sid = "4b1204b4-0000-4000-8000-000000000001".to_string();
 
     // What Claude was given.
     let calls = e.calls();
     let first = calls.lines().next().unwrap();
     assert!(first.starts_with("--bg "), "{first}");
     assert!(first.ends_with(" Add a shop"), "{first}");
-    assert!(first.contains(&format!("--session-id {sid}")));
+    assert!(!first.contains("--session-id"));
     assert!(first.contains("--model sonnet") && first.contains("--agents {"));
     assert!(calls.contains("Boat Race/code"), "runs in the code folder");
     assert!(
@@ -175,7 +178,15 @@ fn start_hooks_sync_stop_forget() {
     // No `rovibe` server registered in this (empty) Claude config: it is passed on the command line.
     assert!(first.contains("--mcp-config "));
 
-    // Hooks.
+    // Hooks. SessionStart tells RoVibe the session id Claude chose.
+    e.hook(
+        Some(id),
+        serde_json::json!({"hook_event_name":"SessionStart","session_id":sid,"cwd":"/x","source":"startup"}),
+    );
+    assert_eq!(
+        e.json(&["agent", "show", "boat-race-1"])["session_id"],
+        sid.as_str()
+    );
     e.hook(
         Some(id),
         serde_json::json!({"hook_event_name":"PermissionRequest","session_id":sid,"tool_name":"Bash"}),

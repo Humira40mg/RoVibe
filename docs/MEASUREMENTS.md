@@ -95,3 +95,24 @@ Other timings: indexing the five folders 15.8–20.9 s in total (waveforms and t
 856 KB, previews 32 MB); a search 3–4 ms; a 3D preview with Blender (Workbench, CPU) about 1.1 s per model
 (3.9 s for the first); starting a generator server through the gateway 0.65–1.2 s; the barrier answers in 1 ms;
 `liberer_vram` stops a server in 0.2 s; backup of the database and previews 0.57 s (26 MB), restore 0.09 s.
+
+## Phase 4 — target laptop (2026-12-05)
+
+Release build (1 min 47 s), Claude Code 2.1.145, haiku agents in a temporary RoVibe home.
+
+| | RSS | PSS |
+|---|---|---|
+| Window with 5 agents in the sidebar and one session open in a tab | 175.5 MB | 124.6 MB |
+| The tab's `claude attach` process | 145.3 MB | 102.9 MB |
+| One background session (Claude Code itself) | 299.9 MB | 205.4 MB |
+| The whole agent tree (session, pty host, the user's global MCP servers, `rovibe mcp`) | | 334 MB |
+| Claude Code's background daemon (once, shared) / each pre-started spare session | | 127 / ~150 MB |
+
+Timings: `rovibe agent start` 5.7–6.0 s (15.9 s when Claude's daemon starts cold); a one-line task from start to
+`done` 11.3 s; `rovibe agent stop` 0.7 s; the status hook 1.5 ms on average (1.1–2.0 ms over 20 runs).
+A real generated sound effect through the gateway (2 s, small model): 14.4 s the first time (10.5 s loading the
+model, 1.7 s generating, 1.7 GB of VRAM), registered with its waveform; the same request again is refused with the
+existing asset in 0.2 s; `liberer_vram` gives the VRAM back in 2.0 s.
+
+Closing a session's tab or the window leaves the agent running; most of an agent's memory is Claude Code's, not
+RoVibe's, so open sessions in tabs only when you need them.

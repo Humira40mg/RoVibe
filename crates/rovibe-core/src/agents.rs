@@ -318,8 +318,9 @@ pub fn forget(conn: &Connection, id: i64) -> anyhow::Result<()> {
 }
 
 /// First meaningful line of an answer, without Markdown decoration, at most 200 characters.
+/// A line that only announces what follows (`The output is:`) takes the next line with it.
 pub fn summary(text: &str) -> Option<String> {
-    let line = text
+    let mut lines = text
         .lines()
         .map(|l| {
             l.trim()
@@ -327,7 +328,12 @@ pub fn summary(text: &str) -> Option<String> {
                 .trim_end_matches(['*', '`', ' '])
                 .trim()
         })
-        .find(|l| !l.is_empty())?;
+        .filter(|l| !l.is_empty());
+    let first = lines.next()?;
+    let line = match (first.ends_with(':'), lines.next()) {
+        (true, Some(next)) => format!("{first} {next}"),
+        _ => first.to_string(),
+    };
     let mut s: String = line.chars().take(200).collect();
     if line.chars().count() > 200 {
         s.push('…');
@@ -395,6 +401,10 @@ pub fn change_for_hook(a: &Agent, input: &Value) -> Option<(Change, Option<Strin
             }
             // Finished an hour ago and idle: still "done", not news.
             if t == "idle_prompt" && a.state != "working" {
+                return None;
+            }
+            // Already waiting with a precise reason (`permission: Bash`): keep it.
+            if a.state == "waiting" && a.waiting_for.is_some() {
                 return None;
             }
             let msg = s("message").unwrap_or_else(|| t.replace('_', " "));
@@ -739,7 +749,7 @@ fn brief(g: &Game, name: &str) -> String {
          may work on other games at the same time. Use the `rovibe` MCP tools: game_show for this game's \
          folders and ids; take the `studio` lock before any Roblox Studio call and the `gpu` lock before \
          GPU-heavy generation, and release them when done; search the asset library (assets_search) before \
-         making any sound, texture or model. Call agent_status when you are blocked on something only the \
+         making any sound, texture or model. Call the tool mcp__rovibe__agent_status (state waiting + note) when you are blocked on something only the \
          user can do. Never publish to players.",
         g.name, g.slug
     )
@@ -778,7 +788,7 @@ impl Launch {
     fn command(&self) -> Command {
         let mut c = Command::new(&self.program);
         for (k, _) in std::env::vars_os() {
-            if k.to_string_lossy().starts_with("ROVIBE_") && k != "ROVIBE_CLAUDE" {
+            if k.to_string_lossy().starts_with("ROVIBE_") {
                 c.env_remove(&k);
             }
         }
@@ -859,7 +869,10 @@ pub fn plan_launch(
         crate::util::write_atomic(&f, serde_json::to_string_pretty(&m)?.as_bytes())?;
         claude.extend(["--mcp-config".into(), f.to_string_lossy().into_owned()]);
     }
-    if let Some(sid) = &a.session_id {
+    if let (Some(sid), "tmux") = (
+        &a.session_id,
+        o.backend.as_deref().unwrap_or(&cfg.agents.backend),
+    ) {
         claude.extend(["--session-id".into(), sid.clone()]);
     }
     claude.extend(["--name".into(), a.name.clone()]);
@@ -1025,7 +1038,13 @@ pub fn start(
             cwd: Some(cwd.to_string_lossy().into_owned()),
             backend: backend.clone(),
             model: o.model.clone().or(cfg.agents.model.clone()),
-            session_id: Some(new_uuid()?),
+            // `claude --bg` picks the session id itself (and ignores --session-id): the SessionStart
+            // hook records it. tmux sessions run plain `claude`, which takes ours.
+            session_id: if backend == "tmux" {
+                Some(new_uuid()?)
+            } else {
+                None
+            },
         },
         at,
     )?;
@@ -1510,14 +1529,17 @@ mod tests {
         assert_eq!(e.agent.state, "waiting");
         assert_eq!(e.agent.waiting_for.as_deref(), Some("permission: Bash"));
         assert!(e.notify.is_some());
-        let e = hook(
-            json!({"hook_event_name":"Notification","session_id":"s-1","notification_type":"permission_prompt","message":"Claude needs your permission to use Bash"}),
-            false,
-        )
-        .unwrap();
         assert!(
-            e.notify.is_none(),
-            "already waiting: no second notification"
+            hook(
+                json!({"hook_event_name":"Notification","session_id":"s-1","notification_type":"permission_prompt","message":"Claude needs your permission to use Bash"}),
+                false,
+            )
+            .is_none(),
+            "already waiting: no second notification, the precise reason stays"
+        );
+        assert_eq!(
+            get(&conn, a.id).unwrap().waiting_for.as_deref(),
+            Some("permission: Bash")
         );
         // Tool ran → working again; further tool calls change nothing.
         let e = hook(
@@ -1679,8 +1701,10 @@ mod tests {
         assert_eq!(l.args[0], "--bg");
         assert_eq!(l.args.last().unwrap(), "-fix the shop");
         assert_eq!(l.args[l.args.len() - 2], "--");
-        let i = l.args.iter().position(|x| x == "--session-id").unwrap();
-        assert_eq!(l.args[i + 1], "s-1");
+        assert!(
+            !l.args.contains(&"--session-id".to_string()),
+            "claude --bg picks its own session id"
+        );
         assert!(
             l.args
                 .windows(2)
@@ -1744,6 +1768,11 @@ mod tests {
         assert_eq!(l.program, "tmux");
         assert!(l.args.contains(&format!("rovibe-{}", a.name)));
         assert!(!l.args.contains(&"--bg".to_string()));
+        assert!(
+            l.args
+                .windows(2)
+                .any(|w| w[0] == "--session-id" && w[1] == "s-1")
+        );
     }
 
     #[test]
@@ -1784,6 +1813,10 @@ mod tests {
             Some("7f3a2c")
         );
         assert_eq!(parse_backgrounded("Workspace not trusted"), None);
+        assert_eq!(
+            summary("La sortie de la commande est :\n\n```\nhello-from-rovibe\n```").as_deref(),
+            Some("La sortie de la commande est : hello-from-rovibe")
+        );
         assert_eq!(strip_ansi("\u{1b}[1mbold\u{1b}[0m"), "bold");
         assert_eq!(
             summary("\n\n**Fixed** the bug.\nmore").as_deref(),
