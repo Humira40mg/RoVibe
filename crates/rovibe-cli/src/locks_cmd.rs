@@ -254,14 +254,14 @@ pub fn lock_cmd(c: LockCmd, json: bool) -> anyhow::Result<()> {
                 match s.locks.iter().find(|l| l.resource == r) {
                     Some(l) => println!(
                         "{:<7} {} — {} left (until {} UTC, cap {} UTC), pid {}",
-                        r,
+                        r.as_str(),
                         l.holder_label,
                         left(l.expires_at),
                         fmt_time(l.expires_at),
                         fmt_time(l.max_until),
                         l.owner_pid
                     ),
-                    None => println!("{r:<7} free"),
+                    None => println!("{:<7} free", r.as_str()),
                 }
                 for (i, w) in s.queue.iter().filter(|w| w.resource == r).enumerate() {
                     println!(

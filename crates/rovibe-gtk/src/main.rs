@@ -1,11 +1,13 @@
 //! `rovibe-app`: the RoVibe window (GTK4 + libadwaita + VTE).
 //!
 //! Resource rules (plan §2, §3): no timer runs while nothing changes; hidden pages are unmapped by GTK and
-//! never redraw; data is reloaded on events (focus, user actions), not by polling.
+//! never redraw; data is reloaded on events (focus, user actions, inotify on the database), not by polling.
+//! The only periodic wake-up is a 30 s tick while a lock is held, to update the time left.
 
 mod app;
 mod dialogs;
 mod palette;
+mod studio_page;
 mod terminals;
 
 use adw::prelude::*;
@@ -39,7 +41,14 @@ fn main() -> gtk::glib::ExitCode {
             return;
         }
         match app::App::build(app) {
-            Ok(a) => a.window.present(),
+            Ok(a) => {
+                let a2 = a.clone();
+                a.window.connect_close_request(move |_| {
+                    a2.release_own_locks();
+                    gtk::glib::Propagation::Proceed
+                });
+                a.window.present()
+            }
             Err(e) => {
                 eprintln!("rovibe-app: {e:#}");
                 app.quit();

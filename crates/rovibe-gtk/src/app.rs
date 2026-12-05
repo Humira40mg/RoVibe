@@ -15,7 +15,9 @@ use rovibe_core::{Ctx, games};
 
 use crate::dialogs::{self, Shared};
 use crate::palette::{Command, Palette};
+use crate::studio_page::{StudioAction, StudioPage, run_rovibe};
 use crate::terminals::Terminals;
+use rovibe_core::locks::Resource;
 
 enum SideRow {
     Game(String),
@@ -41,6 +43,12 @@ pub struct App {
     status_gpu: gtk::Label,
     status_queue: gtk::Label,
     toasts: adw::ToastOverlay,
+    studio: StudioPage,
+    /// A refresh is already scheduled (debounce of database change events, or the minute tick).
+    refresh_pending: Cell<bool>,
+    tick_pending: Cell<bool>,
+    reaping: Cell<bool>,
+    _db_monitors: Vec<gio::FileMonitor>,
 }
 
 const PAGES: [(&str, &str, &str); 5] = [
@@ -130,20 +138,26 @@ impl App {
                 "Phase 5: bounce rate, retention, playtime and traffic sources, with your own history.",
                 "x-office-spreadsheet-symbolic",
             ),
-            (
-                "Studio and locks",
-                "Phase 2: who holds Studio and the GPU, the queue, and studio switch.",
-                "system-lock-screen-symbolic",
-            ),
+            ("", "", ""),
             (
                 "MCP Control",
                 "Phase 6: RoVibe's MCP gateway, servers, logs, free VRAM, add a server from a folder.",
                 "network-server-symbolic",
             ),
         ];
+        // The Studio page's buttons reach the App once it exists.
+        let app_cell: Rc<RefCell<std::rc::Weak<App>>> = Rc::new(RefCell::new(std::rc::Weak::new()));
+        let cell = app_cell.clone();
+        let studio = StudioPage::new(Rc::new(move |a| {
+            if let Some(app) = cell.borrow().upgrade() {
+                app.studio_action(a);
+            }
+        }));
         for (i, (name, title, icon)) in PAGES.iter().enumerate() {
             let child: gtk::Widget = if i == 0 {
                 agents_stack.clone().upcast()
+            } else if *name == "studio" {
+                studio.root.clone()
             } else {
                 let (t, d, ic) = later[i - 1];
                 placeholder(t, d, ic)
@@ -229,6 +243,25 @@ impl App {
             .content(&view)
             .build();
 
+        // Agents change the database from other processes: watch its files (inotify, no polling).
+        let db_monitors: Vec<gio::FileMonitor> = {
+            let db = ctx.borrow().paths.db_file();
+            let wal = db.with_file_name(format!(
+                "{}-wal",
+                db.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("rovibe.db")
+            ));
+            [db, wal]
+                .iter()
+                .filter_map(|p| {
+                    gio::File::for_path(p)
+                        .monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE)
+                        .ok()
+                })
+                .collect()
+        };
+
         let a = Rc::new(App {
             window,
             ctx,
@@ -248,7 +281,21 @@ impl App {
             status_gpu,
             status_queue,
             toasts,
+            studio,
+            refresh_pending: Cell::new(false),
+            tick_pending: Cell::new(false),
+            reaping: Cell::new(false),
+            _db_monitors: db_monitors,
         });
+        *app_cell.borrow_mut() = Rc::downgrade(&a);
+        for m in &a._db_monitors {
+            let me = Rc::downgrade(&a);
+            m.connect_changed(move |_, _, _, _| {
+                if let Some(me) = me.upgrade() {
+                    me.refresh_soon();
+                }
+            });
+        }
         a.wire(app);
         a.refresh();
         // Measurement hook (scripts/measure.sh without xdotool): open N terminals at start.
@@ -592,6 +639,7 @@ impl App {
         self.syncing_env.set(false);
         self.refresh_sidebar();
         self.refresh_status();
+        self.after_status();
     }
 
     fn refresh_sidebar(self: &Rc<Self>) {
@@ -721,6 +769,242 @@ impl App {
         } else {
             format!("Queue: {queued}")
         });
+        self.studio.refresh(
+            &ctx,
+            self.selected_game.borrow().as_deref(),
+            std::process::id(),
+        );
+    }
+
+    /// Debounced refresh after a database change made by another process.
+    fn refresh_soon(self: &Rc<Self>) {
+        if self.refresh_pending.replace(true) {
+            return;
+        }
+        let me = self.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+            me.refresh_pending.set(false);
+            me.refresh_status();
+            me.after_status();
+        });
+    }
+
+    /// While a lock is held, refresh once a minute (time left) and reap what expired or lost its owner.
+    /// Nothing runs when no lock is held.
+    fn after_status(self: &Rc<Self>) {
+        let (any, needs_reap) = {
+            let ctx = self.ctx.borrow();
+            let st = rovibe_core::locks::status(&ctx.db).ok();
+            let any = st
+                .as_ref()
+                .is_some_and(|s| !s.locks.is_empty() || !s.queue.is_empty());
+            let now = rovibe_core::util::now();
+            let needs = st.as_ref().is_some_and(|s| {
+                s.locks
+                    .iter()
+                    .any(|l| now >= l.expires_at || !l.owner().is_alive())
+            });
+            (any, needs)
+        };
+        if needs_reap && !self.reaping.replace(true) {
+            let me = self.clone();
+            run_rovibe(vec!["lock".into(), "reap".into()], move |_| {
+                me.reaping.set(false);
+            });
+        }
+        if any && !self.tick_pending.replace(true) {
+            let me = self.clone();
+            glib::timeout_add_seconds_local_once(30, move || {
+                me.tick_pending.set(false);
+                me.refresh_status();
+                me.after_status();
+            });
+        }
+    }
+
+    fn studio_action(self: &Rc<Self>, a: StudioAction) {
+        let me_pid = std::process::id().to_string();
+        let game = self.selected_game.borrow().clone();
+        match a {
+            StudioAction::Take(res) => {
+                let mut args = vec![
+                    "lock".into(),
+                    "acquire".into(),
+                    res.to_string(),
+                    "--owner-pid".into(),
+                    me_pid,
+                    "--as".into(),
+                    "user".into(),
+                ];
+                if let Some(g) = game {
+                    args.extend(["--game".into(), g]);
+                }
+                let me = self.clone();
+                run_rovibe(args, move |r| {
+                    me.toast(&match r {
+                        Ok(v) if v["outcome"] == "acquired" => format!("You hold {res}"),
+                        Ok(v) if v["outcome"] == "already_held" => {
+                            format!("You already hold {res}")
+                        }
+                        Ok(v) => format!("{res} is busy: you would be #{} in line", v["position"]),
+                        Err(e) => e,
+                    });
+                    me.refresh_status();
+                    me.after_status();
+                });
+            }
+            StudioAction::Release(res) => {
+                let me = self.clone();
+                self.toast(&format!("Releasing {res}…"));
+                run_rovibe(
+                    vec![
+                        "lock".into(),
+                        "release".into(),
+                        res.to_string(),
+                        "--owner-pid".into(),
+                        me_pid,
+                    ],
+                    move |r| {
+                        me.toast(&match r {
+                            Ok(v) => match v["session_end"]["backup"]["path"].as_str() {
+                                Some(p) => format!("{res} released · world backed up to {p}"),
+                                None => format!("{res} released"),
+                            },
+                            Err(e) => e,
+                        });
+                        me.refresh_status();
+                    },
+                );
+            }
+            StudioAction::Break(res) => self.confirm_break(res),
+            StudioAction::Open(target) => {
+                let Some(game) = game else {
+                    self.toast("Select a game first");
+                    return;
+                };
+                self.toast(&format!("Opening {game} ({target}) in Studio…"));
+                let me = self.clone();
+                let switch = move || {
+                    let me2 = me.clone();
+                    run_rovibe(
+                        vec![
+                            "studio".into(),
+                            "switch".into(),
+                            "--game".into(),
+                            game.clone(),
+                            format!("--{target}"),
+                            "--owner-pid".into(),
+                            std::process::id().to_string(),
+                        ],
+                        move |r| {
+                            me2.toast(&match r {
+                                Ok(v) => format!(
+                                    "{} {} · studio_id {}",
+                                    if v["reused"] == true {
+                                        "Already open:"
+                                    } else {
+                                        "Opened"
+                                    },
+                                    v["name"].as_str().unwrap_or(""),
+                                    v["studio_id"].as_str().unwrap_or("")
+                                ),
+                                Err(e) => e,
+                            });
+                            me2.refresh_status();
+                        },
+                    );
+                };
+                // Take the studio lock as the user first (no-op if this window holds it).
+                let me = self.clone();
+                run_rovibe(
+                    vec![
+                        "lock".into(),
+                        "acquire".into(),
+                        "studio".into(),
+                        "--owner-pid".into(),
+                        me_pid,
+                        "--as".into(),
+                        "user".into(),
+                    ],
+                    move |r| match r {
+                        Ok(v) if v["outcome"] == "acquired" || v["outcome"] == "already_held" => {
+                            me.refresh_status();
+                            me.after_status();
+                            switch()
+                        }
+                        Ok(v) => me.toast(&format!(
+                            "Studio is busy: you would be #{} in line",
+                            v["position"]
+                        )),
+                        Err(e) => me.toast(&e),
+                    },
+                );
+            }
+        }
+    }
+
+    fn confirm_break(self: &Rc<Self>, res: Resource) {
+        let d = adw::AlertDialog::new(
+            Some(&format!("Break the {res} lock?")),
+            Some(if res == Resource::Studio {
+                "The agent holding it loses Studio at once. The open place is saved and the world backed up; Studio stays open."
+            } else {
+                "The agent holding the GPU loses it at once."
+            }),
+        );
+        d.add_responses(&[("cancel", "Cancel"), ("break", "Break")]);
+        d.set_response_appearance("break", adw::ResponseAppearance::Destructive);
+        d.set_default_response(Some("cancel"));
+        let me = self.clone();
+        d.connect_response(None, move |_, r| {
+            if r != "break" {
+                return;
+            }
+            let done = {
+                let ctx = me.ctx.borrow();
+                rovibe_core::locks::release(&ctx.db, res, None, "user")
+            };
+            match done {
+                Ok(l) => {
+                    rovibe_core::locks::disarm_timer(&l);
+                    me.toast(&format!("{res} lock of {} broken", l.holder_label));
+                    if res == Resource::Studio {
+                        let me2 = me.clone();
+                        run_rovibe(vec!["studio".into(), "end".into()], move |_| {
+                            me2.refresh_status()
+                        });
+                    }
+                }
+                Err(e) => me.toast(&format!("{e:#}")),
+            }
+            me.refresh_status();
+        });
+        d.present(Some(&self.window));
+    }
+
+    /// Releases the locks this window holds (called when it closes), so Studio is never closed under
+    /// the user's feet because the window went away.
+    pub fn release_own_locks(&self) {
+        let mine: Vec<Resource> = {
+            let ctx = self.ctx.borrow();
+            rovibe_core::locks::status(&ctx.db)
+                .map(|s| {
+                    s.locks
+                        .iter()
+                        .filter(|l| l.owner_pid == std::process::id())
+                        .map(|l| l.resource)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        for res in mine {
+            let _ = std::process::Command::new(crate::studio_page::rovibe_bin())
+                .args(["lock", "release", res.as_str(), "--owner-pid"])
+                .arg(std::process::id().to_string())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
     }
 
     /// Opens a shell in the best folder of a game: code, else the game folder, else the environment root.

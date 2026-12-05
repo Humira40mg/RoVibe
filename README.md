@@ -29,10 +29,15 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 
 ## Status
 
-**Phase 1 of 6 (foundation) is done**: environments, game registry, SQLite with migrations, the `rovibe` CLI
-(`--json` everywhere), a minimal MCP server for agents, and the window with its layout, command palette and
-embedded terminals. The roadmap is in [`docs/PLAN.md`](docs/PLAN.md); measurements are in
-[`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md).
+**Phase 2 of 7 (locks and Studio) is in progress**, phase 1 (foundation) is done:
+- environments, game registry, SQLite with migrations, the `rovibe` CLI (`--json` everywhere), the window with its
+  layout, command palette and embedded terminals;
+- Studio and GPU locks shared by agents (FIFO queue, expiry, hard cap, freed when the agent's session ends),
+  `studio switch` to open a game's world, a scratch copy or the cloud place, world backups and size checks;
+- import of places built directly in Studio as Luau/Rojo projects, with per-game language (Luau or roblox-ts) and
+  the matching agent skill.
+
+The roadmap is in [`docs/PLAN.md`](docs/PLAN.md); measurements are in [`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md).
 
 ## Build
 
@@ -59,9 +64,15 @@ rovibe game import ~/Roblox          # every subfolder becomes a game
 rovibe game edit my-game --universe 123 --place 456
 rovibe                               # open the window
 claude mcp add --scope user rovibe -- "$(command -v rovibe)" mcp   # give agents the RoVibe tools
+
+rovibe lock acquire studio --game my-game --wait 10m   # take Studio (agents use the MCP tools)
+rovibe studio switch --game my-game --world            # open its world in Studio, get the studio_id
+rovibe lock release studio                             # save, back up the world, free Studio
+rovibe game import-place ~/old.rbxl --name "Old Game"  # Studio place → Luau/Rojo project
 ```
 
-See [`docs/ADD_GAME.md`](docs/ADD_GAME.md) and [`docs/MCP_TOOLS.md`](docs/MCP_TOOLS.md).
+See [`docs/ADD_GAME.md`](docs/ADD_GAME.md), [`docs/STUDIO.md`](docs/STUDIO.md) and
+[`docs/MCP_TOOLS.md`](docs/MCP_TOOLS.md).
 
 ## Keyboard
 

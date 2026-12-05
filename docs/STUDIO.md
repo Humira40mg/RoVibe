@@ -1,0 +1,83 @@
+# Studio, locks and importing old places
+
+## Why locks
+
+One Roblox Studio and one GPU are shared by several agents. Two agents driving Studio at once overwrite each
+other; two GPU-heavy generations at once run out of VRAM. RoVibe gives each resource to one holder at a time.
+
+| | `studio` | `gpu` |
+| --- | --- | --- |
+| Take it before | any Studio MCP call | GPU-heavy generation (music, voice, 3D…) |
+| On expiry | the open place is saved, the world backed up, then Studio is closed | VRAM is freed (RoVibe gateway, phase 3) |
+
+Rules: FIFO queue; lifetime renewed by the holder; hard cap (60 min by default) that renewals cannot pass; the owner
+is a process (pid and start time), so a lock whose owner is gone is freed at the next call, by the window, or by
+the transient systemd user timer armed for its deadline (`rovibe lock reap`).
+
+**Studio is never closed with unsaved work**: if a save needs the user, the lock is freed but Studio stays open,
+and the journal says why.
+
+```bash
+rovibe lock status
+rovibe lock acquire studio --game boat-game --ttl 20m --wait 10m
+rovibe lock renew studio --ttl 20m
+rovibe lock release studio
+rovibe lock break studio --i-am-human      # you only, in a terminal (or the Break button in the window)
+```
+
+A `rovibe lock …` command run by an agent belongs to that agent's Claude Code session (its nearest `claude`
+ancestor), not to the short-lived shell; run by you, it belongs to your shell. `--owner-pid` overrides it.
+
+## Opening a game in Studio
+
+```bash
+rovibe studio switch --game boat-game --world     # the game's world file (default)
+rovibe studio switch --game boat-game --scratch   # a throwaway copy, deleted after a day
+rovibe studio switch --game boat-game --cloud     # the place on Roblox (needs its universe and place ids)
+rovibe studio list                                # what Studio has open (through the Studio MCP server)
+rovibe studio backups boat-game
+```
+
+RoVibe talks to Studio through the Studio MCP server. Set its location once if it is not `~/.tuxblox/studio-mcp`:
+
+```toml
+# ~/.config/rovibe/config.toml
+[studio]
+studio_mcp = "/full/path/to/studio-mcp"
+launcher = ["flatpak", "run", "<launcher id>"]   # `--open-file <path>` or a roblox-studio: link is appended
+process_match = "RobloxStudioBeta.exe"           # how Studio's processes are recognised
+```
+
+## Importing a place built in Studio
+
+```bash
+rovibe game import-place ~/Downloads/old-game.rbxl --name "Old Game"
+```
+
+- Scripts under ServerScriptService, ReplicatedStorage, ReplicatedFirst, ServerStorage, StarterPlayerScripts and
+  StarterCharacterScripts become a Rojo project in Luau (`code/src/…`, `default.project.json`).
+- Everything else stays in `worlds/world.rbxl`, which Rojo syncs the code onto. Scripts that cannot be files
+  safely (inside parts or models, with attributes or tags, with duplicate names…) stay in the world and are listed
+  in `code/IMPORT.md`.
+- The original file is copied read-only to `worlds/backups/original-<date>.rbxl` and never modified.
+- The game is marked `luau`: its code folder gets the `luau-rojo` skill and a `CLAUDE.md` note, and no TypeScript.
+- Next step: start an agent in the code folder to restructure the copy (layout, `--!strict`, tests in a scratch
+  copy), keeping behaviour identical.
+
+A cloud-only place must first be saved to a file from Studio (File > Save to File).
+
+## Language per game
+
+```bash
+rovibe game set-language my-new-game roblox-ts   # installs the roblox-ts skill in its code folder
+rovibe game set-language old-game luau           # installs luau-rojo, switches TypeScript tooling off
+```
+
+Skills are installed in the project (`<code>/.claude/skills/`), never in your user folder. If you install other
+TypeScript skills or plugins later, list them in the config; Luau games switch them off for themselves only:
+
+```toml
+[agents]
+typescript_skills = ["some-ts-skill"]
+typescript_plugins = ["some-plugin@some-marketplace"]
+```

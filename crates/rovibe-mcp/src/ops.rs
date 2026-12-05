@@ -165,18 +165,31 @@ pub async fn run_effects(ctx: &Mutex<Ctx>, reaped: &[Reaped]) {
         locks::disarm_timer(&r.lock);
         match r.lock.resource {
             Resource::Studio => {
-                let end = end_session(ctx, reason_str(r.reason)).await;
-                let saved_ok = match &end {
-                    Ok(Some(e)) => e.saves.iter().all(|s| s.ok),
-                    Ok(None) => true,
-                    Err(_) => false,
+                // Never close Studio without a successful save of everything open in it.
+                let (saved_ok, error) = match end_session(ctx, reason_str(r.reason)).await {
+                    Ok(Some(e)) => (e.saves.iter().all(|s| s.ok), None),
+                    Ok(None) => match studio_mcp(ctx).await {
+                        Ok(m) => {
+                            let s = save_all(&m).await;
+                            m.close().await;
+                            match s {
+                                Ok(s) => (s.iter().all(|x| x.ok), None),
+                                Err(e) => (false, Some(e.to_string())),
+                            }
+                        }
+                        // No Studio MCP: safe only if no Studio is running.
+                        Err(e) => (studio_pids(ctx).is_empty(), Some(e.to_string())),
+                    },
+                    Err(e) => (false, Some(e.to_string())),
                 };
                 let detail = if saved_ok {
+                    let running = studio_pids(ctx).len();
                     let killed = close_studio(ctx).await;
-                    serde_json::json!({ "closed": true, "sigkill": killed })
+                    serde_json::json!({ "closed_processes": running, "sigkill": killed })
                 } else {
-                    serde_json::json!({ "closed": false, "why": "Studio could not save; left open so nothing is lost",
-                                        "error": end.err().map(|e| e.to_string()) })
+                    serde_json::json!({ "closed_processes": 0,
+                                        "why": "Studio could not be saved; left open so nothing is lost",
+                                        "error": error })
                 };
                 if let Ok(c) = lock_ctx(ctx) {
                     let _ = journal::log(&c.db, "system", r.lock.game_id, "studio.expiry", &detail);
@@ -272,6 +285,13 @@ async fn save_all(m: &StudioMcp) -> anyhow::Result<Vec<SaveReport>> {
         });
     }
     Ok(out)
+}
+
+fn studio_pids(ctx: &Mutex<Ctx>) -> Vec<u32> {
+    match lock_ctx(ctx) {
+        Ok(c) => procs::find_by_cmdline(&c.config.studio.process_match),
+        Err(_) => vec![],
+    }
 }
 
 /// SIGTERM, then SIGKILL after the grace period, to every Studio process. Returns pids that needed SIGKILL.
