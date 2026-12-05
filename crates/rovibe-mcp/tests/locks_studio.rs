@@ -82,6 +82,12 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
     assert_eq!(
         names,
         [
+            "assets_get",
+            "assets_link_to_game",
+            "assets_mark_uploaded",
+            "assets_override",
+            "assets_register",
+            "assets_search",
             "game_list",
             "game_show",
             "lock_acquire",

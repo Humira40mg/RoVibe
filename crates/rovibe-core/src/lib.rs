@@ -1,6 +1,8 @@
 //! RoVibe core: everything that is not UI. This crate must never depend on a GUI library,
 //! because the `rovibe` CLI and the MCP server link it (see `tests/no_gui_libs.rs` in rovibe-cli).
 
+pub mod assets;
+pub mod backup;
 pub mod config;
 pub mod db;
 pub mod games;
@@ -9,7 +11,9 @@ pub mod langsetup;
 pub mod locks;
 pub mod paths;
 pub mod place_import;
+pub mod previews;
 pub mod procs;
+pub mod servers;
 pub mod timers;
 pub mod util;
 pub mod worlds;

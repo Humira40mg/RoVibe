@@ -26,6 +26,12 @@ pub struct Config {
     #[serde(default)]
     pub locks: LockSettings,
 
+    #[serde(default)]
+    pub assets: AssetSettings,
+
+    #[serde(default)]
+    pub gateway: GatewaySettings,
+
     #[serde(default, rename = "mcp_server", skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<McpServerEntry>,
 }
@@ -305,6 +311,117 @@ pub struct McpServerEntry {
     /// `dispo` (started on demand), `auto` (tools exposed upfront) or `direct`.
     #[serde(default = "default_mode")]
     pub mode: String,
+    /// Exposed name; defaults to the manifest's `name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Tools of this server that generate assets: they go through the anti-regeneration barrier and
+    /// their output files are registered in the library (plan §6.3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generators: Vec<String>,
+    /// Asset kind of what the generators produce (`sfx`, `music`, `voice`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Takes the `gpu` lock while running. Defaults to `vram_mb >= gateway.gpu_min_vram_mb` in the manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<bool>,
+}
+
+impl McpServerEntry {
+    pub fn new(folder: &str, mode: &str) -> McpServerEntry {
+        McpServerEntry {
+            folder: folder.into(),
+            mode: mode.into(),
+            name: None,
+            generators: vec![],
+            kind: None,
+            gpu: None,
+        }
+    }
+}
+
+/// Server modes of the gateway.
+pub const SERVER_MODES: [&str; 3] = ["dispo", "auto", "direct"];
+
+/// Asset library and anti-regeneration barrier (plan §6.3).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AssetSettings {
+    /// Share of the request's words an existing asset must match to be offered instead of generating.
+    pub min_coverage: f64,
+    /// Candidates returned by the barrier.
+    pub candidates: usize,
+    /// Lifetime of an `assets_override` ticket, in minutes (one call).
+    pub override_min: i64,
+    /// Blender, for 3D previews (Workbench engine, CPU). Empty disables 3D previews.
+    pub blender: String,
+    /// Direct MCP tools (not behind the gateway) checked by the `PreToolUse` hook `rovibe assets guard`,
+    /// matched on the end of the tool name.
+    pub guarded_tools: Vec<GuardedTool>,
+}
+
+/// A direct generation tool watched by `rovibe assets guard`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GuardedTool {
+    /// Suffix of the Claude tool name, e.g. `generate_3d` matches `mcp__<server>__generate_3d`.
+    pub tool: String,
+    pub kind: String,
+    /// Arguments holding the description of what is generated.
+    pub query_args: Vec<String>,
+    /// The call is let through when one of these arguments is set (resuming a job, image input…).
+    #[serde(default)]
+    pub pass_if: Vec<String>,
+}
+
+impl Default for AssetSettings {
+    fn default() -> Self {
+        let g = |tool: &str, kind: &str, q: &[&str], pass: &[&str]| GuardedTool {
+            tool: tool.into(),
+            kind: kind.into(),
+            query_args: q.iter().map(|s| s.to_string()).collect(),
+            pass_if: pass.iter().map(|s| s.to_string()).collect(),
+        };
+        AssetSettings {
+            min_coverage: 0.6,
+            candidates: 5,
+            override_min: 10,
+            blender: "blender".into(),
+            guarded_tools: vec![
+                g("generate_3d", "model", &["prompt"], &["job", "image"]),
+                g("generate_mesh", "model", &["textPrompt"], &[]),
+                g(
+                    "generate_material",
+                    "texture",
+                    &["materialDescription"],
+                    &[],
+                ),
+            ],
+        }
+    }
+}
+
+/// `rovibe gateway` (plan §6.4).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct GatewaySettings {
+    /// Servers are stopped after this many idle minutes (0 = never).
+    pub idle_min: u64,
+    /// Servers whose manifest declares at least this much VRAM take the `gpu` lock.
+    pub gpu_min_vram_mb: u64,
+    /// How long a generator call may run before the gateway gives up waiting, in minutes.
+    pub call_timeout_min: u64,
+    /// Log files are rotated above this size.
+    pub log_max_mb: u64,
+}
+
+impl Default for GatewaySettings {
+    fn default() -> Self {
+        GatewaySettings {
+            idle_min: 10,
+            gpu_min_vram_mb: 1000,
+            call_timeout_min: 30,
+            log_max_mb: 5,
+        }
+    }
 }
 
 fn default_mode() -> String {
@@ -340,6 +457,24 @@ impl Config {
             }
             if e.root.trim().is_empty() {
                 bail!("environment « {} » has no root folder", e.name);
+            }
+        }
+        for m in &self.mcp_servers {
+            if !SERVER_MODES.contains(&m.mode.as_str()) {
+                bail!(
+                    "MCP server folder « {} »: mode « {} » is not one of {}",
+                    m.folder,
+                    m.mode,
+                    SERVER_MODES.join(", ")
+                );
+            }
+            if let Some(k) = &m.kind {
+                if !ASSET_KINDS.iter().any(|(n, _)| n == k) {
+                    bail!(
+                        "MCP server folder « {} »: unknown asset kind « {k} »",
+                        m.folder
+                    );
+                }
             }
         }
         if let Some(a) = &self.active_environment {

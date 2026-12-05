@@ -77,7 +77,7 @@ pub fn slugify(name: &str) -> String {
     out
 }
 
-fn fold_accent(c: char) -> Vec<char> {
+pub fn fold_accent(c: char) -> Vec<char> {
     let s = match c {
         'à' | 'á' | 'â' | 'ä' | 'ã' | 'å' | 'À' | 'Á' | 'Â' | 'Ä' => "a",
         'ç' | 'Ç' => "c",
@@ -105,6 +105,40 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     ));
     std::fs::write(&tmp, contents)?;
     std::fs::rename(&tmp, path)
+}
+
+/// Finds a program: a path (with `~`) is checked as is, a bare name is looked up on the PATH.
+pub fn find_program(bin: &str) -> Option<PathBuf> {
+    if bin.is_empty() {
+        return None;
+    }
+    if bin.contains('/') || bin.starts_with('~') {
+        let p = expand_tilde(bin);
+        return p.is_file().then_some(p);
+    }
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|d| d.join(bin))
+        .find(|f| f.is_file())
+}
+
+/// Lowercase words with accents folded, split on anything that is not a letter or digit.
+pub fn words(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for c in text.chars().flat_map(fold_accent) {
+        if c.is_alphanumeric() {
+            cur.extend(c.to_lowercase());
+        } else if !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
 }
 
 #[cfg(test)]

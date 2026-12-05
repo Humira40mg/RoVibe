@@ -194,6 +194,12 @@ CREATE TABLE launcher (
   started_at INTEGER NOT NULL
 );
 "#,
+    // 4 — asset library (plan §6.3): files indexed in place (`stored = 0`) are never deleted by RoVibe.
+    r#"
+ALTER TABLE asset ADD COLUMN stored INTEGER NOT NULL DEFAULT 1;
+CREATE INDEX asset_kind ON asset(kind);
+CREATE UNIQUE INDEX asset_upload_once ON asset_upload(asset_id, roblox_asset_id);
+"#,
 ];
 
 /// Opens the database, sets the connection pragmas and runs pending migrations.

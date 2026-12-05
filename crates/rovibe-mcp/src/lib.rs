@@ -19,7 +19,8 @@ use rmcp::schemars::{self, JsonSchema};
 use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use rovibe_core::locks::{self, Holder, Resource};
 use rovibe_core::procs::ProcId;
-use rovibe_core::{Ctx, games};
+use rovibe_core::util::now;
+use rovibe_core::{Ctx, assets, games, journal};
 use serde::Deserialize;
 
 pub const INSTRUCTIONS: &str = "RoVibe: the user's Roblox control room. Use it to look up the games you work on \
@@ -27,7 +28,9 @@ pub const INSTRUCTIONS: &str = "RoVibe: the user's Roblox control room. Use it t
 `studio` lock (lock_acquire) before any Studio MCP call and open your game with studio_switch, which returns the \
 studio_id to use; take the `gpu` lock before GPU-heavy generation. Renew a lock you still need (lock_renew) and \
 release it as soon as you are done (lock_release): locks expire, and Studio is saved and closed when the studio \
-lock expires. You can never publish to players.";
+lock expires. Before making any sound, music, voice, texture or model, search the asset library (assets_search): \
+reuse what exists; register what you make (assets_register) and record Roblox ids after uploads \
+(assets_mark_uploaded). You can never publish to players.";
 
 #[derive(Clone)]
 pub struct RovibeServer {
@@ -80,6 +83,76 @@ pub struct StudioSwitchArgs {
     /// `world` (the game's world file, default), `scratch` (a throwaway copy of it) or `cloud`
     /// (the place on Roblox).
     pub target: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AssetsSearchArgs {
+    /// Words describing what you need (e.g. "wooden door creak"). Empty lists recent assets.
+    pub query: Option<String>,
+    /// model, sfx, music, voice, texture, image, vfx or animation.
+    pub kind: Option<String>,
+    pub style: Option<String>,
+    /// Minimum duration in milliseconds (audio).
+    pub min_ms: Option<i64>,
+    /// Maximum duration in milliseconds (audio).
+    pub max_ms: Option<i64>,
+    /// Only assets linked to this game.
+    pub game: Option<String>,
+    /// Default 10, max 50.
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AssetIdArgs {
+    pub id: i64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AssetsRegisterArgs {
+    /// Absolute path of the file. It is copied into the library (same content is never stored twice).
+    pub file: String,
+    /// model, sfx, music, voice, texture, image, vfx or animation (guessed when omitted).
+    pub kind: Option<String>,
+    pub name: String,
+    pub description: String,
+    /// Comma-separated search words.
+    pub keywords: Option<String>,
+    pub style: Option<String>,
+    pub license: Option<String>,
+    /// Tool that generated it, its prompt and seed, when generated.
+    pub origin_tool: Option<String>,
+    pub origin_prompt: Option<String>,
+    pub origin_seed: Option<String>,
+    /// How it was made (free JSON: steps, parameters, source assets…).
+    pub recipe: Option<serde_json::Value>,
+    /// Game to link it to.
+    pub game: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AssetsLinkArgs {
+    pub id: i64,
+    pub game: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AssetsUploadedArgs {
+    pub id: i64,
+    pub game: String,
+    /// The id Roblox gave the uploaded asset (rbxassetid://<id>).
+    pub roblox_asset_id: i64,
+    /// unknown (default), granted, pending or not_needed: whether the game may use it.
+    pub permission: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AssetsOverrideArgs {
+    /// What you are about to generate.
+    pub query: String,
+    /// Why none of the existing assets fits (recorded and shown to the user).
+    pub justification: String,
+    /// The generation tool (its name or its end, e.g. `generate_3d`); any tool when omitted.
+    pub tool: Option<String>,
 }
 
 fn holder() -> Holder {
@@ -234,6 +307,179 @@ Whatever was open is saved first (never published) and closed; if it cannot be s
             .await
             .map_err(err)?;
         to_text(&r)
+    }
+
+    #[tool(
+        description = "Search the asset library (sounds, music, voices, textures, images, models) before making anything new. \
+Returns the best matches with their file, previews, duration, Roblox ids and `coverage` (share of your words found)."
+    )]
+    fn assets_search(&self, Parameters(a): Parameters<AssetsSearchArgs>) -> Result<String, String> {
+        let ctx = self
+            .ctx
+            .lock()
+            .map_err(|_| "internal lock poisoned".to_string())?;
+        let hits = assets::search(
+            &ctx.db,
+            &assets::Query {
+                text: a.query.unwrap_or_default(),
+                kind: a.kind,
+                style: a.style,
+                min_ms: a.min_ms,
+                max_ms: a.max_ms,
+                game: a.game,
+                environment: None,
+                limit: a.limit.unwrap_or(10).clamp(1, 50),
+            },
+        )
+        .map_err(err)?;
+        let rows: Vec<_> = hits
+            .iter()
+            .map(|h| {
+                let x = &h.asset;
+                serde_json::json!({
+                    "id": x.id, "kind": x.kind, "name": x.name, "description": x.description,
+                    "file": x.file_path, "previews": x.preview_paths, "duration_ms": x.duration_ms,
+                    "style": x.style, "games": x.games,
+                    "roblox_asset_ids": x.uploads.iter().map(|u| u.roblox_asset_id).collect::<Vec<_>>(),
+                    "coverage": (h.coverage * 100.0).round() / 100.0,
+                })
+            })
+            .collect();
+        to_text(&rows)
+    }
+
+    #[tool(
+        description = "Full record of one asset: file, previews, metadata, how it was made, games, Roblox uploads."
+    )]
+    fn assets_get(&self, Parameters(a): Parameters<AssetIdArgs>) -> Result<String, String> {
+        let ctx = self
+            .ctx
+            .lock()
+            .map_err(|_| "internal lock poisoned".to_string())?;
+        to_text(&assets::get(&ctx.db, a.id).map_err(err)?)
+    }
+
+    #[tool(
+        description = "Add a file you made to the asset library, with a name and a description others can search. \
+If the same content is already there, you get the existing asset instead."
+    )]
+    fn assets_register(
+        &self,
+        Parameters(a): Parameters<AssetsRegisterArgs>,
+    ) -> Result<String, String> {
+        let ctx = self
+            .ctx
+            .lock()
+            .map_err(|_| "internal lock poisoned".to_string())?;
+        let new = assets::NewAsset {
+            kind: a.kind,
+            name: Some(a.name),
+            description: Some(a.description),
+            keywords: a.keywords,
+            style: a.style,
+            license: a.license,
+            origin_tool: a.origin_tool,
+            origin_prompt: a.origin_prompt,
+            origin_seed: a.origin_seed,
+            recipe: a.recipe,
+            game: a.game,
+            ..Default::default()
+        };
+        let tx = ctx.db.unchecked_transaction().map_err(|e| e.to_string())?;
+        let i = assets::import(&tx, &ctx.config, std::path::Path::new(&a.file), &new, now())
+            .map_err(err)?;
+        if let assets::Imported::Added { asset } = &i {
+            journal::log(
+                &tx,
+                &holder().label,
+                None,
+                "assets.add",
+                &serde_json::json!({"id": asset.id, "file": asset.file_path}),
+            )
+            .map_err(err)?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        to_text(&i)
+    }
+
+    #[tool(description = "Record that an asset is used by a game.")]
+    fn assets_link_to_game(
+        &self,
+        Parameters(a): Parameters<AssetsLinkArgs>,
+    ) -> Result<String, String> {
+        let ctx = self
+            .ctx
+            .lock()
+            .map_err(|_| "internal lock poisoned".to_string())?;
+        assets::link_game(&ctx.db, a.id, &a.game).map_err(err)?;
+        to_text(&assets::get(&ctx.db, a.id).map_err(err)?)
+    }
+
+    #[tool(
+        description = "Record the Roblox asset id of an asset you uploaded, so nobody uploads it again. \
+Uploading an asset is not publishing a game."
+    )]
+    fn assets_mark_uploaded(
+        &self,
+        Parameters(a): Parameters<AssetsUploadedArgs>,
+    ) -> Result<String, String> {
+        let ctx = self
+            .ctx
+            .lock()
+            .map_err(|_| "internal lock poisoned".to_string())?;
+        assets::mark_uploaded(
+            &ctx.db,
+            a.id,
+            Some(&a.game),
+            None,
+            a.roblox_asset_id,
+            a.permission.as_deref().unwrap_or("unknown"),
+            Some(now()),
+        )
+        .map_err(err)?;
+        journal::log(
+            &ctx.db,
+            &holder().label,
+            None,
+            "assets.uploaded",
+            &serde_json::json!({"id": a.id, "roblox_asset_id": a.roblox_asset_id, "game": a.game}),
+        )
+        .map_err(err)?;
+        to_text(&assets::get(&ctx.db, a.id).map_err(err)?)
+    }
+
+    #[tool(
+        description = "When a generation tool refused because similar assets exist and none fits, explain why here: \
+you get a ticket that lets your next call of that tool through (one call, valid a few minutes). The justification is shown to the user."
+    )]
+    fn assets_override(
+        &self,
+        Parameters(a): Parameters<AssetsOverrideArgs>,
+    ) -> Result<String, String> {
+        let ctx = self
+            .ctx
+            .lock()
+            .map_err(|_| "internal lock poisoned".to_string())?;
+        let h = holder();
+        let t = assets::create_override(
+            &ctx.db,
+            &ctx.config,
+            a.tool.as_deref(),
+            Some(&a.query),
+            &a.justification,
+            h.label.strip_prefix("agent:"),
+            now(),
+        )
+        .map_err(err)?;
+        journal::log(
+            &ctx.db,
+            &h.label,
+            None,
+            "assets.override",
+            &serde_json::json!(t),
+        )
+        .map_err(err)?;
+        to_text(&t)
     }
 }
 

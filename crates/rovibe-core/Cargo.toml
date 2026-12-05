@@ -15,6 +15,11 @@ libc.workspace = true
 rbx_binary = "3.0"
 rbx_xml = "3.0"
 rbx_dom_weak = "4.2"
+sha2 = "0.10"
+tar = "0.4"
+zstd = "0.13"
+symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "ogg", "vorbis", "mp3", "flac", "adpcm"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "tga"] }
 
 [dev-dependencies]
 tempfile = "3"

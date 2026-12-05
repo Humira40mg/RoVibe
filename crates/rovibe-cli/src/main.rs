@@ -10,6 +10,7 @@ use rovibe_core::config::{Environment, FOLDER_KEYS};
 use rovibe_core::util::{display_path, now};
 use rovibe_core::{Ctx, Paths, games, journal};
 
+mod assets_cmd;
 mod locks_cmd;
 
 #[derive(Parser)]
@@ -40,6 +41,12 @@ enum Cmd {
     /// Open games in Roblox Studio, world backups.
     #[command(subcommand)]
     Studio(locks_cmd::StudioCmd),
+    /// The asset library: search, import, previews, Roblox ids, backups.
+    #[command(subcommand)]
+    Assets(assets_cmd::AssetsCmd),
+    /// MCP servers served by `rovibe gateway`.
+    #[command(subcommand, name = "mcp-servers")]
+    McpServers(assets_cmd::ServersCmd),
     /// Run the MCP server for agents on stdin/stdout.
     Mcp,
     /// Recent actions on games, Studio, locks and uploads.
@@ -221,6 +228,8 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::Game(c) => game_cmd(c, json),
         Cmd::Lock(c) => locks_cmd::lock_cmd(c, json),
         Cmd::Studio(c) => locks_cmd::studio_cmd(c, json),
+        Cmd::Assets(c) => assets_cmd::assets_cmd(c, json),
+        Cmd::McpServers(c) => assets_cmd::servers_cmd(c, json),
         Cmd::Journal { game, since, limit } => {
             let ctx = Ctx::open()?;
             let game_id = match game {
