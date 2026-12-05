@@ -116,3 +116,18 @@ existing asset in 0.2 s; `liberer_vram` gives the VRAM back in 2.0 s.
 
 Closing a session's tab or the window leaves the agent running; most of an agent's memory is Claude Code's, not
 RoVibe's, so open sessions in tabs only when you need them.
+
+## Phase 5 — target laptop (2026-12-05)
+
+Release build (1 min 55 s). A real place built in Studio (`.rbxl`, 39 scripts extracted, 98 left in the world)
+imported into a temporary RoVibe home.
+
+| | RSS | PSS |
+|---|---|---|
+| Window on the Memory page, a note open with its graph (43 notes in the vault) | 153 MB | 107 MB |
+| `rovibe mcp`, idle (memory tools included) | 10.8 MB | 8.4 MB |
+
+Timings: `game import-place` including the module map 0.52 s (39 module notes, 43 require links, all checked
+against the 47 `require` lines of the source); a rescan with nothing changed 5 ms; `memory sync --rebuild` 13 ms;
+the `SessionStart` hook with its briefing 3.4 ms. A real haiku agent received the briefing as `SessionStart`
+context and called `memory_search` on its own.
