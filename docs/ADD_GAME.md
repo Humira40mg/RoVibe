@@ -38,4 +38,8 @@ rovibe game list --json
 
 In the window: **+ Game** (Ctrl+Shift+N) or menu › **Import games from a folder…**.
 
+The **universe id** (the experience id shown on create.roblox.com, not the place id) is what the Stats page reads
+analytics for ([STATS.md](STATS.md)); `studio switch --cloud` needs both ids. A game imported from a
+Studio place gets the RoVibe Stats module in its code ([INSTRUMENT.md](INSTRUMENT.md)).
+
 Removing a game (`rovibe game rm <game> --yes`) only removes it from the registry; files are never deleted.

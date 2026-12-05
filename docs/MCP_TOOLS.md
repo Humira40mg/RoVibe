@@ -177,7 +177,24 @@ There is no delete tool: removing notes is a user action.
 answer `structuredContent.status = "existing_assets_found"` with `candidates` instead of generating. See
 [GATEWAY.md](GATEWAY.md).
 
+## Stats
+
+### `stats_summary`
+
+`{ game? }` (defaults to the agent's own game). About ten lines of text: when the numbers were fetched, the 7-day
+average of daily players, Home bounce and play-through, D1/D7 retention, playtime, session length and revenue with
+their change against the 7 days before, the game's top events of the week, and the latest annotations. Allowed
+without a prompt. The numbers come from `rovibe stats fetch` ([STATS.md](STATS.md)); agents add the game's own
+events with the Stats module ([INSTRUMENT.md](INSTRUMENT.md)).
+
+```
+Stats of « Boat Race » (fetched 2026-12-05 08:12 UTC; Roblox numbers arrive a day late)
+- Daily players: 596 (7-day average, stable vs the 7 days before)
+- Retention D1: 23.5 % (7-day average, +2 % vs the 7 days before)
+- Game events (7 days): RoundWon 1788, ShopOpened 963
+- 2026-11-14 update: Update 1.2: new boats
+```
+
 ## Coming
 
-`stats_summary` (phase 6), `publish_saved` (phase 7). Planned
-signatures: plan §9.
+`publish_saved` (phase 7). Planned signatures: plan §9.

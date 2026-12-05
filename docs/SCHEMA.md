@@ -15,7 +15,7 @@ Migrations live in `crates/rovibe-core/src/db.rs` (`MIGRATIONS`) and are applied
 | `generation_override` | "Generate anyway" tickets of the anti-regeneration barrier | 3 |
 | `gateway_instance` | MCP servers started by `rovibe gateway` (pid + start time, VRAM), used by `liberer_vram` | 3 |
 | `memory_note`, `memory_fts`, `memory_link` | Index of the game memory vault (the Markdown files are the source of truth): one row per note with its front matter and body, file mtime and size; FTS5 over title, tags and body (triggers); wikilinks with their resolved target (`dst`, NULL when no note matches yet) | 5 |
-| `stat_point`, `annotation` | Daily Open Cloud analytics values with their status (`Valid`, `Projected`, `NotStatisticallySignificant`); chart annotations | 6 |
+| `stat_point`, `annotation`, `stat_fetch` | Daily Open Cloud analytics values per game, metric, day and breakdown (`AcquisitionSource=Search`…) with their status (empty, `Projected` or `NotStatisticallySignificant`); chart annotations; the last fetch of each game and the series that failed | 6 |
 
 Migration 4 (phase 3) adds `asset.stored` (`0` = file indexed in place in a game folder, never deleted by
 RoVibe; `1` = copy owned by the library), an index on `asset.kind`, and makes `(asset_id, roblox_asset_id)` unique
@@ -30,7 +30,12 @@ Migration 6 (phase 5) adds the memory index. `memory_note.path` is the note's pa
 Notes are re-read when their mtime or size changes; `rovibe memory sync --rebuild` drops and rebuilds an
 environment's rows.
 
+Migration 7 (phase 6) adds `annotation.note` (the memory note it is about), `annotation.author` and
+`annotation.created_at`, an index on `annotation.game_id`, and `stat_fetch` (`fetched_at`, number of points,
+`errors` as a JSON object metric → message). `stat_point` keeps the latest value of each day: a fetch replaces the
+days it reads again. Funnels are stored as one snapshot of the last 28 days per fetch day.
+
 The exact columns are in the migration source; `sqlite3 ~/.local/share/rovibe/rovibe.db .schema` prints them.
 
 Configuration is not in the database: environments, agent settings, the Studio launcher and gateway servers are in
-`~/.config/rovibe/config.toml`. API keys are in neither (system keyring).
+`~/.config/rovibe/config.toml`. API keys are in neither (system keyring, or a mode-600 file: [STATS.md](STATS.md)).

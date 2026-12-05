@@ -1,0 +1,74 @@
+# Instrumenting a game
+
+Roblox already measures retention, playtime, sessions, revenue and where players come from, for every game
+([STATS.md](STATS.md)). What it cannot know is what happens *inside* your game: how far new players get, which
+features they use, how the currency flows, where they get stuck. That is what the game reports itself, through
+Roblox's [`AnalyticsService`](https://create.roblox.com/docs/reference/engine/classes/AnalyticsService), and RoVibe
+reads back with the rest.
+
+RoVibe adds the same small module to every game, and the game's agents fill it in.
+
+## What RoVibe adds
+
+```bash
+rovibe stats instrument --game my-game            # done automatically after `rovibe game import-place`
+rovibe stats instrument --print --language luau   # just print the files, to add them by hand
+```
+
+| Language | Files (in the game's code folder) | Module |
+|---|---|---|
+| Luau (Rojo) | `<folder mapped to ServerScriptService>/RoVibe/Stats.luau`, `StatsAuto.server.luau` | `ServerScriptService.RoVibe.Stats` |
+| roblox-ts | `src/server/rovibe/stats.ts`, `stats-auto.server.ts` | `ServerScriptService.TS.rovibe.stats` with the default mapping (`import { event } from "./rovibe/stats"`) |
+
+- **`Stats`** is the only place that calls `AnalyticsService`. It declares the game's events and funnels in three
+  tables (`EVENTS`, `ONBOARDING`, `FUNNELS`) and exposes one-line calls: `event`, `onboarding`, `funnel`, `earn`,
+  `spend`, `progress`. Every call is wrapped (analytics never breaks gameplay), undeclared names are refused with a
+  warning, and in Studio events are printed to the Output instead of being sent.
+- **`StatsAuto`** logs step 1 of the onboarding funnel (`Joined`) for every player: the funnel has a starting point
+  from the first published session, before any agent has touched it.
+- The **`rovibe-stats` skill** (`.claude/skills/rovibe-stats/SKILL.md`) tells agents what to measure and how.
+- A memory note **`<game>/Stats instrumentation`** lists what is measured and where; agents keep it up to date.
+
+Existing files are never overwritten: run `instrument` again after an upgrade and only the skill is refreshed. In
+the window: Stats page › **Add Stats module**.
+
+## What the agents set up
+
+Each game is different, so the funnels and events are written by that game's agents, guided by the skill. You can
+ask for it directly ("add the onboarding funnel", "measure the shop") or let them do it when they build a feature.
+
+1. **Onboarding funnel**, one per game: the first 3 to 6 things a new player does, in order (spawned, first move,
+   first objective, tutorial done, first reward…). Roblox only counts the first time a player reaches a step, and
+   skipped steps count as done.
+   ```lua
+   Stats.ONBOARDING = { "Joined", "SpawnedIn", "FirstRace", "FirstUpgrade" }
+   Stats.onboarding(player, "FirstRace")
+   ```
+2. **Recurring funnels** (shop, crafting, upgrade…), at most 10 per game, one session id per attempt:
+   ```lua
+   Stats.FUNNELS = { Shop = { "Opened", "ItemViewed", "Bought" } }
+   local attempt = HttpService:GenerateGUID(false)
+   Stats.funnel(player, "Shop", attempt, "Opened")
+   ```
+3. **Custom events**: what only this game has (boss defeated, round won). At most 100 distinct names per game, so
+   names stay stable and variations go in custom fields.
+   ```lua
+   Stats.EVENTS = { "RoundWon" }
+   Stats.event(player, "RoundWon", 1, { [Enum.AnalyticsCustomFieldKeys.CustomField01.Name] = "Forest" })
+   ```
+4. **Economy**: every change of an in-game currency, with the balance after it.
+   ```lua
+   Stats.earn(player, "Coins", 50, newBalance, "Gameplay")
+   Stats.spend(player, "Coins", 100, newBalance, "Shop", "SpeedBoat")
+   ```
+5. **Progression**: levels, worlds, ranks: `Stats.progress(player, "World", 3, "complete", "Ice Cave")`.
+
+Rules the skill gives them: server side only (client actions arrive through a `RemoteEvent` and are checked first),
+nothing Roblox already measures, one line next to the code it measures, and a memory note for each change, with an
+`update` note after a release so the chart shows it.
+
+## Seeing the results
+
+Events are only sent from published servers, and Roblox shows them about a day later: the **Funnels**, **Game
+events** and **Economy** sections of the Stats page fill in after the first day of play. In Studio, playtest and read
+the `[RoVibe stats]` lines in the Output to check the calls. Agents read the results with `stats_summary`.

@@ -51,7 +51,7 @@ and `claude agents --json` is matched on it afterwards.
 | `--settings <file>` | status hooks (below) and the asset guard (`rovibe assets guard` before guarded generation tools) |
 | `--mcp-config <file>` | `rovibe` (and `rovibe-gateway` when servers are registered), only those not already registered in Claude Code (`agents.mcp = "auto"`) |
 | `--agents <json>` | RoVibe's sub-agents (below) |
-| `--settings` → `permissions.allow` | the RoVibe tools that only read or write the game memory / the agent's own state (`game_*`, `lock_status`, `assets_search`, `assets_get`, `agent_status`, `memory_*`) run without a prompt; locks, `studio_switch` and asset changes still ask, depending on the permission mode |
+| `--settings` → `permissions.allow` | the RoVibe tools that only read or write the game memory / the agent's own state (`game_*`, `lock_status`, `assets_search`, `assets_get`, `agent_status`, `memory_*`, `stats_summary`) run without a prompt; locks, `studio_switch` and asset changes still ask, depending on the permission mode |
 | `--append-system-prompt` | a short brief: game, agent name, locks, asset library, game memory (`agents.brief = false` to drop it) |
 | `--model`, `--permission-mode` | from the dialog / flags, else `agents.model`, `agents.permission_mode` |
 

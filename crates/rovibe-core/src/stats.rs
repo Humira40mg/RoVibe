@@ -70,7 +70,7 @@ pub const DEFS: &[Def] = &[
         "Daily players",
         Unit::Count,
         true,
-        "Players who joined that day.",
+        "Different players who played that day.",
     ),
     d(
         "visits",
@@ -844,9 +844,9 @@ pub fn annotations(
 
 fn arrow(delta: Option<f64>) -> String {
     match delta {
-        Some(x) if x.abs() < 0.5 => " (=)".into(),
+        Some(x) if x.abs() < 0.5 => ", stable vs the 7 days before".into(),
         Some(x) => format!(
-            " ({}{:.0} % vs the 7 days before)",
+            ", {}{:.0} % vs the 7 days before",
             if x > 0.0 { "+" } else { "" },
             x
         ),
@@ -863,7 +863,12 @@ pub fn summary(
 ) -> anyhow::Result<String> {
     let mut out = format!("Stats of « {} »", game.name);
     match last_fetch(conn, game.id)? {
-        Some(f) => out.push_str(&format!(" (fetched {})", crate::util::stamp(f.at))),
+        Some(f) => {
+            let (y, mo, d, h, mi, _) = crate::util::civil(f.at);
+            out.push_str(&format!(
+                " (fetched {y}-{mo:02}-{d:02} {h:02}:{mi:02} UTC; Roblox numbers arrive a day late)"
+            ))
+        }
         None => {
             out.push_str(": never fetched (rovibe stats fetch).");
             return Ok(out);
@@ -873,7 +878,7 @@ pub fn summary(
     for t in tiles(conn, game.id, today)? {
         let Some(avg) = t.avg7 else { continue };
         out.push_str(&format!(
-            "- {}: {} a day over 7 days{}\n",
+            "- {}: {} (7-day average{})\n",
             t.label,
             format_value(t.unit, avg, t.fractions),
             arrow(t.delta7)
