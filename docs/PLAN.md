@@ -175,6 +175,25 @@ sidebar header, and an environment selector in the "new agent" dialog. CLI: `rov
 Dark libadwaita theme. Everything reachable by keyboard: `Ctrl+K` command palette (fuzzy, lists every action),
 `Alt+1..9` agents, `Ctrl+1..5` tabs, `/` search in the gallery. Hidden tabs are unmapped: no redraw, no query.
 
+
+### 3.5 Adding an MCP server from a folder (requested on 2026-12-05)
+
+In the MCP Control tab, **"Add MCP server…"** opens a folder picker; the same exists as
+`rovibe mcp-servers add <folder> [--name N] [--mode dispo|auto|direct]`.
+
+1. If the folder has a `manifest.json` (mcpctl format), RoVibe validates it and shows it.
+2. Otherwise RoVibe detects the project type and pre-fills a manifest for you to review:
+   Python (`pyproject.toml` with an `mcp` dependency and a script entry point, or a `server.py` using `FastMCP`;
+   command taken from `.venv/bin/…`), Node (`package.json` `bin`/`main` with `@modelcontextprotocol/sdk`),
+   Rust (`Cargo.toml` with `rmcp`; command = the release binary). Name, env vars and VRAM estimate are editable.
+   Nothing is guessed silently: unknown layouts open the manifest editor empty.
+3. **Test before saving**: RoVibe starts the server once, runs `initialize` + `tools/list` with a 30 s timeout,
+   shows the tool list (or the stderr if it fails), then stops it.
+4. On confirmation it writes `manifest.json` into the folder and registers the folder with mcpctl, which stays the
+   owner of its config: a small new mcpctl command `mcpctl ajouter <dossier> [mode]` appends to `scan_dirs`
+   atomically (RoVibe never edits mcpctl's JSON itself). The server then appears in the gateway like the others.
+5. Removing a server from the UI only unregisters the folder; files are never deleted.
+
 ---
 
 ## 4. Database schema (SQLite, WAL, `PRAGMA user_version` migrations)
@@ -433,6 +452,7 @@ rovibe studio switch|status|close        rovibe world backup|list|restore|size
 rovibe assets search|get|import|register|register-generation|guard|link|mark-uploaded|edit|rm|backup|restore
 rovibe stats fetch|show|summary|annotate
 rovibe publish-saved --game X [--file F] # Saved only
+rovibe mcp-servers list|add|remove|test  # mcpctl servers, add from a folder
 rovibe journal [--game X] [--since 1d]
 rovibe mcp                               # MCP server on stdio
 ```
@@ -481,7 +501,8 @@ Each phase ends with passing tests, a short demo of the commands, RSS measuremen
 5. **Stats** — Open Cloud client, daily timer, history, tiles, charts with annotations and status styling,
    overview, `stats_summary`.
 6. **Finishing** — `publish-saved` and the protected live publish dialog + `no_agent_publish` tests; mcpctl screen
-   (servers, start/stop, logs, free VRAM — needs `mcpctl list --json`); backups; documentation; voice (document
+   (servers, start/stop, logs, free VRAM, **add a server from a folder** §3.5 — needs `mcpctl list --json` and
+   `mcpctl ajouter`); backups; documentation; voice (document
    Claude Code `/voice` on Linux; optional push-to-talk with local `whisper.cpp`, off by default).
 
 ---
@@ -495,7 +516,7 @@ Each phase ends with passing tests, a short demo of the commands, RSS measuremen
    `blender` and `roblox-studio`. Requires modifying mcpctl. *Recommended.*
 4. **Live-publish key encrypted with a passphrase** typed in the publish dialog (on top of the typed game name).
    *Recommended.*
-5. **Workspaces/environments** as described in §3.3 — tell me if "environnement" meant something else
+5. **Workspaces/environments** as described in §3.3, and **adding MCP servers from a folder** through mcpctl (§3.5) — tell me if "environnement" meant something else
    (e.g. a separate Claude config dir per environment, or different machines such as the Raspberry Pi later).
 
 ---
