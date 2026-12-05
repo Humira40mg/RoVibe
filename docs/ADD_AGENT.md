@@ -54,7 +54,10 @@ Everything is passed on the command line; your own Claude Code settings are not 
 | `--model`, `--permission-mode` | from the dialog / flags, else `agents.model`, `agents.permission_mode` |
 
 Environment: `ROVIBE_GAME`, `ROVIBE_AGENT`, `ROVIBE_AGENT_ID`, `ROVIBE_AGENT_LABEL` (and `ROVIBE_HOME` when
-set), plus `agents.env` from the config. The files live in `<state>/agents/<id>/`.
+set), plus `agents.env` from the config. They go in the `env` key of the session's settings, and the hook commands
+name the agent themselves (`--agent <id>`). They are never set on the `claude` process RoVibe runs: Claude Code's
+background daemon keeps the environment of whoever started it and pre-starts spare sessions with it, so another
+session (even one you start yourself later) would inherit them. The files live in `<state>/agents/<id>/`.
 
 ### Status hooks
 

@@ -1067,6 +1067,17 @@ impl Gw {
             self.build_tools();
             target = self.names.lock().unwrap().get(&name).cloned();
         }
+        // A tool of a registered server that has not run yet (its tools are not known): start it.
+        if target.is_none() {
+            if let Some((server, _)) = name.split_once("__") {
+                if self.server(server).is_some() && self.ensure(server).is_ok() {
+                    self.exposed.lock().unwrap().insert(server.to_string());
+                    self.build_tools();
+                    self.notify_tools_changed();
+                    target = self.names.lock().unwrap().get(&name).cloned();
+                }
+            }
+        }
         let Some((server, tool)) = target else {
             self.respond(
                 &id,
@@ -1241,6 +1252,14 @@ impl Gw {
         let c = self.ctx.lock().unwrap();
         let mut lines = vec![];
         let mut ids = vec![];
+        // The words that describe the content (not the file name) are the prompt; a `name` argument
+        // names a single output.
+        let prompt = arg_text(args, &["prompt", "description", "text", "texte", "query"])
+            .unwrap_or_else(|| query.to_string());
+        let name = (files.len() == 1)
+            .then(|| arg_text(args, &["name", "nom", "title", "titre"]))
+            .flatten()
+            .map(|n| assets::humanize(&n));
         for f in files {
             let class = assets::classify(&f);
             let kind = s
@@ -1249,9 +1268,10 @@ impl Gw {
                 .filter(|k| class.is_some_and(|c| kind_fits(k, c)));
             let new = NewAsset {
                 kind,
-                description: (!query.is_empty()).then(|| query.to_string()),
+                name: name.clone(),
+                description: (!prompt.is_empty()).then(|| prompt.clone()),
                 origin_tool: Some(exposed.to_string()),
-                origin_prompt: (!query.is_empty()).then(|| query.to_string()),
+                origin_prompt: (!prompt.is_empty()).then(|| prompt.clone()),
                 origin_seed: seed.clone(),
                 recipe: Some(json!({
                     "tool": exposed, "arguments": args, "forced": force, "justification": justification,
@@ -1352,6 +1372,19 @@ fn kind_fits(kind: &str, class: Class) -> bool {
 }
 
 /// The words that describe what is generated: prompt-like arguments, else every short string argument.
+/// The first string argument whose name is one of `keys` (exactly, case-insensitive).
+fn arg_text(args: &Value, keys: &[&str]) -> Option<String> {
+    let o = args.as_object()?;
+    keys.iter().find_map(|k| {
+        o.iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(k))
+            .and_then(|(_, v)| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(String::from)
+    })
+}
+
 fn query_text(args: &Value) -> String {
     let Some(o) = args.as_object() else {
         return String::new();

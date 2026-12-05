@@ -17,7 +17,9 @@ case "$1" in
       echo "Workspace not trusted. Run \`claude\` in $(pwd) once and accept the trust prompt, then retry." >&2
       exit 1
     fi
-    printf '\033[2mbackgrounded\033[0m · bg-%s · %s\n' "$ROVIBE_AGENT_ID" "$ROVIBE_AGENT"
+    name=""; prev=""
+    for a in "$@"; do [ "$prev" = "--name" ] && name="$a"; prev="$a"; done
+    printf '\033[2mbackgrounded\033[0m · bg-%s · %s\n' "$name" "$name"
     ;;
   agents) cat "$FAKE_DIR/agents.json" ;;
   stop) echo "stopped $2" ;;
@@ -131,8 +133,7 @@ fn start_hooks_sync_stop_forget() {
     assert_eq!(a["name"], "boat-race-1");
     assert_eq!(a["state"], "working");
     assert_eq!(
-        a["handle"],
-        format!("bg-{id}"),
+        a["handle"], "bg-boat-race-1",
         "id parsed from the colored output"
     );
     let sid = a["session_id"].as_str().unwrap().to_string();
@@ -146,19 +147,30 @@ fn start_hooks_sync_stop_forget() {
     assert!(first.contains(&format!("--session-id {sid}")));
     assert!(first.contains("--model sonnet") && first.contains("--agents {"));
     assert!(calls.contains("Boat Race/code"), "runs in the code folder");
-    assert!(calls.contains(&format!("ROVIBE_AGENT_ID={id}")));
-    assert!(calls.contains("ROVIBE_GAME=boat-race"));
+    assert!(
+        !calls.contains("ROVIBE_AGENT_ID=") && !calls.contains("ROVIBE_HOME="),
+        "no RoVibe variable reaches the claude process (its daemon would pass it on): {calls}"
+    );
     let settings = e
         .home
         .path()
         .join(format!("state/agents/{id}/settings.json"));
     let s: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+    assert_eq!(s["env"]["ROVIBE_AGENT_ID"], id.to_string());
+    assert_eq!(s["env"]["ROVIBE_GAME"], "boat-race");
+    assert_eq!(s["env"]["ROVIBE_HOME"], e.home.path().to_str().unwrap());
     assert!(
         s["hooks"]["SessionEnd"][0]["hooks"][0]["command"]
             .as_str()
             .unwrap()
             .ends_with(&format!("agent hook --agent {id}"))
+    );
+    assert!(
+        s["hooks"]["SessionEnd"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .starts_with("ROVIBE_HOME=")
     );
     // No `rovibe` server registered in this (empty) Claude config: it is passed on the command line.
     assert!(first.contains("--mcp-config "));
@@ -184,7 +196,7 @@ fn start_hooks_sync_stop_forget() {
     // Claude says it is blocked again.
     std::fs::write(
         e.fake.path().join("agents.json"),
-        serde_json::json!([{"id": format!("bg-{id}"), "sessionId": sid, "state": "blocked", "waitingFor": "input needed", "kind": "background"}]).to_string(),
+        serde_json::json!([{"id": "bg-boat-race-1", "sessionId": sid, "state": "blocked", "waitingFor": "input needed", "kind": "background"}]).to_string(),
     )
     .unwrap();
     let list = e.json(&["agent", "list"]);
@@ -195,7 +207,7 @@ fn start_hooks_sync_stop_forget() {
     assert!(!ok && err.contains("stop it first"), "{err}");
     let a = e.json(&["agent", "stop", "boat-race-1"]);
     assert_eq!(a["state"], "stopped");
-    assert!(e.calls().contains(&format!("stop bg-{id}")));
+    assert!(e.calls().contains("stop bg-boat-race-1"));
     // Gone from Claude's list: stays stopped.
     std::fs::write(e.fake.path().join("agents.json"), "[]").unwrap();
     assert_eq!(e.json(&["agent", "sync"]), serde_json::json!([]));

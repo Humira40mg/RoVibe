@@ -184,6 +184,11 @@ fn gateway_barrier_registration_and_gpu_lock() {
     let tools = g.request("tools/list", json!({}));
     assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 5);
 
+    // Calling a tool of a server that never ran starts it.
+    assert_eq!(
+        text(&g.call("fakegen__echo", json!({"text": "first"}))),
+        "first"
+    );
     let started = g.call("demarrer_mcp", json!({"name": "fakegen"}));
     assert!(text(&started).contains("fakegen__make_sound"), "{started}");
     let tools = g.request("tools/list", json!({}));
@@ -207,11 +212,22 @@ fn gateway_barrier_registration_and_gpu_lock() {
     assert_eq!(text(&g.call("fakegen__echo", json!({"text": "hi"}))), "hi");
 
     // First generation: nothing similar exists, the output is registered.
-    let r = g.call("fakegen__make_sound", json!({"prompt": "metal clang"}));
+    let r = g.call(
+        "fakegen__make_sound",
+        json!({"prompt": "metal clang", "name": "boss_door_clang"}),
+    );
     assert!(r.get("isError").is_none(), "{r}");
     assert!(text(&r).contains("registered as asset #1"), "{r}");
     let a = run_json(h, &["assets", "get", "1"]);
     assert_eq!(a["kind"], "sfx");
+    assert_eq!(
+        a["name"], "Boss door clang",
+        "named after the `name` argument"
+    );
+    assert_eq!(
+        a["origin_prompt"], "metal clang",
+        "the prompt alone, not the name"
+    );
     assert_eq!(a["origin_tool"], "fakegen__make_sound");
     assert_eq!(a["origin_seed"], "1235");
     assert!(a["file_path"].as_str().unwrap().contains("_library/sfx/"));

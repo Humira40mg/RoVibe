@@ -547,12 +547,34 @@ pub fn guard_hook(cfg: &Config, rovibe: &Path) -> Value {
     })
 }
 
-/// The `--settings` JSON of one agent: its status hooks and the asset guard.
-pub fn session_settings(cfg: &Config, rovibe: &Path, agent_id: i64) -> Value {
+/// The `--settings` JSON of one agent: its environment, status hooks and the asset guard.
+///
+/// The agent's identity travels here and in the hook commands, never in the environment of the
+/// `claude` process RoVibe runs: Claude Code's background daemon keeps the environment of whoever
+/// started it and pre-forks spare sessions with it, so another session could inherit it.
+pub fn session_settings(
+    cfg: &Config,
+    rovibe: &Path,
+    agent_id: i64,
+    env: &BTreeMap<String, String>,
+) -> Value {
+    // Commands name the RoVibe home they belong to (a test or second home must not reach the
+    // real database through an inherited variable).
+    let home = env
+        .get("ROVIBE_HOME")
+        .map(|h| format!("ROVIBE_HOME={} ", shell_quote(h)))
+        .unwrap_or_default();
     let cmd = format!(
-        "{} agent hook --agent {agent_id}",
+        "{home}{} agent hook --agent {agent_id}",
         shell_quote(&rovibe.to_string_lossy())
     );
+    let mut guard = guard_hook(cfg, rovibe);
+    let label = env.get("ROVIBE_AGENT_LABEL").cloned().unwrap_or_default();
+    guard["hooks"][0]["command"] = json!(format!(
+        "{home}ROVIBE_AGENT_ID={agent_id} ROVIBE_AGENT_LABEL={} {}",
+        shell_quote(&label),
+        guard["hooks"][0]["command"].as_str().unwrap_or_default()
+    ));
     // Informational hooks never hold Claude up; SessionStart and SessionEnd are short and must
     // finish (the process may exit right after SessionEnd).
     let quick = |matcher: Option<&str>| {
@@ -564,6 +586,7 @@ pub fn session_settings(cfg: &Config, rovibe: &Path, agent_id: i64) -> Value {
     };
     let sync = json!([{ "hooks": [{ "type": "command", "command": cmd, "timeout": 5 }] }]);
     json!({
+        "env": env,
         "hooks": {
             "SessionStart": sync,
             "UserPromptSubmit": quick(None),
@@ -573,7 +596,7 @@ pub fn session_settings(cfg: &Config, rovibe: &Path, agent_id: i64) -> Value {
             "Stop": quick(None),
             "StopFailure": quick(None),
             "SessionEnd": sync,
-            "PreToolUse": [guard_hook(cfg, rovibe)],
+            "PreToolUse": [guard],
         }
     })
 }
@@ -739,7 +762,8 @@ pub struct StartOptions {
     pub cwd: Option<PathBuf>,
 }
 
-/// A command line: program, arguments, extra environment, folder.
+/// A command line: program, arguments, folder, and the session's environment (`ROVIBE_*`), which goes
+/// into `--settings` (and tmux `-e`), never into the launched process.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Launch {
     pub program: String,
@@ -749,9 +773,16 @@ pub struct Launch {
 }
 
 impl Launch {
+    /// The command, with every `ROVIBE_*` variable of this process left out: whatever `claude` or
+    /// tmux start (a daemon, a server) must not carry RoVibe's identity to sessions it serves later.
     fn command(&self) -> Command {
         let mut c = Command::new(&self.program);
-        c.args(&self.args).envs(&self.env).current_dir(&self.cwd);
+        for (k, _) in std::env::vars_os() {
+            if k.to_string_lossy().starts_with("ROVIBE_") && k != "ROVIBE_CLAUDE" {
+                c.env_remove(&k);
+            }
+        }
+        c.args(&self.args).current_dir(&self.cwd);
         c
     }
 }
@@ -806,11 +837,6 @@ pub fn plan_launch(
 ) -> anyhow::Result<Launch> {
     let dir = paths.state_dir.join("agents").join(a.id.to_string());
     std::fs::create_dir_all(&dir)?;
-    let settings = dir.join("settings.json");
-    crate::util::write_atomic(
-        &settings,
-        serde_json::to_string_pretty(&session_settings(cfg, rovibe, a.id))?.as_bytes(),
-    )?;
 
     let mut env: BTreeMap<String, String> = cfg.agents.env.clone();
     env.insert("ROVIBE_GAME".into(), g.slug.clone());
@@ -820,6 +846,11 @@ pub fn plan_launch(
     if let Some(h) = std::env::var_os("ROVIBE_HOME").filter(|v| !v.is_empty()) {
         env.insert("ROVIBE_HOME".into(), h.to_string_lossy().into_owned());
     }
+    let settings = dir.join("settings.json");
+    crate::util::write_atomic(
+        &settings,
+        serde_json::to_string_pretty(&session_settings(cfg, rovibe, a.id, &env))?.as_bytes(),
+    )?;
 
     let mut claude: Vec<String> = Vec::new();
     // `--mcp-config` takes several values: an option must follow it, never the prompt.
@@ -1366,7 +1397,10 @@ pub fn install_guard(
     let backup = match &old {
         Some(s) => {
             let b = file.with_file_name(format!(
-                "settings.json.rovibe-backup-{}",
+                "{}.rovibe-backup-{}",
+                file.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "settings.json".into()),
                 crate::util::stamp(at)
             ));
             std::fs::write(&b, s)?;
@@ -1653,6 +1687,8 @@ mod tests {
                 .any(|w| w[0] == "--model" && w[1] == "sonnet")
         );
         assert_eq!(l.env["ROVIBE_AGENT_ID"], a.id.to_string());
+        let c = l.command();
+        assert!(c.get_envs().all(|(k, _)| k != "ROVIBE_AGENT_ID"));
         assert_eq!(l.env["ROVIBE_GAME"], "boat-race");
         let s: Value = serde_json::from_str(
             &std::fs::read_to_string(
@@ -1667,6 +1703,19 @@ mod tests {
             s["hooks"]["Stop"][0]["hooks"][0]["command"],
             format!("/usr/bin/rovibe agent hook --agent {}", a.id)
         );
+        assert_eq!(s["env"]["ROVIBE_AGENT_ID"], a.id.to_string());
+        assert_eq!(s["env"]["ROVIBE_GAME"], "boat-race");
+        let guard = s["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        assert!(
+            guard.starts_with(&format!(
+                "ROVIBE_AGENT_ID={} ROVIBE_AGENT_LABEL=agent:",
+                a.id
+            )),
+            "{guard}"
+        );
+        assert!(guard.ends_with("/usr/bin/rovibe assets guard"));
         assert!(
             s["hooks"]["PreToolUse"][0]["matcher"]
                 .as_str()
