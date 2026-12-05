@@ -363,13 +363,14 @@ End of the world owner's session (`lock release` or expiry): `save_place`, times
 **size check (warn at 80 MB, refuse upload over 100 MB)**, Open Cloud class check (§1.2), then upload as
 **Saved** if the game has an agent API key.
 
-Cloud variant (`--cloud`): `roblox-studio:1+task:EditPlace+universeId:U+placeId:P` passed to the launcher (TO VERIFY
-with a real place id; revisions are not supported until verified).
+Cloud variant (`--cloud`): `roblox-studio:1+task:EditPlace+universeId:U+placeId:P` passed to the launcher (verified
+on 2026-12-05: Studio opens the place in Edit mode in ~16 s and reports its place and universe ids; revisions are not
+supported until verified).
 
 Verified on the target laptop (2026-12-05): the launcher's sandbox sees only the home folder, so files elsewhere
 are passed with flatpak `--file-forwarding` (`@@ path @@`, as TuxBlox's `.desktop` files do); opening a world takes
 ~15 s; Studio reports only the file name of the open place; `save_place` returns a text summary followed by a JSON
-item; Studio's processes run `RobloxStudioBeta.exe` (matched as a whole argument, never as a substring); transient
+item; an imported place builds with `rojo build` (Rojo 7.7); Studio's processes run `RobloxStudioBeta.exe` (matched as a whole argument, never as a substring); transient
 user timers work.
 
 ### 6.3 Asset library and the anti-regeneration barrier
