@@ -411,6 +411,8 @@ pub struct GatewaySettings {
     pub call_timeout_min: u64,
     /// Log files are rotated above this size.
     pub log_max_mb: u64,
+    /// How long starting a GPU-heavy server waits for the `gpu` lock, in seconds.
+    pub gpu_wait_s: u64,
 }
 
 impl Default for GatewaySettings {
@@ -420,6 +422,7 @@ impl Default for GatewaySettings {
             gpu_min_vram_mb: 1000,
             call_timeout_min: 30,
             log_max_mb: 5,
+            gpu_wait_s: 120,
         }
     }
 }

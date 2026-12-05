@@ -1,0 +1,737 @@
+//! "Assets" page (plan §6.3): search with kind filter, a gallery (`GridView`, recycled cells) whose
+//! thumbnails are decoded on demand into an LRU cache bounded in bytes, and a detail pane with the big
+//! preview, sound playback, metadata, Roblox ids, editing and "forget". Imports run the `rovibe`
+//! command in the background.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk::{gdk, gio, glib};
+use rovibe_core::assets::{self, Asset, AssetEdit, Query};
+use rovibe_core::config::ASSET_KINDS;
+use rovibe_core::util::{expand_tilde, now};
+
+use crate::dialogs::Shared;
+use crate::studio_page::run_rovibe;
+
+/// Thumbnail textures, most recently used last, bounded in decoded bytes.
+struct Thumbs {
+    map: HashMap<String, (gdk::Texture, usize)>,
+    order: VecDeque<String>,
+    bytes: usize,
+    budget: usize,
+}
+
+impl Thumbs {
+    fn get(&mut self, path: &str) -> Option<gdk::Texture> {
+        if let Some((t, _)) = self.map.get(path) {
+            let t = t.clone();
+            self.order.retain(|p| p != path);
+            self.order.push_back(path.to_string());
+            return Some(t);
+        }
+        let t = gdk::Texture::from_filename(expand_tilde(path)).ok()?;
+        let size = (t.width() * t.height() * 4) as usize;
+        self.map.insert(path.to_string(), (t.clone(), size));
+        self.order.push_back(path.to_string());
+        self.bytes += size;
+        while self.bytes > self.budget && self.order.len() > 1 {
+            if let Some(old) = self.order.pop_front() {
+                if let Some((_, s)) = self.map.remove(&old) {
+                    self.bytes -= s;
+                }
+            }
+        }
+        Some(t)
+    }
+
+    fn forget(&mut self, path: &str) {
+        if let Some((_, s)) = self.map.remove(path) {
+            self.bytes -= s;
+            self.order.retain(|p| p != path);
+        }
+    }
+}
+
+fn kind_icon(kind: &str) -> &'static str {
+    match kind {
+        "sfx" | "music" | "voice" => "audio-x-generic-symbolic",
+        "texture" | "image" | "vfx" => "image-x-generic-symbolic",
+        "animation" => "media-playlist-repeat-symbolic",
+        _ => "applications-engineering-symbolic",
+    }
+}
+
+fn is_audio(kind: &str) -> bool {
+    matches!(kind, "sfx" | "music" | "voice")
+}
+
+fn duration(ms: Option<i64>) -> String {
+    match ms {
+        Some(ms) if ms >= 60_000 => format!("{}:{:02}", ms / 60_000, (ms / 1000) % 60),
+        Some(ms) => format!("{:.1} s", ms as f64 / 1000.0),
+        None => String::new(),
+    }
+}
+
+fn subtitle(a: &Asset) -> String {
+    let mut parts = vec![a.kind.clone()];
+    let d = duration(a.duration_ms);
+    if !d.is_empty() {
+        parts.push(d);
+    }
+    if let (Some(w), Some(h)) = (a.width, a.height) {
+        parts.push(format!("{w}×{h}"));
+    }
+    if let Some(p) = a.polycount {
+        parts.push(format!("{p} polygons"));
+    }
+    if !a.uploads.is_empty() {
+        parts.push("on Roblox".into());
+    }
+    parts.join(" · ")
+}
+
+/// GTK's media backend aborts the process when GStreamer's `playbin` is missing, so look for the
+/// plugin that provides it before creating a `MediaFile`.
+fn gst_playbin_available() -> bool {
+    thread_local!(static FOUND: bool = {
+        let mut dirs: Vec<PathBuf> = ["GST_PLUGIN_SYSTEM_PATH_1_0", "GST_PLUGIN_SYSTEM_PATH", "GST_PLUGIN_PATH_1_0", "GST_PLUGIN_PATH"]
+            .iter()
+            .filter_map(std::env::var_os)
+            .flat_map(|v| std::env::split_paths(&v).collect::<Vec<_>>())
+            .collect();
+        dirs.extend(
+            ["/usr/lib/gstreamer-1.0", "/usr/lib64/gstreamer-1.0", "/usr/lib/x86_64-linux-gnu/gstreamer-1.0"]
+                .map(PathBuf::from),
+        );
+        dirs.iter().any(|d| d.join("libgstplayback.so").exists())
+    });
+    FOUND.with(|f| *f)
+}
+
+/// A command-line player for when GStreamer's playback plugin is missing.
+fn external_player_cmd() -> Option<&'static str> {
+    ["pw-play", "paplay", "aplay", "ffplay"]
+        .into_iter()
+        .find(|p| rovibe_core::util::find_program(p).is_some())
+}
+
+pub struct AssetsPage {
+    pub root: gtk::Widget,
+    ctx: Shared,
+    window: RefCell<Option<gtk::Window>>,
+    toast: Rc<dyn Fn(&str)>,
+    search: gtk::SearchEntry,
+    kind: gtk::DropDown,
+    count: gtk::Label,
+    store: gio::ListStore,
+    selection: gtk::SingleSelection,
+    detail: gtk::Box,
+    thumbs: Rc<RefCell<Thumbs>>,
+    /// Keeps the sound of the detail pane alive (and stops it when another asset is shown).
+    media: RefCell<Option<gtk::MediaFile>>,
+}
+
+impl AssetsPage {
+    pub fn new(ctx: Shared, toast: Rc<dyn Fn(&str)>) -> Rc<AssetsPage> {
+        let search = gtk::SearchEntry::new();
+        search.set_placeholder_text(Some("Search sounds, music, voices, textures, models…"));
+        search.set_hexpand(true);
+        let mut kinds = vec!["All kinds"];
+        kinds.extend(ASSET_KINDS.iter().map(|(k, _)| *k));
+        let kind = gtk::DropDown::from_strings(&kinds);
+        let count = gtk::Label::new(None);
+        count.add_css_class("dim-label");
+        let import_files = gtk::Button::with_label("Import files…");
+        import_files.set_tooltip_text(Some("Copy files into the library"));
+        let import_folder = gtk::Button::with_label("Index a folder…");
+        import_folder.set_tooltip_text(Some(
+            "Index every asset of a folder where it is (nothing is copied), with its asset_ids.json",
+        ));
+        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        bar.set_margin_top(8);
+        bar.set_margin_bottom(8);
+        bar.set_margin_start(12);
+        bar.set_margin_end(12);
+        for w in [
+            search.upcast_ref::<gtk::Widget>(),
+            kind.upcast_ref(),
+            count.upcast_ref(),
+            import_files.upcast_ref(),
+            import_folder.upcast_ref(),
+        ] {
+            bar.append(w);
+        }
+
+        let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+        let selection = gtk::SingleSelection::new(Some(store.clone()));
+        selection.set_autoselect(false);
+        let thumbs = Rc::new(RefCell::new(Thumbs {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+            bytes: 0,
+            budget: 48 * 1024 * 1024,
+        }));
+
+        let factory = gtk::SignalListItemFactory::new();
+        factory.connect_setup(|_, item| {
+            let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+            let cell = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            cell.set_margin_top(6);
+            cell.set_margin_bottom(6);
+            cell.set_margin_start(6);
+            cell.set_margin_end(6);
+            let pic = gtk::Picture::new();
+            pic.set_size_request(140, 90);
+            pic.set_content_fit(gtk::ContentFit::Contain);
+            pic.set_can_shrink(true);
+            let name = gtk::Label::new(None);
+            name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            name.set_max_width_chars(18);
+            let sub = gtk::Label::new(None);
+            sub.add_css_class("caption");
+            sub.add_css_class("dim-label");
+            sub.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            sub.set_max_width_chars(18);
+            cell.append(&pic);
+            cell.append(&name);
+            cell.append(&sub);
+            item.set_child(Some(&cell));
+        });
+        let th = thumbs.clone();
+        factory.connect_bind(move |_, item| {
+            let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+            let Some(obj) = item.item().and_downcast::<glib::BoxedAnyObject>() else {
+                return;
+            };
+            let a = obj.borrow::<Asset>();
+            let cell = item.child().and_downcast::<gtk::Box>().unwrap();
+            let pic = cell.first_child().and_downcast::<gtk::Picture>().unwrap();
+            let name = pic.next_sibling().and_downcast::<gtk::Label>().unwrap();
+            let sub = name.next_sibling().and_downcast::<gtk::Label>().unwrap();
+            name.set_text(&a.name);
+            sub.set_text(&subtitle(&a));
+            cell.set_tooltip_text(Some(&a.file_path));
+            let tex = a.preview_paths.first().and_then(|p| th.borrow_mut().get(p));
+            match tex {
+                Some(t) => pic.set_paintable(Some(&t)),
+                None => {
+                    let theme = gtk::IconTheme::for_display(&pic.display());
+                    let icon = theme.lookup_icon(
+                        kind_icon(&a.kind),
+                        &[],
+                        48,
+                        1,
+                        gtk::TextDirection::None,
+                        gtk::IconLookupFlags::empty(),
+                    );
+                    pic.set_paintable(Some(&icon));
+                }
+            }
+        });
+        factory.connect_unbind(|_, item| {
+            let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+            if let Some(cell) = item.child().and_downcast::<gtk::Box>() {
+                if let Some(pic) = cell.first_child().and_downcast::<gtk::Picture>() {
+                    pic.set_paintable(gdk::Paintable::NONE);
+                }
+            }
+        });
+        let grid = gtk::GridView::new(Some(selection.clone()), Some(factory));
+        grid.set_max_columns(12);
+        grid.set_min_columns(2);
+        let grid_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&grid)
+            .vexpand(true)
+            .hexpand(true)
+            .build();
+
+        let detail = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        detail.set_margin_top(12);
+        detail.set_margin_bottom(12);
+        detail.set_margin_start(12);
+        detail.set_margin_end(12);
+        let detail_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&detail)
+            .width_request(340)
+            .build();
+
+        let paned = gtk::Paned::new(gtk::Orientation::Horizontal);
+        paned.set_start_child(Some(&grid_scroll));
+        paned.set_end_child(Some(&detail_scroll));
+        paned.set_resize_end_child(false);
+        paned.set_shrink_end_child(false);
+        paned.set_vexpand(true);
+
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.append(&bar);
+        root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        root.append(&paned);
+
+        let page = Rc::new(AssetsPage {
+            root: root.upcast(),
+            ctx,
+            window: RefCell::new(None),
+            toast,
+            search,
+            kind,
+            count,
+            store,
+            selection,
+            detail,
+            thumbs,
+            media: RefCell::new(None),
+        });
+
+        let p = page.clone();
+        page.search.connect_search_changed(move |_| p.reload());
+        let p = page.clone();
+        page.kind.connect_selected_notify(move |_| p.reload());
+        let p = page.clone();
+        page.selection
+            .connect_selection_changed(move |_, _, _| p.show_selected());
+        let p = page.clone();
+        import_files.connect_clicked(move |_| p.pick_files());
+        let p = page.clone();
+        import_folder.connect_clicked(move |_| p.pick_folder());
+        page.show_empty_detail();
+        page
+    }
+
+    pub fn set_window(&self, w: &impl IsA<gtk::Window>) {
+        *self.window.borrow_mut() = Some(w.clone().upcast());
+    }
+
+    fn kind_filter(&self) -> Option<String> {
+        let i = self.kind.selected() as usize;
+        (i > 0).then(|| ASSET_KINDS[i - 1].0.to_string())
+    }
+
+    /// Runs the search again (on typing, filter change, database change).
+    pub fn reload(&self) {
+        let selected = self.selected().map(|a| a.id);
+        let hits = {
+            let ctx = self.ctx.borrow();
+            assets::search(
+                &ctx.db,
+                &Query {
+                    text: self.search.text().to_string(),
+                    kind: self.kind_filter(),
+                    limit: 500,
+                    ..Default::default()
+                },
+            )
+        };
+        let hits = match hits {
+            Ok(h) => h,
+            Err(e) => {
+                self.count.set_text(&format!("{e:#}"));
+                return;
+            }
+        };
+        let total = assets::count(&self.ctx.borrow().db).unwrap_or(0);
+        self.count.set_text(&format!("{} / {total}", hits.len()));
+        let objs: Vec<glib::BoxedAnyObject> = hits
+            .into_iter()
+            .map(|h| glib::BoxedAnyObject::new(h.asset))
+            .collect();
+        self.store.splice(0, self.store.n_items(), &objs);
+        let pos = selected.and_then(|id| {
+            (0..self.store.n_items()).find(|i| {
+                self.store
+                    .item(*i)
+                    .and_downcast::<glib::BoxedAnyObject>()
+                    .is_some_and(|o| o.borrow::<Asset>().id == id)
+            })
+        });
+        match pos {
+            Some(p) => self.selection.set_selected(p),
+            None => {
+                self.selection.set_selected(gtk::INVALID_LIST_POSITION);
+                self.show_empty_detail();
+            }
+        }
+    }
+
+    fn selected(&self) -> Option<Asset> {
+        self.selection
+            .selected_item()
+            .and_downcast::<glib::BoxedAnyObject>()
+            .map(|o| o.borrow::<Asset>().clone())
+    }
+
+    fn clear_detail(&self) {
+        if let Some(m) = self.media.borrow_mut().take() {
+            m.set_playing(false);
+        }
+        while let Some(c) = self.detail.first_child() {
+            self.detail.remove(&c);
+        }
+    }
+
+    fn show_empty_detail(&self) {
+        self.clear_detail();
+        let s = adw::StatusPage::new();
+        s.set_icon_name(Some("folder-pictures-symbolic"));
+        s.set_title("Asset library");
+        s.set_description(Some(
+            "Select an asset to preview it. Agents search this library before generating anything, \
+             and what they generate lands here.",
+        ));
+        s.set_vexpand(true);
+        self.detail.append(&s);
+    }
+
+    fn show_selected(self: &Rc<Self>) {
+        let Some(a) = self.selected() else {
+            self.show_empty_detail();
+            return;
+        };
+        self.clear_detail();
+        let d = &self.detail;
+        if let Some(p) = a.preview_paths.first() {
+            if let Ok(t) = gdk::Texture::from_filename(expand_tilde(p)) {
+                let pic = gtk::Picture::for_paintable(&t);
+                pic.set_content_fit(gtk::ContentFit::Contain);
+                pic.set_size_request(-1, if is_audio(&a.kind) { 90 } else { 220 });
+                d.append(&pic);
+            }
+        }
+        let title = gtk::Label::new(Some(&a.name));
+        title.add_css_class("title-2");
+        title.set_wrap(true);
+        title.set_xalign(0.0);
+        d.append(&title);
+        let sub = gtk::Label::new(Some(&subtitle(&a)));
+        sub.add_css_class("dim-label");
+        sub.set_xalign(0.0);
+        d.append(&sub);
+
+        if is_audio(&a.kind) && Path::new(&a.file_path).exists() {
+            if gst_playbin_available() {
+                let media = gtk::MediaFile::for_filename(&a.file_path);
+                let controls = gtk::MediaControls::new(Some(&media));
+                d.append(&controls);
+                *self.media.borrow_mut() = Some(media);
+            } else {
+                d.append(&self.external_player(&a.file_path));
+            }
+        }
+
+        let info = gtk::ListBox::new();
+        info.add_css_class("boxed-list");
+        info.set_selection_mode(gtk::SelectionMode::None);
+        let row = |title: &str, value: &str| {
+            let r = adw::ActionRow::new();
+            r.set_title(title);
+            r.set_subtitle(&glib::markup_escape_text(value));
+            r.set_subtitle_selectable(true);
+            r.add_css_class("property");
+            r
+        };
+        let file = row(
+            if a.stored {
+                "File (in the library)"
+            } else {
+                "File (indexed where it is)"
+            },
+            &a.file_path,
+        );
+        let open = gtk::Button::from_icon_name("folder-open-symbolic");
+        open.set_tooltip_text(Some("Show in the file manager"));
+        open.set_valign(gtk::Align::Center);
+        open.add_css_class("flat");
+        let path = PathBuf::from(&a.file_path);
+        let me = self.clone();
+        open.connect_clicked(move |_| {
+            let l = gtk::FileLauncher::new(Some(&gio::File::for_path(&path)));
+            let w = me.window.borrow().clone();
+            let me2 = me.clone();
+            l.open_containing_folder(w.as_ref(), gio::Cancellable::NONE, move |r| {
+                if let Err(e) = r {
+                    (me2.toast)(&e.to_string());
+                }
+            });
+        });
+        file.add_suffix(&open);
+        info.append(&file);
+        for (t, v) in [
+            ("Description", &a.description),
+            ("Keywords", &a.keywords),
+            ("Style", &a.style),
+            ("License", &a.license),
+            ("Generated by", &a.origin_tool),
+            ("Prompt", &a.origin_prompt),
+            ("Seed", &a.origin_seed),
+        ] {
+            if let Some(v) = v.as_deref().filter(|v| !v.is_empty()) {
+                info.append(&row(t, v));
+            }
+        }
+        if let Some(j) = a
+            .recipe
+            .as_ref()
+            .and_then(|r| r.get("justification"))
+            .and_then(|j| j.as_str())
+        {
+            info.append(&row("Why it was generated", j));
+        }
+        if !a.games.is_empty() {
+            info.append(&row("Games", &a.games.join(", ")));
+        }
+        for u in &a.uploads {
+            let r = row(
+                "Roblox asset",
+                &format!(
+                    "rbxassetid://{}{}",
+                    u.roblox_asset_id,
+                    u.game
+                        .as_deref()
+                        .map(|g| format!(" · {g}"))
+                        .unwrap_or_default()
+                ),
+            );
+            let copy = gtk::Button::from_icon_name("edit-copy-symbolic");
+            copy.set_tooltip_text(Some("Copy the id"));
+            copy.set_valign(gtk::Align::Center);
+            copy.add_css_class("flat");
+            let id = u.roblox_asset_id.to_string();
+            let me = self.clone();
+            copy.connect_clicked(move |b| {
+                b.clipboard().set_text(&id);
+                (me.toast)("Roblox id copied");
+            });
+            r.add_suffix(&copy);
+            info.append(&r);
+        }
+        d.append(&info);
+
+        // Editing.
+        let edit = gtk::ListBox::new();
+        edit.add_css_class("boxed-list");
+        edit.set_selection_mode(gtk::SelectionMode::None);
+        edit.set_margin_top(12);
+        let entry = |title: &str, v: &str| {
+            let e = adw::EntryRow::new();
+            e.set_title(title);
+            e.set_text(v);
+            edit.append(&e);
+            e
+        };
+        let name = entry("Name", &a.name);
+        let desc = entry("Description", a.description.as_deref().unwrap_or(""));
+        let keys = entry("Keywords", a.keywords.as_deref().unwrap_or(""));
+        let style = entry("Style", a.style.as_deref().unwrap_or(""));
+        d.append(&edit);
+
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        buttons.set_margin_top(6);
+        let save = gtk::Button::with_label("Save changes");
+        save.add_css_class("suggested-action");
+        let forget = gtk::Button::with_label("Forget…");
+        forget.add_css_class("destructive-action");
+        forget.set_tooltip_text(Some("Remove it from the library; the file itself is kept"));
+        buttons.append(&save);
+        buttons.append(&forget);
+        d.append(&buttons);
+
+        let me = self.clone();
+        let id = a.id;
+        save.connect_clicked(move |_| {
+            let opt = |e: &adw::EntryRow| {
+                let t = e.text().trim().to_string();
+                Some(if t.is_empty() { None } else { Some(t) })
+            };
+            let r = {
+                let ctx = me.ctx.borrow();
+                assets::edit(
+                    &ctx.db,
+                    id,
+                    &AssetEdit {
+                        name: Some(name.text().trim().to_string()),
+                        description: opt(&desc),
+                        keywords: opt(&keys),
+                        style: opt(&style),
+                        ..Default::default()
+                    },
+                    now(),
+                )
+            };
+            match r {
+                Ok(_) => {
+                    (me.toast)("Saved");
+                    me.reload();
+                }
+                Err(e) => (me.toast)(&format!("{e:#}")),
+            }
+        });
+        let me = self.clone();
+        forget.connect_clicked(move |_| me.confirm_forget(id));
+    }
+
+    fn external_player(self: &Rc<Self>, file: &str) -> gtk::Widget {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let Some(cmd) = external_player_cmd() else {
+            let l = gtk::Label::new(Some(
+                "No audio player found (install gst-plugins-base or pipewire).",
+            ));
+            l.add_css_class("dim-label");
+            l.set_wrap(true);
+            row.append(&l);
+            return row.upcast();
+        };
+        let play = gtk::Button::from_icon_name("media-playback-start-symbolic");
+        play.set_tooltip_text(Some("Play"));
+        let stop = gtk::Button::from_icon_name("media-playback-stop-symbolic");
+        stop.set_tooltip_text(Some("Stop"));
+        row.append(&play);
+        row.append(&stop);
+        let running: Rc<RefCell<Option<gio::Subprocess>>> = Rc::default();
+        let file = file.to_string();
+        let r = running.clone();
+        let me = self.clone();
+        play.connect_clicked(move |_| {
+            if let Some(p) = r.borrow_mut().take() {
+                p.force_exit();
+            }
+            let mut argv: Vec<&std::ffi::OsStr> = vec![std::ffi::OsStr::new(cmd)];
+            if cmd == "ffplay" {
+                argv.extend(
+                    ["-nodisp", "-autoexit", "-loglevel", "quiet"].map(std::ffi::OsStr::new),
+                );
+            }
+            argv.push(std::ffi::OsStr::new(&file));
+            match gio::Subprocess::newv(
+                &argv,
+                gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_SILENCE,
+            ) {
+                Ok(p) => *r.borrow_mut() = Some(p),
+                Err(e) => (me.toast)(&e.to_string()),
+            }
+        });
+        let r = running.clone();
+        stop.connect_clicked(move |_| {
+            if let Some(p) = r.borrow_mut().take() {
+                p.force_exit();
+            }
+        });
+        // Stop the sound when the pane shows another asset.
+        row.connect_unrealize(move |_| {
+            if let Some(p) = running.borrow_mut().take() {
+                p.force_exit();
+            }
+        });
+        row.upcast()
+    }
+
+    fn confirm_forget(self: &Rc<Self>, id: i64) {
+        let dlg = adw::AlertDialog::new(
+            Some("Forget this asset?"),
+            Some(
+                "It leaves the library and its previews are deleted. The file itself stays on disk.",
+            ),
+        );
+        dlg.add_responses(&[("cancel", "Cancel"), ("forget", "Forget")]);
+        dlg.set_response_appearance("forget", adw::ResponseAppearance::Destructive);
+        dlg.set_default_response(Some("cancel"));
+        let me = self.clone();
+        dlg.connect_response(None, move |_, r| {
+            if r != "forget" {
+                return;
+            }
+            let res = {
+                let ctx = me.ctx.borrow();
+                let r = assets::remove(&ctx.db, &ctx.config, id, false);
+                if r.is_ok() {
+                    let _ = rovibe_core::journal::log(
+                        &ctx.db,
+                        "user",
+                        None,
+                        "assets.rm",
+                        &serde_json::json!({ "id": id }),
+                    );
+                }
+                r
+            };
+            match res {
+                Ok(a) => {
+                    for p in &a.preview_paths {
+                        me.thumbs.borrow_mut().forget(p);
+                    }
+                    (me.toast)(&format!("Forgot {}", a.name));
+                    me.reload();
+                }
+                Err(e) => (me.toast)(&format!("{e:#}")),
+            }
+        });
+        let w = self.window.borrow().clone();
+        dlg.present(w.as_ref());
+    }
+
+    fn import(self: &Rc<Self>, paths: Vec<PathBuf>, what: &str) {
+        if paths.is_empty() {
+            return;
+        }
+        (self.toast)(&format!("Importing {what}…"));
+        let mut args = vec!["assets".to_string(), "import".to_string()];
+        args.extend(paths.iter().map(|p| p.to_string_lossy().into_owned()));
+        let me = self.clone();
+        run_rovibe(args, move |r| {
+            match r {
+                Ok(v) => {
+                    let (mut added, mut known, mut failed) = (0, 0, 0);
+                    for x in v.as_array().into_iter().flatten() {
+                        if let Some(f) = x.get("folder") {
+                            added += f["added"].as_array().map_or(0, |a| a.len());
+                            known += f["duplicates"].as_u64().unwrap_or(0) as usize;
+                            failed += f["failed"].as_array().map_or(0, |a| a.len());
+                        } else if x["file"]["outcome"] == "added" {
+                            added += 1;
+                        } else {
+                            known += 1;
+                        }
+                    }
+                    (me.toast)(&format!(
+                        "{added} added, {known} already known, {failed} failed"
+                    ));
+                }
+                Err(e) => (me.toast)(&e),
+            }
+            me.reload();
+        });
+    }
+
+    fn pick_files(self: &Rc<Self>) {
+        let d = gtk::FileDialog::new();
+        d.set_title("Import into the asset library");
+        let me = self.clone();
+        let w = self.window.borrow().clone();
+        d.open_multiple(w.as_ref(), gio::Cancellable::NONE, move |r| {
+            let Ok(list) = r else { return };
+            let paths: Vec<PathBuf> = (0..list.n_items())
+                .filter_map(|i| list.item(i).and_downcast::<gio::File>())
+                .filter_map(|f| f.path())
+                .collect();
+            let n = paths.len();
+            me.import(paths, &format!("{n} files"));
+        });
+    }
+
+    fn pick_folder(self: &Rc<Self>) {
+        let d = gtk::FileDialog::new();
+        d.set_title("Index a folder of assets");
+        let me = self.clone();
+        let w = self.window.borrow().clone();
+        d.select_folder(w.as_ref(), gio::Cancellable::NONE, move |r| {
+            if let Some(p) = r.ok().and_then(|f| f.path()) {
+                me.import(vec![p], "the folder");
+            }
+        });
+    }
+}

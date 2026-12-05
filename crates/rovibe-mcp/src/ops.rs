@@ -138,6 +138,18 @@ pub async fn release(
         locks::release(&c.db, res, owner, actor)?
     };
     locks::disarm_timer(&lock);
+    if res == Resource::Gpu && owner.is_none() {
+        // Broken by the user: the holder's GPU-heavy servers are stopped, as on expiry.
+        let c = lock_ctx(ctx)?;
+        let stopped = rovibe_core::servers::free_vram(&c.db, Some(lock.owner()), util::now())?;
+        journal::log(
+            &c.db,
+            actor,
+            lock.game_id,
+            "gpu.freed",
+            &serde_json::json!({ "stopped": stopped.iter().map(|i| i.server.clone()).collect::<Vec<_>>() }),
+        )?;
+    }
     let session_end = if res == Resource::Studio {
         end_session(ctx, "released").await.ok().flatten()
     } else {
@@ -158,8 +170,8 @@ pub async fn reap(ctx: &Mutex<Ctx>) -> anyhow::Result<Vec<Reaped>> {
 
 /// Effects of locks freed by expiry, hard cap or a dead owner.
 /// `studio`: end the session (save + backup), then close Studio — unless the save needs the user,
-/// in which case Studio is left open so no work is lost. `gpu`: free VRAM through the RoVibe gateway
-/// (arrives with the gateway in phase 3; until then the event is only recorded).
+/// in which case Studio is left open so no work is lost. `gpu`: stop the GPU-heavy servers that the
+/// holder's RoVibe gateways started.
 pub async fn run_effects(ctx: &Mutex<Ctx>, reaped: &[Reaped]) {
     for r in reaped {
         locks::disarm_timer(&r.lock);
@@ -201,12 +213,23 @@ pub async fn run_effects(ctx: &Mutex<Ctx>, reaped: &[Reaped]) {
             }
             Resource::Gpu => {
                 if let Ok(c) = lock_ctx(ctx) {
+                    // Stop the GPU-heavy servers the gateways of that session started.
+                    let stopped =
+                        rovibe_core::servers::free_vram(&c.db, Some(r.lock.owner()), util::now());
                     let _ = journal::log(
                         &c.db,
                         "system",
                         r.lock.game_id,
                         "gpu.expiry",
-                        &serde_json::json!({ "free_vram": "pending: done by the RoVibe gateway (phase 3)" }),
+                        &match stopped {
+                            Ok(s) => serde_json::json!({
+                                "reason": reason_str(r.reason),
+                                "stopped": s.iter().map(|i| i.server.clone()).collect::<Vec<_>>(),
+                            }),
+                            Err(e) => {
+                                serde_json::json!({ "reason": reason_str(r.reason), "error": e.to_string() })
+                            }
+                        },
                     );
                 }
             }

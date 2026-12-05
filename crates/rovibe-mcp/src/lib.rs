@@ -7,6 +7,7 @@
 //! Every tool here is reachable by an agent. Nothing in this crate may publish a place to players
 //! (plan §8): only `publish_saved` will exist, in phase 6.
 
+pub mod gateway;
 pub mod ops;
 pub mod studio_client;
 

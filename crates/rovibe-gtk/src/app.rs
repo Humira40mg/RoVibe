@@ -13,6 +13,7 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use rovibe_core::{Ctx, games};
 
+use crate::assets_page::AssetsPage;
 use crate::dialogs::{self, Shared};
 use crate::palette::{Command, Palette};
 use crate::studio_page::{StudioAction, StudioPage, run_rovibe};
@@ -44,6 +45,9 @@ pub struct App {
     status_queue: gtk::Label,
     toasts: adw::ToastOverlay,
     studio: StudioPage,
+    assets: Rc<AssetsPage>,
+    /// Library state shown by the Assets page (count, last change), to reload it only when it changed.
+    assets_sig: Cell<(i64, i64, i64)>,
     /// A refresh is already scheduled (debounce of database change events, or the minute tick).
     refresh_pending: Cell<bool>,
     tick_pending: Cell<bool>,
@@ -153,11 +157,22 @@ impl App {
                 app.studio_action(a);
             }
         }));
+        let cell = app_cell.clone();
+        let assets = AssetsPage::new(
+            ctx.clone(),
+            Rc::new(move |m: &str| {
+                if let Some(app) = cell.borrow().upgrade() {
+                    app.toast(m);
+                }
+            }),
+        );
         for (i, (name, title, icon)) in PAGES.iter().enumerate() {
             let child: gtk::Widget = if i == 0 {
                 agents_stack.clone().upcast()
             } else if *name == "studio" {
                 studio.root.clone()
+            } else if *name == "assets" {
+                assets.root.clone()
             } else {
                 let (t, d, ic) = later[i - 1];
                 placeholder(t, d, ic)
@@ -282,12 +297,15 @@ impl App {
             status_queue,
             toasts,
             studio,
+            assets,
+            assets_sig: Cell::new((-1, -1, -1)),
             refresh_pending: Cell::new(false),
             tick_pending: Cell::new(false),
             reaping: Cell::new(false),
             _db_monitors: db_monitors,
         });
         *app_cell.borrow_mut() = Rc::downgrade(&a);
+        a.assets.set_window(&a.window);
         for m in &a._db_monitors {
             let me = Rc::downgrade(&a);
             m.connect_changed(move |_, _, _, _| {
@@ -305,6 +323,12 @@ impl App {
             .unwrap_or(0);
         for _ in 0..n.min(9) {
             a.new_terminal(None);
+        }
+        // Same, for screenshots: start on a page (agents, assets, stats, studio, mcp).
+        if let Ok(p) = std::env::var("ROVIBE_PAGE") {
+            if PAGES.iter().any(|(n, _, _)| *n == p) {
+                a.stack.set_visible_child_name(&p);
+            }
         }
         Ok(a)
     }
@@ -640,6 +664,26 @@ impl App {
         self.refresh_sidebar();
         self.refresh_status();
         self.after_status();
+        self.refresh_assets();
+    }
+
+    /// Reloads the Assets page only when the library changed (database events are frequent).
+    fn refresh_assets(&self) {
+        let sig = self
+            .ctx
+            .borrow()
+            .db
+            .query_row(
+                "SELECT count(*), coalesce(max(updated_at), 0) + (SELECT count(*) FROM asset_upload) + \
+                 (SELECT count(*) FROM asset_game), coalesce(max(id), 0) FROM asset",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap_or((0, 0, 0));
+        if sig != self.assets_sig.get() {
+            self.assets_sig.set(sig);
+            self.assets.reload();
+        }
     }
 
     fn refresh_sidebar(self: &Rc<Self>) {
@@ -785,6 +829,7 @@ impl App {
         glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
             me.refresh_pending.set(false);
             me.refresh_status();
+            me.refresh_assets();
             me.after_status();
         });
     }

@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 
+use rusqlite::{Connection, params};
+
 use crate::config::{Config, McpServerEntry};
+use crate::procs::ProcId;
 use crate::util::expand_tilde;
 
 /// `manifest.json`: `{name, description, command, args, env, vram_mb}`.
@@ -136,6 +139,121 @@ pub fn remove(cfg: &mut Config, key: &str) -> anyhow::Result<McpServerEntry> {
         Some(i) => Ok(cfg.mcp_servers.remove(i)),
         None => bail!("no registered MCP server « {key} »"),
     }
+}
+
+// ------------------------------------------------------------------ running instances
+
+/// A server process started by a `rovibe gateway` (table `gateway_instance`).
+#[derive(Debug, Clone, Serialize)]
+pub struct Instance {
+    pub id: i64,
+    pub server: String,
+    pub pid: u32,
+    pub starttime: u64,
+    pub gateway_pid: u32,
+    pub vram_mb: Option<i64>,
+    pub started_at: i64,
+}
+
+impl Instance {
+    pub fn proc_id(&self) -> ProcId {
+        ProcId {
+            pid: self.pid,
+            starttime: self.starttime,
+        }
+    }
+}
+
+pub fn record_instance(
+    conn: &Connection,
+    server: &str,
+    child: ProcId,
+    vram_mb: Option<i64>,
+    now: i64,
+) -> anyhow::Result<i64> {
+    conn.execute(
+        "INSERT INTO gateway_instance (server, pid, starttime, gateway_pid, vram_mb, started_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            server,
+            child.pid,
+            child.starttime as i64,
+            std::process::id(),
+            vram_mb,
+            now
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+pub fn mark_stopped(conn: &Connection, id: i64, now: i64) -> anyhow::Result<()> {
+    conn.execute(
+        "UPDATE gateway_instance SET stopped_at = ?2 WHERE id = ?1 AND stopped_at IS NULL",
+        params![id, now],
+    )?;
+    Ok(())
+}
+
+/// Instances still running; rows of dead processes are closed on the way.
+pub fn live_instances(conn: &Connection, now: i64) -> anyhow::Result<Vec<Instance>> {
+    let mut st = conn.prepare(
+        "SELECT id, server, pid, starttime, gateway_pid, vram_mb, started_at FROM gateway_instance
+         WHERE stopped_at IS NULL ORDER BY id",
+    )?;
+    let rows: Vec<Instance> = st
+        .query_map([], |r| {
+            Ok(Instance {
+                id: r.get(0)?,
+                server: r.get(1)?,
+                pid: r.get(2)?,
+                starttime: r.get::<_, i64>(3)? as u64,
+                gateway_pid: r.get(4)?,
+                vram_mb: r.get(5)?,
+                started_at: r.get(6)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut live = vec![];
+    for i in rows {
+        if i.proc_id().is_alive() {
+            live.push(i);
+        } else {
+            mark_stopped(conn, i.id, now)?;
+        }
+    }
+    Ok(live)
+}
+
+/// Stops GPU-heavy servers (`vram_mb > 0`) of every gateway, or only of the gateways run under
+/// `owner` (the session whose `gpu` lock ended). Returns the instances stopped.
+pub fn free_vram(
+    conn: &Connection,
+    owner: Option<ProcId>,
+    now: i64,
+) -> anyhow::Result<Vec<Instance>> {
+    let mut stopped = vec![];
+    for i in live_instances(conn, now)? {
+        if i.vram_mb.unwrap_or(0) <= 0 {
+            continue;
+        }
+        if let Some(o) = owner {
+            let under = i.gateway_pid == o.pid
+                || crate::procs::ancestors(i.gateway_pid)
+                    .iter()
+                    .any(|(pid, _)| *pid == o.pid);
+            if !under {
+                continue;
+            }
+        }
+        let mut pids = crate::procs::tree(i.pid);
+        if !pids.contains(&i.pid) {
+            pids.push(i.pid);
+        }
+        crate::procs::terminate(&pids, std::time::Duration::from_secs(5));
+        mark_stopped(conn, i.id, now)?;
+        stopped.push(i);
+    }
+    Ok(stopped)
 }
 
 #[cfg(test)]

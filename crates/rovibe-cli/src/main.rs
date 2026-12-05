@@ -49,6 +49,11 @@ enum Cmd {
     McpServers(assets_cmd::ServersCmd),
     /// Run the MCP server for agents on stdin/stdout.
     Mcp,
+    /// RoVibe's MCP gateway on stdin/stdout (servers registered with `rovibe mcp-servers add`).
+    Gateway {
+        #[command(subcommand)]
+        cmd: Option<GatewayCmd>,
+    },
     /// Recent actions on games, Studio, locks and uploads.
     Journal {
         #[arg(long)]
@@ -61,6 +66,14 @@ enum Cmd {
     },
     /// Where RoVibe keeps its config, database and logs.
     Paths,
+}
+
+#[derive(Subcommand)]
+enum GatewayCmd {
+    /// Server processes started by gateways, still running.
+    Status,
+    /// Stop the GPU-heavy servers of every gateway.
+    FreeVram,
 }
 
 #[derive(Subcommand)]
@@ -210,6 +223,43 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     };
     match cmd {
         Cmd::Mcp => rovibe_mcp::serve_stdio(Ctx::open()?),
+        Cmd::Gateway { cmd: None } => rovibe_mcp::gateway::serve(Ctx::open()?),
+        Cmd::Gateway { cmd: Some(c) } => {
+            let ctx = Ctx::open()?;
+            let list = match c {
+                GatewayCmd::Status => rovibe_core::servers::live_instances(&ctx.db, now())?,
+                GatewayCmd::FreeVram => {
+                    let s = rovibe_core::servers::free_vram(&ctx.db, None, now())?;
+                    journal::log(
+                        &ctx.db,
+                        "user",
+                        None,
+                        "gpu.free_vram",
+                        &serde_json::json!({ "stopped": s.iter().map(|i| i.server.clone()).collect::<Vec<_>>() }),
+                    )?;
+                    s
+                }
+            };
+            if json {
+                return print_json(&list);
+            }
+            if list.is_empty() {
+                println!("no server running");
+            }
+            for i in list {
+                println!(
+                    "{:<14} pid {:<8} gateway {:<8} {}since {}",
+                    i.server,
+                    i.pid,
+                    i.gateway_pid,
+                    i.vram_mb
+                        .map(|v| format!("gpu {v} MB  "))
+                        .unwrap_or_default(),
+                    fmt_time(i.started_at)
+                );
+            }
+            Ok(())
+        }
         Cmd::Paths => {
             let p = Paths::from_env();
             let v = serde_json::json!({

@@ -311,10 +311,12 @@ pub fn assets_cmd(c: AssetsCmd, json: bool) -> anyhow::Result<()> {
             env,
             limit,
         } => {
+            let text = query.join(" ");
+            let ranked = !assets::query_terms(&text).is_empty();
             let hits = assets::search(
                 db,
                 &Query {
-                    text: query.join(" "),
+                    text,
                     kind,
                     style,
                     min_ms: min_s.map(|s| (s * 1000.0) as i64),
@@ -336,12 +338,16 @@ pub fn assets_cmd(c: AssetsCmd, json: bool) -> anyhow::Result<()> {
                     .duration_ms
                     .map(|d| format!(" {:.1}s", d as f64 / 1000.0))
                     .unwrap_or_default();
+                let cov = if ranked {
+                    format!("{:>3.0}%", h.coverage * 100.0)
+                } else {
+                    String::new()
+                };
                 println!(
-                    "#{:<5} {:<9} {:<36}{dur:>7}  {:>3.0}%  {}",
+                    "#{:<5} {:<9} {:<36}{dur:>7}  {cov:>4}  {}",
                     a.id,
                     a.kind,
                     a.name.chars().take(36).collect::<String>(),
-                    h.coverage * 100.0,
                     a.file_path
                 );
             }
