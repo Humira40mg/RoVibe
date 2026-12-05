@@ -207,15 +207,16 @@ for o in meshes:
         lo = Vector((min(lo[i], w[i]) for i in range(3)))
         hi = Vector((max(hi[i], w[i]) for i in range(3)))
 print("ROVIBE_POLYCOUNT=%d" % polys)
+corners = [o.matrix_world @ Vector(c) for o in meshes for c in o.bound_box]
 center = (lo + hi) / 2
 radius = max((hi - lo).length / 2, 1e-3)
 cam_data = bpy.data.cameras.new("rovibe_cam")
+cam_data.sensor_fit = "HORIZONTAL"
 cam = bpy.data.objects.new("rovibe_cam", cam_data)
 scene.collection.objects.link(cam)
 scene.camera = cam
+cam_data.clip_start = radius / 1000
 cam_data.clip_end = radius * 100
-# The bounding sphere is loose around most models: come closer than the distance that fits it.
-dist = radius / math.sin(cam_data.angle / 2) * 0.8
 scene.render.engine = "BLENDER_WORKBENCH"
 scene.display.shading.light = "STUDIO"
 scene.display.shading.color_type = "TEXTURE"
@@ -223,10 +224,22 @@ scene.render.film_transparent = True
 scene.render.resolution_x = scene.render.resolution_y = 256
 scene.render.resolution_percentage = 100
 scene.render.image_settings.file_format = "PNG"
+# Square image: the same field of view both ways. Keep 8 % of margin on each side.
+t = math.tan(cam_data.angle / 2) * 0.84
 for i, az in enumerate((45, 135, 225, 315)):
     a, e = math.radians(az), math.radians(25)
-    cam.location = center + Vector((math.cos(a) * math.cos(e), math.sin(a) * math.cos(e), math.sin(e))) * dist
-    cam.rotation_euler = (center - cam.location).to_track_quat("-Z", "Y").to_euler()
+    d = Vector((math.cos(a) * math.cos(e), math.sin(a) * math.cos(e), math.sin(e)))
+    fwd = -d
+    right = fwd.cross(Vector((0, 0, 1))).normalized()
+    up = right.cross(fwd)
+    # Closest distance at which every bounding-box corner is inside the frame for this view.
+    dist = radius * 0.1
+    for c in corners:
+        v = c - center
+        z = v.dot(d)
+        dist = max(dist, abs(v.dot(right)) / t + z, abs(v.dot(up)) / t + z)
+    cam.location = center + d * dist
+    cam.rotation_euler = fwd.to_track_quat("-Z", "Y").to_euler()
     scene.render.filepath = "%s_%d.png" % (prefix, i)
     bpy.ops.render.render(write_still=True)
 print("ROVIBE_DONE")
