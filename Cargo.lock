@@ -1624,6 +1624,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "libc",
  "rovibe-core",
  "rovibe-mcp",
  "serde",
@@ -1659,6 +1660,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "gtk4",
+ "image",
  "libadwaita",
  "rovibe-core",
  "serde_json",

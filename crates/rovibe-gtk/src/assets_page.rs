@@ -17,6 +17,31 @@ use rovibe_core::util::{expand_tilde, now};
 use crate::dialogs::Shared;
 use crate::studio_page::run_rovibe;
 
+/// Decodes one of RoVibe's preview PNGs into a texture, at most `max_w`×`max_h` (0: full size).
+fn load_texture(path: &Path, max_w: u32, max_h: u32) -> Option<gdk::Texture> {
+    let mut img = image::open(path).ok()?;
+    if max_w > 0 && (img.width() > max_w || img.height() > max_h) {
+        img = img.thumbnail(max_w, max_h);
+    }
+    let img = img.to_rgba8();
+    let (w, h) = img.dimensions();
+    let bytes = glib::Bytes::from_owned(img.into_raw());
+    Some(
+        gdk::MemoryTexture::new(
+            w as i32,
+            h as i32,
+            gdk::MemoryFormat::R8g8b8a8,
+            &bytes,
+            w as usize * 4,
+        )
+        .upcast(),
+    )
+}
+
+/// Size of a gallery picture: thumbnails are kept at this size, not at the preview's.
+const CELL_W: u32 = 140;
+const CELL_H: u32 = 90;
+
 /// Thumbnail textures, most recently used last, bounded in decoded bytes.
 struct Thumbs {
     map: HashMap<String, (gdk::Texture, usize)>,
@@ -33,7 +58,7 @@ impl Thumbs {
             self.order.push_back(path.to_string());
             return Some(t);
         }
-        let t = gdk::Texture::from_filename(expand_tilde(path)).ok()?;
+        let t = load_texture(&expand_tilde(path), CELL_W, CELL_H)?;
         let size = (t.width() * t.height() * 4) as usize;
         self.map.insert(path.to_string(), (t.clone(), size));
         self.order.push_back(path.to_string());
@@ -132,6 +157,8 @@ pub struct AssetsPage {
     selection: gtk::SingleSelection,
     detail: gtk::Box,
     thumbs: Rc<RefCell<Thumbs>>,
+    /// The library changed while the page was hidden: reload when it is shown.
+    stale: std::cell::Cell<bool>,
     /// Keeps the sound of the detail pane alive (and stops it when another asset is shown).
     media: RefCell<Option<gtk::MediaFile>>,
 }
@@ -174,7 +201,7 @@ impl AssetsPage {
             map: HashMap::new(),
             order: VecDeque::new(),
             bytes: 0,
-            budget: 48 * 1024 * 1024,
+            budget: 16 * 1024 * 1024,
         }));
 
         let factory = gtk::SignalListItemFactory::new();
@@ -186,7 +213,7 @@ impl AssetsPage {
             cell.set_margin_start(6);
             cell.set_margin_end(6);
             let pic = gtk::Picture::new();
-            pic.set_size_request(140, 90);
+            pic.set_size_request(CELL_W as i32, CELL_H as i32);
             pic.set_content_fit(gtk::ContentFit::Contain);
             pic.set_can_shrink(true);
             let name = gtk::Label::new(None);
@@ -286,7 +313,14 @@ impl AssetsPage {
             selection,
             detail,
             thumbs,
+            stale: std::cell::Cell::new(true),
             media: RefCell::new(None),
+        });
+        let p = page.clone();
+        page.root.connect_map(move |_| {
+            if p.stale.get() {
+                p.reload();
+            }
         });
 
         let p = page.clone();
@@ -315,6 +349,12 @@ impl AssetsPage {
 
     /// Runs the search again (on typing, filter change, database change).
     pub fn reload(&self) {
+        // Nothing is loaded while the page is hidden (no thumbnails decoded, no rows built).
+        if !self.root.is_mapped() {
+            self.stale.set(true);
+            return;
+        }
+        self.stale.set(false);
         let selected = self.selected().map(|a| a.id);
         let hits = {
             let ctx = self.ctx.borrow();
@@ -396,7 +436,7 @@ impl AssetsPage {
         self.clear_detail();
         let d = &self.detail;
         if let Some(p) = a.preview_paths.first() {
-            if let Ok(t) = gdk::Texture::from_filename(expand_tilde(p)) {
+            if let Some(t) = load_texture(&expand_tilde(p), 0, 0) {
                 let pic = gtk::Picture::for_paintable(&t);
                 pic.set_content_fit(gtk::ContentFit::Contain);
                 pic.set_size_request(-1, if is_audio(&a.kind) { 90 } else { 220 });
@@ -415,10 +455,23 @@ impl AssetsPage {
 
         if is_audio(&a.kind) && Path::new(&a.file_path).exists() {
             if gst_playbin_available() {
-                let media = gtk::MediaFile::for_filename(&a.file_path);
-                let controls = gtk::MediaControls::new(Some(&media));
-                d.append(&controls);
-                *self.media.borrow_mut() = Some(media);
+                // GStreamer costs tens of MB: it is loaded on the first press of Play, not on selection.
+                let slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                let play = gtk::Button::from_icon_name("media-playback-start-symbolic");
+                play.set_tooltip_text(Some("Play"));
+                slot.append(&play);
+                d.append(&slot);
+                let me = self.clone();
+                let file = a.file_path.clone();
+                play.connect_clicked(move |b| {
+                    let media = gtk::MediaFile::for_filename(&file);
+                    let controls = gtk::MediaControls::new(Some(&media));
+                    controls.set_hexpand(true);
+                    slot.remove(b);
+                    slot.append(&controls);
+                    media.play();
+                    *me.media.borrow_mut() = Some(media);
+                });
             } else {
                 d.append(&self.external_player(&a.file_path));
             }

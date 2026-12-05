@@ -12,12 +12,16 @@ set -uo pipefail
 APP_BIN=${1:-target/release/rovibe-app}
 WIN_NAME=${2:-RoVibe}
 CLI_BIN=${CLI_BIN:-target/release/rovibe}
-export ROVIBE_HOME=${ROVIBE_HOME:-$(mktemp -d)}
+if [ -z "${ROVIBE_HOME:-}" ]; then ROVIBE_HOME=$(mktemp -d); OWN_HOME=1; else OWN_HOME=0; fi
+export ROVIBE_HOME
 
 mem() { awk '/^Rss:/{r=$2} /^Pss:/{p=$2} END{printf "RSS %6.1f MB   PSS %6.1f MB", r/1024, p/1024}' "/proc/$1/smaps_rollup"; }
 cpu_ms() { awk -v hz="$(getconf CLK_TCK)" '{printf "%d", ($14+$15)*1000/hz}' "/proc/$1/stat"; }
 APP=""; MCP=""
-cleanup() { [ -n "$APP" ] && kill "$APP" 2>/dev/null; [ -n "$MCP" ] && kill "$MCP" 2>/dev/null; exec 3>&- 2>/dev/null; }
+cleanup() {
+  [ -n "$APP" ] && kill "$APP" 2>/dev/null; [ -n "$MCP" ] && kill "$MCP" 2>/dev/null; exec 3>&- 2>/dev/null
+  [ "$OWN_HOME" = 1 ] && rm -rf "$ROVIBE_HOME"
+}
 trap cleanup EXIT
 
 echo "$APP_BIN ${GSK_RENDERER:+(GSK_RENDERER=$GSK_RENDERER)}"

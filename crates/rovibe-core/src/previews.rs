@@ -54,6 +54,8 @@ pub fn decode_audio(path: &Path) -> anyhow::Result<Audio> {
         .make(&track.codec_params, &DecoderOptions::default())
         .context("no decoder for this codec")?;
     let mut sample_rate = track.codec_params.sample_rate.unwrap_or(0);
+    // The container's frame count (Ogg: last granule position) is exact; decoding may skip a bad packet.
+    let declared_frames = track.codec_params.n_frames;
     let mut channels = track.codec_params.channels.map(|c| c.count()).unwrap_or(0);
 
     let mut frames: u64 = 0;
@@ -104,6 +106,7 @@ pub fn decode_audio(path: &Path) -> anyhow::Result<Audio> {
     if sample_rate == 0 || frames == 0 {
         bail!("{}: no audio decoded", path.display());
     }
+    let frames = declared_frames.filter(|n| *n > 0).unwrap_or(frames);
     Ok(Audio {
         duration_ms: (frames * 1000 / sample_rate as u64) as i64,
         sample_rate,
@@ -211,7 +214,8 @@ cam = bpy.data.objects.new("rovibe_cam", cam_data)
 scene.collection.objects.link(cam)
 scene.camera = cam
 cam_data.clip_end = radius * 100
-dist = radius / math.sin(cam_data.angle / 2) * 1.05
+# The bounding sphere is loose around most models: come closer than the distance that fits it.
+dist = radius / math.sin(cam_data.angle / 2) * 0.8
 scene.render.engine = "BLENDER_WORKBENCH"
 scene.display.shading.light = "STUDIO"
 scene.display.shading.color_type = "TEXTURE"
