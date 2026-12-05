@@ -1,0 +1,430 @@
+//! `rovibe lock …` and `rovibe studio …` (plan §6.1, §6.2).
+
+use std::sync::Mutex;
+use std::time::Duration;
+
+use anyhow::{Context, bail};
+use clap::Subcommand;
+use rovibe_core::locks::{self, Acquire, Holder, Resource};
+use rovibe_core::procs::{self, ProcId};
+use rovibe_core::{Ctx, games, worlds};
+use rovibe_mcp::ops;
+
+use crate::{fmt_time, parse_duration, print_json};
+
+#[derive(Subcommand)]
+pub enum LockCmd {
+    /// Take a lock; with --wait, wait in the FIFO queue.
+    Acquire {
+        /// studio or gpu
+        resource: String,
+        #[arg(long)]
+        game: Option<String>,
+        /// Lifetime before expiry unless renewed: 15m, 1h… (default from the config).
+        #[arg(long)]
+        ttl: Option<String>,
+        /// How long to wait in the queue (default: answer at once).
+        #[arg(long)]
+        wait: Option<String>,
+        #[command(flatten)]
+        who: Who,
+    },
+    /// Extend a lock you hold (never past its hard cap).
+    Renew {
+        resource: String,
+        #[arg(long)]
+        ttl: Option<String>,
+        #[command(flatten)]
+        who: Who,
+    },
+    /// Release a lock you hold. Releasing studio saves the place and backs up the world.
+    Release {
+        resource: String,
+        #[command(flatten)]
+        who: Who,
+    },
+    /// Who holds what, until when, and who waits.
+    Status,
+    /// Free a lock someone else holds. For people only: needs a terminal and --i-am-human.
+    Break {
+        resource: String,
+        #[arg(long)]
+        i_am_human: bool,
+    },
+    /// Free expired or orphaned locks and run their effects (run by the systemd timers).
+    Reap,
+}
+
+#[derive(clap::Args)]
+pub struct Who {
+    /// Owner process of the lock (default: the agent session running this command, else your shell).
+    #[arg(long)]
+    owner_pid: Option<u32>,
+    /// Label shown in the status bar and journal (default: `user`, or the agent's label).
+    #[arg(long = "as")]
+    label: Option<String>,
+}
+
+impl Who {
+    fn owner(&self) -> anyhow::Result<ProcId> {
+        match self.owner_pid {
+            Some(p) => ProcId::of(p).with_context(|| format!("no process {p}")),
+            None => procs::command_owner().context("cannot identify the calling process"),
+        }
+    }
+
+    fn holder(&self) -> anyhow::Result<Holder> {
+        let label = self
+            .label
+            .clone()
+            .or_else(|| {
+                std::env::var("ROVIBE_AGENT_LABEL")
+                    .ok()
+                    .filter(|s| !s.is_empty())
+            })
+            .map(|s| {
+                if s == "user" || s.starts_with("agent:") {
+                    s
+                } else {
+                    format!("agent:{s}")
+                }
+            })
+            .unwrap_or_else(|| {
+                if procs::run_by_agent() {
+                    format!("agent:{}", self.owner().map(|o| o.pid).unwrap_or(0))
+                } else {
+                    "user".into()
+                }
+            });
+        Ok(Holder {
+            label,
+            agent_id: std::env::var("ROVIBE_AGENT_ID")
+                .ok()
+                .and_then(|s| s.parse().ok()),
+            owner: self.owner()?,
+        })
+    }
+}
+
+#[derive(Subcommand)]
+pub enum StudioCmd {
+    /// Open a game in Studio (saving and closing what was open) and print its studio_id.
+    /// You must hold the studio lock.
+    Switch {
+        #[arg(long)]
+        game: String,
+        /// The game's world file (default).
+        #[arg(long, conflicts_with_all = ["scratch", "cloud"])]
+        world: bool,
+        /// A throwaway copy of the world.
+        #[arg(long, conflicts_with = "cloud")]
+        scratch: bool,
+        /// The place on Roblox.
+        #[arg(long)]
+        cloud: bool,
+        #[command(flatten)]
+        who: Who,
+    },
+    /// Studio instances open right now (through the Studio MCP server).
+    List,
+    /// Back up a game's world file now (keeps the newest N).
+    Backup { game: String },
+    /// Backups of a game's world.
+    Backups { game: String },
+    /// End the open Studio session: save, back up the world, check its size.
+    End,
+}
+
+fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
+    Ok(tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?)
+}
+
+fn ttl_s(s: &Option<String>) -> anyhow::Result<Option<i64>> {
+    s.as_deref().map(parse_duration).transpose()
+}
+
+fn left(t: i64) -> String {
+    let d = t - rovibe_core::util::now();
+    if d <= 0 {
+        "expired".into()
+    } else if d < 120 {
+        format!("{d} s")
+    } else {
+        format!("{} min", d / 60)
+    }
+}
+
+pub fn lock_cmd(c: LockCmd, json: bool) -> anyhow::Result<()> {
+    let ctx = Mutex::new(Ctx::open()?);
+    let rt = runtime()?;
+    match c {
+        LockCmd::Acquire {
+            resource,
+            game,
+            ttl,
+            wait,
+            who,
+        } => {
+            let resource: Resource = resource.parse()?;
+            let wait = Duration::from_secs(
+                wait.as_deref()
+                    .map(parse_duration)
+                    .transpose()?
+                    .unwrap_or(0)
+                    .max(0) as u64,
+            );
+            let r = rt.block_on(ops::acquire(
+                &ctx,
+                ops::AcquireArgs {
+                    resource,
+                    holder: who.holder()?,
+                    game,
+                    ttl_s: ttl_s(&ttl)?,
+                    wait,
+                },
+            ))?;
+            if json {
+                return print_json(&r);
+            }
+            match r {
+                Acquire::Acquired { lock } => println!(
+                    "{resource} acquired by {} until {} UTC (hard cap {} UTC)",
+                    lock.holder_label,
+                    fmt_time(lock.expires_at),
+                    fmt_time(lock.max_until)
+                ),
+                Acquire::AlreadyHeld { lock } => println!(
+                    "you already hold {resource} ({} left) — use `rovibe lock renew {resource}` to extend",
+                    left(lock.expires_at)
+                ),
+                Acquire::Queued { position, held_by } => {
+                    let by = held_by
+                        .map(|l| {
+                            format!("held by {} ({} left)", l.holder_label, left(l.expires_at))
+                        })
+                        .unwrap_or_else(|| "free, but others are first in line".into());
+                    bail!("{resource} is {by}; you would be #{position} in the queue (use --wait)");
+                }
+            }
+            Ok(())
+        }
+        LockCmd::Renew { resource, ttl, who } => {
+            let l = ops::renew(&ctx, resource.parse()?, who.owner()?, ttl_s(&ttl)?)?;
+            if json {
+                return print_json(&l);
+            }
+            println!(
+                "{resource} renewed until {} UTC{}",
+                fmt_time(l.expires_at),
+                if l.expires_at == l.max_until {
+                    " (hard cap reached)"
+                } else {
+                    ""
+                }
+            );
+            Ok(())
+        }
+        LockCmd::Release { resource, who } => {
+            let label = who.holder()?.label;
+            let r = rt.block_on(ops::release(
+                &ctx,
+                resource.parse()?,
+                Some(who.owner()?),
+                &label,
+            ))?;
+            if json {
+                return print_json(&r);
+            }
+            println!("{resource} released");
+            print_session_end(r.session_end.as_ref());
+            Ok(())
+        }
+        LockCmd::Status => {
+            rt.block_on(ops::reap(&ctx))?;
+            let s = {
+                let c = ctx.lock().unwrap();
+                locks::status(&c.db)?
+            };
+            if json {
+                return print_json(&s);
+            }
+            for r in Resource::ALL {
+                match s.locks.iter().find(|l| l.resource == r) {
+                    Some(l) => println!(
+                        "{:<7} {} — {} left (until {} UTC, cap {} UTC), pid {}",
+                        r,
+                        l.holder_label,
+                        left(l.expires_at),
+                        fmt_time(l.expires_at),
+                        fmt_time(l.max_until),
+                        l.owner_pid
+                    ),
+                    None => println!("{r:<7} free"),
+                }
+                for (i, w) in s.queue.iter().filter(|w| w.resource == r).enumerate() {
+                    println!(
+                        "        #{} {} (pid {})",
+                        i + 1,
+                        w.holder_label,
+                        w.owner_pid
+                    );
+                }
+            }
+            Ok(())
+        }
+        LockCmd::Break {
+            resource,
+            i_am_human,
+        } => {
+            if !i_am_human || !procs::stdin_is_tty() || procs::run_by_agent() {
+                bail!(
+                    "`lock break` is for people: run it yourself in a terminal with --i-am-human (or use the window)"
+                );
+            }
+            let r = rt.block_on(ops::release(&ctx, resource.parse()?, None, "user"))?;
+            if json {
+                return print_json(&r);
+            }
+            println!("{resource} lock of {} broken", r.lock.holder_label);
+            print_session_end(r.session_end.as_ref());
+            Ok(())
+        }
+        LockCmd::Reap => {
+            let r = rt.block_on(ops::reap(&ctx))?;
+            if json {
+                return print_json(&r);
+            }
+            for x in &r {
+                println!(
+                    "{} of {} freed ({:?})",
+                    x.lock.resource, x.lock.holder_label, x.reason
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+fn print_session_end(e: Option<&ops::SessionEnd>) {
+    let Some(e) = e else { return };
+    for s in &e.saves {
+        println!(
+            "  save {}: {}{}",
+            s.name,
+            s.status,
+            s.message
+                .as_deref()
+                .map(|m| format!(" — {m}"))
+                .unwrap_or_default()
+        );
+    }
+    if let Some(b) = &e.backup {
+        println!(
+            "  backup {} ({:.1} MB)",
+            rovibe_core::util::display_path(&b.path),
+            b.size_bytes as f64 / 1048576.0
+        );
+    }
+    if let Some(n) = &e.note {
+        println!("  {n}");
+    }
+}
+
+pub fn studio_cmd(c: StudioCmd, json: bool) -> anyhow::Result<()> {
+    let ctx = Mutex::new(Ctx::open()?);
+    let rt = runtime()?;
+    match c {
+        StudioCmd::Switch {
+            game,
+            world: _,
+            scratch,
+            cloud,
+            who,
+        } => {
+            let target = if scratch {
+                ops::Target::Scratch
+            } else if cloud {
+                ops::Target::Cloud
+            } else {
+                ops::Target::World
+            };
+            let r = rt.block_on(ops::studio_switch(&ctx, &game, target, who.owner()?))?;
+            if json {
+                return print_json(&r);
+            }
+            println!(
+                "{} {} — studio_id {}",
+                if r.reused { "already open:" } else { "opened" },
+                r.name,
+                r.studio_id
+            );
+            Ok(())
+        }
+        StudioCmd::List => {
+            let cmd = ctx.lock().unwrap().config.studio.studio_mcp_command();
+            let list = rt.block_on(async {
+                let m = rovibe_mcp::studio_client::StudioMcp::spawn(&cmd, Duration::from_secs(10))
+                    .await?;
+                let l = m.list().await;
+                m.close().await;
+                l
+            })?;
+            if json {
+                return print_json(&list);
+            }
+            if list.is_empty() {
+                println!("no Studio instance with a place open");
+            }
+            for s in list {
+                println!("{}  {}  {}", s.id, s.name, s.mode.unwrap_or_default());
+            }
+            Ok(())
+        }
+        StudioCmd::Backup { game } => {
+            let c = ctx.lock().unwrap();
+            let g = games::get(&c.db, &game)?;
+            let b = worlds::backup(&c.db, &c.config, &g, rovibe_core::util::now())?;
+            let v = worlds::size_verdict(&c.config, b.size_bytes);
+            if json {
+                return print_json(&serde_json::json!({ "backup": b, "size": v }));
+            }
+            println!(
+                "{} ({:.1} MB, {:?})",
+                rovibe_core::util::display_path(&b.path),
+                b.size_bytes as f64 / 1048576.0,
+                v
+            );
+            Ok(())
+        }
+        StudioCmd::Backups { game } => {
+            let c = ctx.lock().unwrap();
+            let g = games::get(&c.db, &game)?;
+            let l = worlds::list_backups(&c.db, g.id)?;
+            if json {
+                return print_json(&l);
+            }
+            for b in l {
+                println!(
+                    "{}  {:>6.1} MB  {}",
+                    fmt_time(b.created_at),
+                    b.size_bytes as f64 / 1048576.0,
+                    rovibe_core::util::display_path(&b.path)
+                );
+            }
+            Ok(())
+        }
+        StudioCmd::End => {
+            let r = rt.block_on(ops::end_session(&ctx, "ended"))?;
+            if json {
+                return print_json(&r);
+            }
+            match r {
+                None => println!("no Studio session open"),
+                Some(e) => print_session_end(Some(&e)),
+            }
+            Ok(())
+        }
+    }
+}

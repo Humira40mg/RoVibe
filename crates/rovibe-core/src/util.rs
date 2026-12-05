@@ -35,6 +35,29 @@ pub fn now() -> i64 {
         .unwrap_or(0)
 }
 
+/// UTC civil time `(year, month, day, hour, minute, second)` of a Unix timestamp, without a date library.
+pub fn civil(t: i64) -> (i64, i64, i64, i64, i64, i64) {
+    let days = t.div_euclid(86400);
+    let secs = t.rem_euclid(86400);
+    // Civil-from-days (Howard Hinnant).
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    (y, m, d, secs / 3600, (secs % 3600) / 60, secs % 60)
+}
+
+/// `20261205-130000` (UTC), sortable, for file names.
+pub fn stamp(t: i64) -> String {
+    let (y, m, d, h, mi, s) = civil(t);
+    format!("{y:04}{m:02}{d:02}-{h:02}{mi:02}{s:02}")
+}
+
 /// `"Survive The Night !"` → `"survive-the-night"`. Keeps ASCII letters and digits, folds common accents.
 pub fn slugify(name: &str) -> String {
     let mut out = String::new();

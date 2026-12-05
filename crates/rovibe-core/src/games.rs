@@ -312,6 +312,14 @@ pub fn folders(cfg: &Config, g: &Game) -> BTreeMap<String, PathBuf> {
     out
 }
 
+/// The game's world file: `world_path` when set, else `<worlds>/world.rbxl`.
+pub fn world_file(cfg: &Config, g: &Game) -> Option<PathBuf> {
+    if let Some(p) = &g.world_path {
+        return Some(crate::util::expand_tilde(p));
+    }
+    folders(cfg, g).get("worlds").map(|w| w.join("world.rbxl"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

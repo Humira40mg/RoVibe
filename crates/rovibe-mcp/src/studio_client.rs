@@ -1,0 +1,144 @@
+//! RoVibe as an MCP *client* of the Studio MCP server (TuxBlox's `studio-mcp` gateway, plan §6.2).
+//! The connection is opened on demand and closed right after, so nothing stays resident.
+//!
+//! Tool names and fields are those of the Studio MCP server: `list_roblox_studios` returns
+//! `{"studios":[{id, name, mode, state, persistedToCloud, placeId, universeId, file}]}` and
+//! `save_place(studio_id)` returns a `status` of Saved / NotNeeded / NeedsUserAction / Busy / Failed.
+
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{Context, bail};
+use rmcp::model::CallToolRequestParams;
+use rmcp::service::{RoleClient, RunningService};
+use rmcp::{ServiceExt, transport::IntoTransport};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StudioInstance {
+    pub id: String,
+    pub name: String,
+    pub mode: Option<String>,
+    pub state: Option<String>,
+    pub persisted_to_cloud: Option<bool>,
+    pub place_id: Option<i64>,
+    pub universe_id: Option<i64>,
+    pub file: Option<String>,
+}
+
+impl StudioInstance {
+    /// True if this instance has `path` open (compared by full path, then by file name, because the
+    /// Studio side may see the file through the compatibility layer's drive letters).
+    pub fn has_file(&self, path: &Path) -> bool {
+        let Some(f) = &self.file else { return false };
+        let f = f.replace('\\', "/");
+        if Path::new(&f) == path {
+            return true;
+        }
+        let fname = f.rsplit('/').next().unwrap_or(&f);
+        path.file_name().and_then(|n| n.to_str()) == Some(fname)
+            || self
+                .name
+                .contains(path.file_name().and_then(|n| n.to_str()).unwrap_or("\u{0}"))
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SaveResult {
+    pub status: String,
+    pub message: Option<String>,
+    pub version: Option<i64>,
+    pub file_path: Option<String>,
+}
+
+impl SaveResult {
+    pub fn ok(&self) -> bool {
+        matches!(self.status.as_str(), "Saved" | "NotNeeded")
+    }
+}
+
+pub struct StudioMcp {
+    client: RunningService<RoleClient, ()>,
+    timeout: Duration,
+}
+
+impl StudioMcp {
+    /// Spawns the Studio MCP server command and initializes the session.
+    pub async fn spawn(command: &Path, timeout: Duration) -> anyhow::Result<StudioMcp> {
+        if !command.exists() {
+            bail!(
+                "Studio MCP server not found at {} — set [studio] studio_mcp in the config \
+                 (TuxBlox: Settings > Advanced > Copy MCP Gateway Location)",
+                command.display()
+            );
+        }
+        let mut cmd = tokio::process::Command::new(command);
+        cmd.kill_on_drop(true);
+        let (transport, _stderr) = rmcp::transport::TokioChildProcess::builder(cmd)
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .with_context(|| format!("starting {}", command.display()))?;
+        Self::connect(transport, timeout).await
+    }
+
+    /// Connects over any transport (tests use an in-memory pipe).
+    pub async fn connect<T, E, A>(transport: T, timeout: Duration) -> anyhow::Result<StudioMcp>
+    where
+        T: IntoTransport<RoleClient, E, A>,
+        E: std::error::Error + Send + Sync + 'static,
+    {
+        let client = tokio::time::timeout(timeout, ().serve(transport))
+            .await
+            .context("the Studio MCP server did not answer in time")??;
+        Ok(StudioMcp { client, timeout })
+    }
+
+    async fn call(&self, tool: &'static str, args: serde_json::Value) -> anyhow::Result<String> {
+        let mut p = CallToolRequestParams::new(tool);
+        if let serde_json::Value::Object(m) = args {
+            if !m.is_empty() {
+                p = p.with_arguments(m);
+            }
+        }
+        let r = tokio::time::timeout(self.timeout, self.client.call_tool(p))
+            .await
+            .with_context(|| format!("{tool}: no answer from Studio in time"))??;
+        let text: String = r
+            .content
+            .iter()
+            .filter_map(|c| c.as_text().map(|t| t.text.clone()))
+            .collect();
+        if r.is_error == Some(true) {
+            bail!("{tool}: {text}");
+        }
+        Ok(text)
+    }
+
+    pub async fn list(&self) -> anyhow::Result<Vec<StudioInstance>> {
+        #[derive(Deserialize)]
+        struct L {
+            #[serde(default)]
+            studios: Vec<StudioInstance>,
+        }
+        let text = self
+            .call("list_roblox_studios", serde_json::json!({}))
+            .await?;
+        let l: L = serde_json::from_str(&text)
+            .with_context(|| format!("unexpected list_roblox_studios answer: {text}"))?;
+        Ok(l.studios)
+    }
+
+    /// File > Save of one instance. Never publishes.
+    pub async fn save(&self, studio_id: &str) -> anyhow::Result<SaveResult> {
+        let text = self
+            .call("save_place", serde_json::json!({ "studio_id": studio_id }))
+            .await?;
+        serde_json::from_str(&text).with_context(|| format!("unexpected save_place answer: {text}"))
+    }
+
+    pub async fn close(self) {
+        let _ = self.client.cancel().await;
+    }
+}

@@ -1,0 +1,585 @@
+//! Operations shared by the CLI, the MCP server and the window: locks with waiting, timers and expiry
+//! effects; `studio switch`; the end of a Studio session (save, backup, size check).
+//!
+//! The context is behind a `Mutex` and is never held across an `.await`, so a waiting agent does not
+//! block the other tools of its own MCP server.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, bail};
+use rovibe_core::locks::{self, Acquire, Holder, ReapReason, Reaped, Resource};
+use rovibe_core::procs::{self, ProcId};
+use rovibe_core::{Ctx, games, journal, util, worlds};
+use serde::Serialize;
+
+use crate::studio_client::{StudioInstance, StudioMcp};
+
+fn lock_ctx(ctx: &Mutex<Ctx>) -> anyhow::Result<std::sync::MutexGuard<'_, Ctx>> {
+    ctx.lock()
+        .map_err(|_| anyhow::anyhow!("internal lock poisoned"))
+}
+
+fn alive(p: ProcId) -> bool {
+    p.is_alive()
+}
+
+/// The `rovibe` binary that systemd timers run: next to the current executable.
+pub fn rovibe_bin() -> PathBuf {
+    let me = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("rovibe"));
+    if me.file_name().and_then(|n| n.to_str()) == Some("rovibe") {
+        return me;
+    }
+    me.with_file_name("rovibe")
+}
+
+pub struct AcquireArgs {
+    pub resource: Resource,
+    pub holder: Holder,
+    pub game: Option<String>,
+    pub ttl_s: Option<i64>,
+    /// How long to wait in the queue; zero = one attempt (the caller then leaves the queue).
+    pub wait: Duration,
+}
+
+/// Takes a lock, waiting in the FIFO queue up to `wait`. Arms the expiry timer on success.
+pub async fn acquire(ctx: &Mutex<Ctx>, a: AcquireArgs) -> anyhow::Result<Acquire> {
+    let (game_id, ttl_s, max_hold_s) = {
+        let c = lock_ctx(ctx)?;
+        let game_id = match &a.game {
+            Some(k) => Some(games::get(&c.db, k)?.id),
+            None => None,
+        };
+        (
+            game_id,
+            a.ttl_s.unwrap_or(c.config.locks.default_ttl_min * 60),
+            c.config.locks.max_hold_min * 60,
+        )
+    };
+    let started = Instant::now();
+    let mut pause = Duration::from_millis(500);
+    loop {
+        let (outcome, reaped) = {
+            let c = lock_ctx(ctx)?;
+            let req = locks::Request {
+                resource: a.resource,
+                holder: &a.holder,
+                game_id,
+                ttl_s,
+                max_hold_s,
+            };
+            locks::try_acquire(&c.db, &req, util::now(), &alive)?
+        };
+        run_effects(ctx, &reaped).await;
+        match outcome {
+            Acquire::Acquired { mut lock } => {
+                let c = lock_ctx(ctx)?;
+                match locks::arm_timer(&c.db, &lock, util::now(), &rovibe_bin()) {
+                    Ok(u) => lock.timer_unit = u,
+                    Err(e) => journal::log(
+                        &c.db,
+                        "system",
+                        lock.game_id,
+                        "lock.timer_failed",
+                        &serde_json::json!({ "error": e.to_string() }),
+                    )?,
+                }
+                return Ok(Acquire::Acquired { lock });
+            }
+            Acquire::AlreadyHeld { .. } => return Ok(outcome),
+            Acquire::Queued { .. } => {
+                if started.elapsed() >= a.wait {
+                    let c = lock_ctx(ctx)?;
+                    locks::leave_queue(&c.db, a.resource, a.holder.owner)?;
+                    return Ok(outcome);
+                }
+                let left = a.wait.saturating_sub(started.elapsed());
+                tokio::time::sleep(pause.min(left)).await;
+                pause = (pause * 2).min(Duration::from_secs(5));
+            }
+        }
+    }
+}
+
+pub fn renew(
+    ctx: &Mutex<Ctx>,
+    res: Resource,
+    owner: ProcId,
+    ttl_s: Option<i64>,
+) -> anyhow::Result<locks::Lock> {
+    let c = lock_ctx(ctx)?;
+    let ttl = ttl_s.unwrap_or(c.config.locks.default_ttl_min * 60);
+    let now = util::now();
+    let mut l = locks::renew(&c.db, res, owner, ttl, now)?;
+    if let Ok(u) = locks::arm_timer(&c.db, &l, now, &rovibe_bin()) {
+        l.timer_unit = u;
+    }
+    Ok(l)
+}
+
+#[derive(Debug, Serialize)]
+pub struct Released {
+    pub lock: locks::Lock,
+    /// Present when the released lock was `studio` and a world session was open.
+    pub session_end: Option<SessionEnd>,
+}
+
+/// Releases the caller's lock (`owner = None`: forced by the user). Ending a `studio` lock ends the
+/// Studio session: save, backup of the world, size check. Studio itself stays open.
+pub async fn release(
+    ctx: &Mutex<Ctx>,
+    res: Resource,
+    owner: Option<ProcId>,
+    actor: &str,
+) -> anyhow::Result<Released> {
+    let lock = {
+        let c = lock_ctx(ctx)?;
+        locks::release(&c.db, res, owner, actor)?
+    };
+    locks::disarm_timer(&lock);
+    let session_end = if res == Resource::Studio {
+        end_session(ctx, "released").await.ok().flatten()
+    } else {
+        None
+    };
+    Ok(Released { lock, session_end })
+}
+
+/// Reaps expired or orphaned locks and runs their effects (`rovibe lock reap`, run by the timers).
+pub async fn reap(ctx: &Mutex<Ctx>) -> anyhow::Result<Vec<Reaped>> {
+    let reaped = {
+        let c = lock_ctx(ctx)?;
+        locks::reap(&c.db, util::now(), &alive)?
+    };
+    run_effects(ctx, &reaped).await;
+    Ok(reaped)
+}
+
+/// Effects of locks freed by expiry, hard cap or a dead owner.
+/// `studio`: end the session (save + backup), then close Studio — unless the save needs the user,
+/// in which case Studio is left open so no work is lost. `gpu`: free VRAM through the RoVibe gateway
+/// (arrives with the gateway in phase 3; until then the event is only recorded).
+pub async fn run_effects(ctx: &Mutex<Ctx>, reaped: &[Reaped]) {
+    for r in reaped {
+        locks::disarm_timer(&r.lock);
+        match r.lock.resource {
+            Resource::Studio => {
+                let end = end_session(ctx, reason_str(r.reason)).await;
+                let saved_ok = match &end {
+                    Ok(Some(e)) => e.saves.iter().all(|s| s.ok),
+                    Ok(None) => true,
+                    Err(_) => false,
+                };
+                let detail = if saved_ok {
+                    let killed = close_studio(ctx).await;
+                    serde_json::json!({ "closed": true, "sigkill": killed })
+                } else {
+                    serde_json::json!({ "closed": false, "why": "Studio could not save; left open so nothing is lost",
+                                        "error": end.err().map(|e| e.to_string()) })
+                };
+                if let Ok(c) = lock_ctx(ctx) {
+                    let _ = journal::log(&c.db, "system", r.lock.game_id, "studio.expiry", &detail);
+                }
+            }
+            Resource::Gpu => {
+                if let Ok(c) = lock_ctx(ctx) {
+                    let _ = journal::log(
+                        &c.db,
+                        "system",
+                        r.lock.game_id,
+                        "gpu.expiry",
+                        &serde_json::json!({ "free_vram": "pending: done by the RoVibe gateway (phase 3)" }),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn reason_str(r: ReapReason) -> &'static str {
+    match r {
+        ReapReason::Expired => "expired",
+        ReapReason::HardCap => "hard_cap",
+        ReapReason::OwnerDead => "owner_dead",
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Studio
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Target {
+    World,
+    Scratch,
+    Cloud,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Switched {
+    pub studio_id: String,
+    pub kind: Target,
+    pub file: Option<PathBuf>,
+    /// The target was already open: nothing was closed or launched.
+    pub reused: bool,
+    pub name: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SaveReport {
+    pub studio_id: String,
+    pub name: String,
+    pub status: String,
+    pub message: Option<String>,
+    pub ok: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SessionEnd {
+    pub saves: Vec<SaveReport>,
+    pub backup: Option<worlds::Backup>,
+    pub size: Option<worlds::SizeVerdict>,
+    pub note: Option<String>,
+}
+
+async fn studio_mcp(ctx: &Mutex<Ctx>) -> anyhow::Result<StudioMcp> {
+    let cmd = lock_ctx(ctx)?.config.studio.studio_mcp_command();
+    StudioMcp::spawn(&cmd, Duration::from_secs(10)).await
+}
+
+/// Saves every open Studio instance (File > Save, never a publish).
+async fn save_all(m: &StudioMcp) -> anyhow::Result<Vec<SaveReport>> {
+    let mut out = Vec::new();
+    for s in m.list().await? {
+        let r = m.save(&s.id).await;
+        out.push(match r {
+            Ok(r) => SaveReport {
+                ok: r.ok(),
+                studio_id: s.id,
+                name: s.name,
+                status: r.status,
+                message: r.message,
+            },
+            Err(e) => SaveReport {
+                ok: false,
+                studio_id: s.id,
+                name: s.name,
+                status: "Failed".into(),
+                message: Some(e.to_string()),
+            },
+        });
+    }
+    Ok(out)
+}
+
+/// SIGTERM, then SIGKILL after the grace period, to every Studio process. Returns pids that needed SIGKILL.
+async fn close_studio(ctx: &Mutex<Ctx>) -> Vec<u32> {
+    let (needle, grace) = match lock_ctx(ctx) {
+        Ok(c) => (
+            c.config.studio.process_match.clone(),
+            Duration::from_secs(c.config.locks.studio_grace_s),
+        ),
+        Err(_) => return vec![],
+    };
+    let pids = procs::find_by_cmdline(&needle);
+    if pids.is_empty() {
+        return vec![];
+    }
+    tokio::task::spawn_blocking(move || procs::terminate(&pids, grace))
+        .await
+        .unwrap_or_default()
+}
+
+/// End of a Studio session: save what is open, back up the world of the open `world` session and check
+/// its size. Returns `None` when no session was open.
+pub async fn end_session(ctx: &Mutex<Ctx>, outcome: &str) -> anyhow::Result<Option<SessionEnd>> {
+    end_session_with(ctx, outcome, None).await
+}
+
+/// Same, reusing saves already done by the caller (each save of a cloud place creates a version,
+/// so never save twice in a row).
+async fn end_session_with(
+    ctx: &Mutex<Ctx>,
+    outcome: &str,
+    saved: Option<Vec<SaveReport>>,
+) -> anyhow::Result<Option<SessionEnd>> {
+    let open: Option<(i64, Option<i64>, String)> = {
+        let c = lock_ctx(ctx)?;
+        c.db.query_row(
+            "SELECT id, game_id, kind FROM studio_session WHERE closed_at IS NULL ORDER BY id DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok()
+    };
+    let Some((sid, game_id, kind)) = open else {
+        return Ok(None);
+    };
+    let saves = match saved {
+        Some(s) => s,
+        None => match studio_mcp(ctx).await {
+            Ok(m) => {
+                let s = save_all(&m).await;
+                m.close().await;
+                s?
+            }
+            Err(e) => {
+                // No Studio MCP: nothing can be saved from here; still back up what is on disk.
+                vec![SaveReport {
+                    studio_id: String::new(),
+                    name: String::new(),
+                    status: "Failed".into(),
+                    message: Some(e.to_string()),
+                    ok: false,
+                }]
+            }
+        },
+    };
+    let c = lock_ctx(ctx)?;
+    let now = util::now();
+    let mut end = SessionEnd {
+        saves,
+        backup: None,
+        size: None,
+        note: None,
+    };
+    if kind == "world" {
+        if let Some(gid) = game_id {
+            let g = games::get(&c.db, &gid.to_string())?;
+            match worlds::backup(&c.db, &c.config, &g, now) {
+                Ok(b) => {
+                    end.size = Some(worlds::size_verdict(&c.config, b.size_bytes));
+                    end.backup = Some(b);
+                }
+                Err(e) => end.note = Some(format!("no backup: {e}")),
+            }
+            if end.size == Some(worlds::SizeVerdict::TooBig) {
+                end.note = Some(format!(
+                    "the world is over {} MB: uploads are refused until it is smaller",
+                    c.config.studio.world_max_mb
+                ));
+            }
+        }
+    }
+    c.db.execute(
+        "UPDATE studio_session SET closed_at = ?2, outcome = ?3 WHERE id = ?1",
+        rusqlite::params![sid, now, outcome],
+    )?;
+    journal::log(
+        &c.db,
+        "system",
+        game_id,
+        "studio.session_end",
+        &serde_json::to_value(&end)?,
+    )?;
+    Ok(Some(end))
+}
+
+/// `roblox-studio:` link to edit a cloud place (format from Roblox's launcher; TO VERIFY under TuxBlox).
+pub fn cloud_link(universe_id: i64, place_id: i64) -> String {
+    format!("roblox-studio:1+task:EditPlace+universeId:{universe_id}+placeId:{place_id}")
+}
+
+/// Opens the game's world, a scratch copy of it, or the cloud place in Studio, closing what was open
+/// (after saving it), and returns the `studio_id` to pass to Studio MCP tools.
+/// The caller must hold the `studio` lock.
+pub async fn studio_switch(
+    ctx: &Mutex<Ctx>,
+    game_key: &str,
+    target: Target,
+    caller: ProcId,
+) -> anyhow::Result<Switched> {
+    let (g, launcher, file, timeout) = {
+        let c = lock_ctx(ctx)?;
+        let held = locks::get(&c.db, Resource::Studio)?;
+        match &held {
+            Some(l) if l.owner() == caller => {}
+            Some(l) => bail!(
+                "the studio lock is held by {} — wait for it with lock_acquire",
+                l.holder_label
+            ),
+            None => bail!("take the studio lock first (lock_acquire studio)"),
+        }
+        let g = games::get(&c.db, game_key)?;
+        let now = util::now();
+        let file = match target {
+            Target::World => {
+                let w = games::world_file(&c.config, &g).context("the game has no world file")?;
+                anyhow::ensure!(
+                    w.is_file(),
+                    "no world file at {} — save the place there from Studio, or set it with `rovibe game edit --world`",
+                    w.display()
+                );
+                Some(w)
+            }
+            Target::Scratch => {
+                worlds::clean_scratch(&c.config, &g, now, 86400);
+                Some(worlds::make_scratch(&c.config, &g, now)?)
+            }
+            Target::Cloud => {
+                anyhow::ensure!(
+                    g.universe_id.is_some() && g.place_id.is_some(),
+                    "the game needs its universe and place ids for --cloud (rovibe game edit)"
+                );
+                None
+            }
+        };
+        (
+            g,
+            c.config.studio.launcher.clone(),
+            file,
+            Duration::from_secs(c.config.studio.open_timeout_s),
+        )
+    };
+
+    let m = studio_mcp(ctx).await?;
+    let wanted = |s: &StudioInstance| match (&file, target) {
+        (Some(f), _) => s.has_file(f),
+        (None, _) => s.place_id.is_some() && s.place_id == g.place_id,
+    };
+    // Already open: reuse it.
+    let open = m.list().await?;
+    if let Some(s) = open.iter().find(|s| wanted(s)) {
+        let s = s.clone();
+        m.close().await;
+        record_session(ctx, &g, target, file.as_deref(), &s.id)?;
+        return Ok(Switched {
+            studio_id: s.id,
+            name: s.name,
+            kind: target,
+            file,
+            reused: true,
+        });
+    }
+    // Save and close what is open. Refuse to close Studio if a save needs the user.
+    let mut saves = Vec::new();
+    if !open.is_empty() {
+        saves = save_all(&m).await?;
+        if let Some(bad) = saves.iter().find(|s| !s.ok) {
+            m.close().await;
+            bail!(
+                "Studio could not save « {} » ({}: {}). Nothing was closed; ask the user to save it.",
+                bad.name,
+                bad.status,
+                bad.message.as_deref().unwrap_or("")
+            );
+        }
+    }
+    m.close().await;
+    end_session_with(ctx, "switched", Some(saves)).await.ok();
+    close_studio(ctx).await;
+
+    // Launch the target, detached from this process.
+    let mut cmd = std::process::Command::new(launcher.first().context("empty [studio] launcher")?);
+    cmd.args(&launcher[1..]);
+    match &file {
+        Some(f) => {
+            cmd.arg("--open-file").arg(f);
+        }
+        None => {
+            cmd.arg(cloud_link(g.universe_id.unwrap(), g.place_id.unwrap()));
+        }
+    }
+    spawn_detached(cmd)?;
+
+    // Wait for Studio to show the expected place.
+    let started = Instant::now();
+    let mut pause = Duration::from_secs(2);
+    loop {
+        tokio::time::sleep(pause).await;
+        if let Ok(m) = studio_mcp(ctx).await {
+            let list = m.list().await.unwrap_or_default();
+            m.close().await;
+            if let Some(s) = list.iter().find(|s| wanted(s)) {
+                record_session(ctx, &g, target, file.as_deref(), &s.id)?;
+                return Ok(Switched {
+                    studio_id: s.id.clone(),
+                    name: s.name.clone(),
+                    kind: target,
+                    file,
+                    reused: false,
+                });
+            }
+        }
+        if started.elapsed() >= timeout {
+            bail!(
+                "Studio did not show {} within {} s (start page or another place?) — check the window",
+                file.as_ref()
+                    .map(|f| f.display().to_string())
+                    .unwrap_or_else(|| format!("place {}", g.place_id.unwrap_or(0))),
+                timeout.as_secs()
+            );
+        }
+        pause = (pause + Duration::from_secs(1)).min(Duration::from_secs(5));
+    }
+}
+
+fn record_session(
+    ctx: &Mutex<Ctx>,
+    g: &games::Game,
+    target: Target,
+    file: Option<&Path>,
+    studio_id: &str,
+) -> anyhow::Result<()> {
+    let c = lock_ctx(ctx)?;
+    let now = util::now();
+    let kind = match target {
+        Target::World => "world",
+        Target::Scratch => "scratch",
+        Target::Cloud => "cloud",
+    };
+    // A reused instance keeps its open session if it is the same one.
+    let same: Option<i64> = c
+        .db
+        .query_row(
+            "SELECT id FROM studio_session WHERE closed_at IS NULL AND game_id = ?1 AND kind = ?2 AND studio_id = ?3",
+            rusqlite::params![g.id, kind, studio_id],
+            |r| r.get(0),
+        )
+        .ok();
+    if same.is_some() {
+        return Ok(());
+    }
+    c.db.execute(
+        "UPDATE studio_session SET closed_at = ?1, outcome = 'replaced' WHERE closed_at IS NULL",
+        [now],
+    )?;
+    c.db.execute(
+        "INSERT INTO studio_session (game_id, kind, file_path, studio_id, opened_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![g.id, kind, file.map(|f| f.to_string_lossy().to_string()), studio_id, now],
+    )?;
+    journal::log(
+        &c.db,
+        "system",
+        Some(g.id),
+        "studio.switch",
+        &serde_json::json!({ "kind": kind, "file": file, "studio_id": studio_id }),
+    )?;
+    Ok(())
+}
+
+/// Starts a program in its own session so it outlives this process and its terminal.
+fn spawn_detached(mut cmd: std::process::Command) -> anyhow::Result<()> {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: setsid(2) is async-signal-safe and touches no Rust state.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("starting {:?}", cmd.get_program()))?;
+    // Reap the launcher when it exits so it does not linger as a zombie.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}

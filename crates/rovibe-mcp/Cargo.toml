@@ -7,13 +7,14 @@ rust-version.workspace = true
 
 [dependencies]
 rovibe-core.workspace = true
+libc.workspace = true
+rusqlite.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-rmcp = { version = "3.12", default-features = false, features = ["server", "macros", "transport-io"] }
-tokio = { version = "1", features = ["rt", "io-std", "macros"] }
+rmcp = { version = "3.12", default-features = false, features = ["server", "client", "macros", "transport-io", "transport-child-process"] }
+tokio = { version = "1", features = ["rt", "io-std", "macros", "process", "time"] }
 
 [dev-dependencies]
-rmcp = { version = "3.12", default-features = false, features = ["server", "client", "macros", "transport-io"] }
-tokio = { version = "1", features = ["rt", "io-std", "macros", "io-util"] }
+tokio = { version = "1", features = ["rt", "io-std", "macros", "io-util", "process", "time"] }
 tempfile = "3"

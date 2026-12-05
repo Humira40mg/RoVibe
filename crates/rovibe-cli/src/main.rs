@@ -10,6 +10,8 @@ use rovibe_core::config::{Environment, FOLDER_KEYS};
 use rovibe_core::util::{display_path, now};
 use rovibe_core::{Ctx, Paths, games, journal};
 
+mod locks_cmd;
+
 #[derive(Parser)]
 #[command(
     name = "rovibe",
@@ -32,6 +34,12 @@ enum Cmd {
     /// The game registry.
     #[command(subcommand)]
     Game(GameCmd),
+    /// Studio and GPU locks shared by agents.
+    #[command(subcommand)]
+    Lock(locks_cmd::LockCmd),
+    /// Open games in Roblox Studio, world backups.
+    #[command(subcommand)]
+    Studio(locks_cmd::StudioCmd),
     /// Run the MCP server for agents on stdin/stdout.
     Mcp,
     /// Recent actions on games, Studio, locks and uploads.
@@ -189,6 +197,8 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Cmd::Env(c) => env_cmd(c, json),
         Cmd::Game(c) => game_cmd(c, json),
+        Cmd::Lock(c) => locks_cmd::lock_cmd(c, json),
+        Cmd::Studio(c) => locks_cmd::studio_cmd(c, json),
         Cmd::Journal { game, since, limit } => {
             let ctx = Ctx::open()?;
             let game_id = match game {
@@ -534,25 +544,10 @@ fn parse_duration(s: &str) -> anyhow::Result<i64> {
     })
 }
 
-/// UTC `YYYY-MM-DD HH:MM` without pulling a date library.
+/// UTC `YYYY-MM-DD HH:MM`.
 fn fmt_time(t: i64) -> String {
-    let days = t.div_euclid(86400);
-    let secs = t.rem_euclid(86400);
-    // Civil-from-days (Howard Hinnant).
-    let z = days + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
-    format!(
-        "{y:04}-{m:02}-{d:02} {:02}:{:02}",
-        secs / 3600,
-        (secs % 3600) / 60
-    )
+    let (y, m, d, h, mi, _) = rovibe_core::util::civil(t);
+    format!("{y:04}-{m:02}-{d:02} {h:02}:{mi:02}")
 }
 
 #[cfg(test)]

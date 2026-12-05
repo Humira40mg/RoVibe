@@ -23,6 +23,9 @@ pub struct Config {
     #[serde(default)]
     pub studio: StudioSettings,
 
+    #[serde(default)]
+    pub locks: LockSettings,
+
     #[serde(default, rename = "mcp_server", skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<McpServerEntry>,
 }
@@ -168,6 +171,13 @@ pub struct AgentSettings {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+    /// Claude Code skills that only make sense in roblox-ts games: switched off in the code folder of
+    /// every Luau game (plan §6.5).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub typescript_skills: Vec<String>,
+    /// Same for plugins (`name@marketplace`), which `skillOverrides` does not reach.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub typescript_plugins: Vec<String>,
 }
 
 impl Default for AgentSettings {
@@ -177,6 +187,8 @@ impl Default for AgentSettings {
             claude_args: vec![],
             model: None,
             env: BTreeMap::new(),
+            typescript_skills: vec![],
+            typescript_plugins: vec![],
         }
     }
 }
@@ -186,9 +198,19 @@ impl Default for AgentSettings {
 pub struct StudioSettings {
     /// Command that starts the TuxBlox launcher; `--open-file <path>` or a link is appended.
     pub launcher: Vec<String>,
-    /// Path of TuxBlox's `studio-mcp` gateway (to be confirmed in phase 2).
+    /// Command of the Studio MCP server (TuxBlox: Settings > Advanced > Copy MCP Gateway Location).
+    /// When unset, RoVibe tries `~/.tuxblox/studio-mcp`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub studio_mcp: Option<String>,
+    /// Text found in the command line of Studio's processes; used to close Studio when a lock expires.
+    pub process_match: String,
+    /// Seconds to wait for Studio to show the expected place after opening it.
+    pub open_timeout_s: u64,
+    /// World backups kept per game.
+    pub backups_keep: usize,
+    /// Warn above this size (MB) before uploading a world; refuse above `world_max_mb`.
+    pub world_warn_mb: u64,
+    pub world_max_mb: u64,
 }
 
 impl Default for StudioSettings {
@@ -196,6 +218,42 @@ impl Default for StudioSettings {
         StudioSettings {
             launcher: vec!["flatpak".into(), "run".into(), "net.tuxblox.TuxBlox".into()],
             studio_mcp: None,
+            process_match: "RobloxStudioBeta.exe".into(),
+            open_timeout_s: 120,
+            backups_keep: 10,
+            world_warn_mb: 80,
+            world_max_mb: 100,
+        }
+    }
+}
+
+impl StudioSettings {
+    pub fn studio_mcp_command(&self) -> std::path::PathBuf {
+        match &self.studio_mcp {
+            Some(p) => crate::util::expand_tilde(p),
+            None => crate::util::home_dir().join(".tuxblox/studio-mcp"),
+        }
+    }
+}
+
+/// Studio/GPU locks (plan §6.1).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct LockSettings {
+    /// Lifetime of a lock when the caller gives none, in minutes.
+    pub default_ttl_min: i64,
+    /// Hard cap from acquisition, renewals included, in minutes.
+    pub max_hold_min: i64,
+    /// Seconds between SIGTERM and SIGKILL when Studio is closed on expiry.
+    pub studio_grace_s: u64,
+}
+
+impl Default for LockSettings {
+    fn default() -> Self {
+        LockSettings {
+            default_ttl_min: 15,
+            max_hold_min: 60,
+            studio_grace_s: 15,
         }
     }
 }

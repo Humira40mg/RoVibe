@@ -5,6 +5,8 @@ use std::process::Command;
 fn rovibe(home: &std::path::Path, args: &[&str]) -> (bool, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_rovibe"))
         .env("ROVIBE_HOME", home)
+        .env("ROVIBE_NO_TIMERS", "1")
+        .env_remove("ROVIBE_AGENT_LABEL")
         .args(args)
         .output()
         .unwrap();
@@ -96,4 +98,93 @@ fn environments_and_games() {
         cfg.contains("[[environment]]") && cfg.contains("active_environment = \"roblox\""),
         "{cfg}"
     );
+}
+
+#[test]
+fn locks_from_the_command_line() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    // Owners are real processes: two sleepers stand in for two agent sessions.
+    let mut a = Command::new("sleep").arg("60").spawn().unwrap();
+    let mut b = Command::new("sleep").arg("60").spawn().unwrap();
+    let (pa, pb) = (a.id().to_string(), b.id().to_string());
+
+    let r = json(
+        h,
+        &[
+            "lock",
+            "acquire",
+            "studio",
+            "--ttl",
+            "10m",
+            "--owner-pid",
+            &pa,
+            "--as",
+            "boat-ui",
+        ],
+    );
+    assert_eq!(r["outcome"], "acquired");
+    assert_eq!(r["lock"]["holder_label"], "agent:boat-ui");
+    let (ok, _, err) = rovibe(h, &["lock", "acquire", "studio", "--owner-pid", &pb]);
+    assert!(!ok && err.contains("held by agent:boat-ui"), "{err}");
+    let (ok, _, err) = rovibe(h, &["lock", "release", "studio", "--owner-pid", &pb]);
+    assert!(!ok && err.contains("only its holder"), "{err}");
+
+    // b waits in the queue while a dies: b gets the lock within its wait.
+    let waiter = Command::new(env!("CARGO_BIN_EXE_rovibe"))
+        .env("ROVIBE_HOME", h)
+        .env("ROVIBE_NO_TIMERS", "1")
+        .args([
+            "lock",
+            "acquire",
+            "studio",
+            "--wait",
+            "20s",
+            "--owner-pid",
+            &pb,
+            "--json",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    let s = json(h, &["lock", "status"]);
+    assert_eq!(s["queue"].as_array().unwrap().len(), 1, "{s}");
+    a.kill().unwrap();
+    a.wait().unwrap();
+    let out = waiter.wait_with_output().unwrap();
+    let r: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(r["outcome"], "acquired", "{r}");
+
+    let r = json(
+        h,
+        &["lock", "renew", "studio", "--ttl", "5m", "--owner-pid", &pb],
+    );
+    assert!(r["expires_at"].as_i64().unwrap() > 0);
+    // `break` is for people at a terminal: refused here (stdin is not a TTY).
+    let (ok, _, err) = rovibe(h, &["lock", "break", "studio", "--i-am-human"]);
+    assert!(!ok && err.contains("for people"), "{err}");
+
+    b.kill().unwrap();
+    b.wait().unwrap();
+    let s = json(h, &["lock", "status"]);
+    assert!(
+        s["locks"].as_array().unwrap().is_empty(),
+        "dead owner reaped: {s}"
+    );
+    let j = json(h, &["journal"]);
+    let actions: Vec<&str> = j
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["action"].as_str().unwrap())
+        .collect();
+    for a in [
+        "lock.acquired",
+        "lock.queued",
+        "lock.reaped",
+        "lock.renewed",
+    ] {
+        assert!(actions.contains(&a), "{a} missing in {actions:?}");
+    }
 }

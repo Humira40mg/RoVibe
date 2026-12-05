@@ -5,8 +5,12 @@ pub mod config;
 pub mod db;
 pub mod games;
 pub mod journal;
+pub mod locks;
 pub mod paths;
+pub mod procs;
+pub mod timers;
 pub mod util;
+pub mod worlds;
 
 pub use config::Config;
 pub use paths::Paths;

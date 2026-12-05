@@ -51,14 +51,13 @@ async fn lists_tools_and_games() -> anyhow::Result<()> {
             .contains("never publish")
     );
 
-    let mut names: Vec<String> = client
+    let names: Vec<String> = client
         .list_all_tools()
         .await?
         .into_iter()
         .map(|t| t.name.to_string())
         .collect();
-    names.sort();
-    assert_eq!(names, ["game_list", "game_show"]);
+    assert!(names.iter().any(|n| n == "game_list") && names.iter().any(|n| n == "game_show"));
 
     let r = client
         .call_tool(CallToolRequestParams::new("game_list"))
