@@ -66,6 +66,16 @@ The page also lists every server with its state (running since,
 pid), tools, command, and buttons to test it, read its log, stop it, or unregister it; *Free VRAM* stops every
 GPU-heavy server, and the header shows free GPU memory.
 
+The page's second tab, **Already in Claude Code**, lists the MCP servers Claude Code has on its own, which every
+agent gets anyway (so there is no need to add them to the gateway): user scope and local scope from
+`~/.claude.json` (local scope for the environment roots, game code folders and their parents), the `.mcp.json` of
+those folders, servers that come with installed plugins, and `/etc/claude-code/managed-mcp.json`. It reads these
+files only and never changes them (use `claude mcp …` or `/mcp` for that). Values set in a server's environment or
+headers are never shown, URL queries are cut and arguments that look like keys are masked. A server turned off in
+`/mcp` for one of those folders, or whose plugin is turned off, shows *off*. Connectors from a claude.ai account
+are not stored on disk, so they are not listed. If `[agents] claude_args` contains `--strict-mcp-config`, the tab
+says that agents only get RoVibe's own servers.
+
 In `config.toml`:
 
 ```toml

@@ -1,6 +1,6 @@
 //! "MCP Control" page (plan §3.5, §6.4): the servers of RoVibe's own gateway, whether they run, their tools
-//! and logs, free GPU memory, and adding a server from a folder (detect, review, test, save). Your other MCP
-//! tools (another gateway, Claude Code's own list) are never read or changed here.
+//! and logs, free GPU memory, and adding a server from a folder (detect, review, test, save). A second tab
+//! lists the servers Claude Code itself already has (read only: they are never changed here).
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
+use rovibe_core::claude_mcp::{self, Source};
 use rovibe_core::mcp_setup::{self, Detected, Probe, ProbeError};
 use rovibe_core::servers::{self, Instance, Manifest, Server};
 use rovibe_core::util::{display_path, now};
@@ -25,6 +26,11 @@ pub struct McpPage {
     testing: RefCell<Vec<String>>,
     /// Rows the user opened stay open across refreshes.
     expanded: Rc<RefCell<Vec<String>>>,
+    /// "Gateway" and "Claude Code" tabs.
+    tabs: gtk::Stack,
+    /// Groups of the Claude Code tab, rebuilt by `refresh_claude`.
+    claude_box: gtk::Box,
+    claude_summary: gtk::Label,
 }
 
 fn clock(t: i64) -> String {
@@ -127,8 +133,28 @@ impl McpPage {
             )
             .build();
 
+        let (claude_scroll, claude_box, claude_summary, claude_refresh) = claude_tab();
+        let tabs = gtk::Stack::builder()
+            .transition_type(gtk::StackTransitionType::Crossfade)
+            .vexpand(true)
+            .build();
+        tabs.add_titled(&scroll, Some("gateway"), "RoVibe gateway");
+        tabs.add_titled(&claude_scroll, Some("claude"), "Already in Claude Code");
+        let switcher = gtk::StackSwitcher::builder()
+            .stack(&tabs)
+            .halign(gtk::Align::Center)
+            .margin_top(12)
+            .build();
+        switcher.set_tooltip_text(Some(
+            "RoVibe gateway: the servers RoVibe adds to its agents. Already in Claude Code: the servers \
+             your Claude Code has on its own, which every agent also gets.",
+        ));
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.append(&switcher);
+        root.append(&tabs);
+
         let page = Rc::new(McpPage {
-            root: scroll.upcast(),
+            root: root.upcast(),
             ctx,
             toast,
             list,
@@ -136,6 +162,17 @@ impl McpPage {
             summary,
             testing: RefCell::new(vec![]),
             expanded: Rc::new(RefCell::new(vec![])),
+            tabs: tabs.clone(),
+            claude_box,
+            claude_summary,
+        });
+        let p = page.clone();
+        claude_refresh.connect_clicked(move |_| p.refresh_claude());
+        let p = page.clone();
+        tabs.connect_visible_child_name_notify(move |t| {
+            if t.visible_child_name().as_deref() == Some("claude") {
+                p.refresh_claude();
+            }
         });
         let p = page.clone();
         refresh.connect_clicked(move |_| {
@@ -353,6 +390,127 @@ impl McpPage {
         rm_row.add_suffix(&rm);
         row.add_row(&rm_row);
         row
+    }
+
+    /// Shows the "Already in Claude Code" tab (for screenshots and links).
+    pub fn show_claude_tab(self: &Rc<Self>) {
+        self.tabs.set_visible_child_name("claude");
+        self.refresh_claude();
+    }
+
+    /// Re-reads Claude Code's own MCP config (read only) for the environment roots and code folders.
+    pub fn refresh_claude(self: &Rc<Self>) {
+        while let Some(c) = self.claude_box.first_child() {
+            self.claude_box.remove(&c);
+        }
+        let (folders, strict) = {
+            let ctx = self.ctx.borrow();
+            let mut f: Vec<PathBuf> = ctx
+                .config
+                .environments
+                .iter()
+                .map(|e| e.root_path())
+                .collect();
+            for g in rovibe_core::games::list(&ctx.db, None).unwrap_or_default() {
+                if let Some(c) = rovibe_core::games::folders(&ctx.config, &g).remove("code") {
+                    f.push(c);
+                }
+            }
+            let strict = ctx
+                .config
+                .agents
+                .claude_args
+                .iter()
+                .any(|a| a == "--strict-mcp-config");
+            (f, strict)
+        };
+        let l = claude_mcp::list(&claude_mcp::Files::from_env(), &folders);
+        let ours = |n: &str| n == "rovibe" || n == "rovibe-gateway";
+        let theirs = l.servers.iter().filter(|s| !ours(&s.name)).count();
+        let mut text = match theirs {
+            0 => "Claude Code has no MCP server of its own here. The servers you add with “claude mcp add” \
+                  (or /mcp in a session) show up in this list."
+                .to_string(),
+            n => format!(
+                "{n} server(s) that Claude Code already has. Every RoVibe agent gets them too, on top of \
+                 the RoVibe gateway: there is no need to add them again."
+            ),
+        };
+        if strict {
+            text.push_str(
+                " Your agent settings pass --strict-mcp-config, so agents only get RoVibe's own servers.",
+            );
+        }
+        if l.managed_only {
+            text.push_str(
+                " Your organization's managed-mcp.json is in force: only its servers load.",
+            );
+        }
+        self.claude_summary.set_text(&text);
+
+        let mut current: Option<(Source, gtk::ListBox)> = None;
+        for s in &l.servers {
+            let same = current.as_ref().is_some_and(|(src, _)| *src == s.source);
+            if !same {
+                let group = adw::PreferencesGroup::builder()
+                    .title(glib::markup_escape_text(&s.source.label()).as_str())
+                    .description(match &s.source {
+                        Source::User => "claude mcp add --scope user: every folder",
+                        Source::Local(_) => "claude mcp add (local scope): this folder and the ones below",
+                        Source::Project(_) => "A .mcp.json file shared with the folder (Claude asks once before using it)",
+                        Source::Plugin(_) => "Comes with an installed Claude Code plugin",
+                        Source::Managed => "Set by an administrator",
+                    })
+                    .margin_bottom(12)
+                    .build();
+                let list = gtk::ListBox::new();
+                list.add_css_class("boxed-list");
+                list.set_selection_mode(gtk::SelectionMode::None);
+                group.add(&list);
+                self.claude_box.append(&group);
+                current = Some((s.source.clone(), list));
+            }
+            let mut sub = format!("{} · {}", s.transport, s.target);
+            if s.secrets > 0 {
+                sub.push_str(&format!(" · {} hidden setting(s)", s.secrets));
+            }
+            let row = adw::ActionRow::builder()
+                .title(glib::markup_escape_text(&s.name).as_str())
+                .subtitle(glib::markup_escape_text(&sub).as_str())
+                .subtitle_lines(2)
+                .build();
+            let chip = |text: &str, class: &str| {
+                let l = gtk::Label::new(Some(text));
+                l.add_css_class("caption");
+                l.add_css_class(class);
+                l.set_valign(gtk::Align::Center);
+                l
+            };
+            if ours(&s.name) {
+                row.add_suffix(&chip("RoVibe", "accent"));
+            }
+            if s.off.is_empty() {
+                row.add_suffix(&chip("on", "success"));
+            } else {
+                let c = chip("off", "dim-label");
+                c.set_tooltip_text(Some(&s.off.join("\n")));
+                row.add_suffix(&c);
+                row.set_subtitle(&glib::markup_escape_text(&format!(
+                    "{sub}\n{}",
+                    s.off.join(" · ")
+                )));
+            }
+            if let Some((_, list)) = &current {
+                list.append(&row);
+            }
+        }
+        for p in &l.problems {
+            let w = gtk::Label::new(Some(&format!("Could not read {p}")));
+            w.set_wrap(true);
+            w.set_xalign(0.0);
+            w.add_css_class("error");
+            self.claude_box.append(&w);
+        }
     }
 
     pub fn refresh_gpu(self: &Rc<Self>) {
@@ -638,6 +796,58 @@ impl McpPage {
         };
         AddDialog::show(self.clone(), parent, folder, found);
     }
+}
+
+/// The "Already in Claude Code" tab: scroller, box of groups, summary label and refresh button.
+fn claude_tab() -> (gtk::ScrolledWindow, gtk::Box, gtk::Label, gtk::Button) {
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.set_margin_top(12);
+    content.set_margin_bottom(24);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let title = gtk::Label::new(Some("Already in Claude Code"));
+    title.add_css_class("title-3");
+    title.set_xalign(0.0);
+    title.set_hexpand(true);
+    let refresh = gtk::Button::from_icon_name("view-refresh-symbolic");
+    refresh.set_tooltip_text(Some("Read Claude Code's config again"));
+    top.append(&title);
+    top.append(&refresh);
+    let summary = gtk::Label::new(None);
+    summary.set_xalign(0.0);
+    summary.set_wrap(true);
+    summary.add_css_class("dim-label");
+    summary.set_margin_top(6);
+    summary.set_margin_bottom(12);
+    let groups = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let help = gtk::Label::new(Some(
+        "Read from Claude Code's own files (~/.claude.json, the .mcp.json of your environment and code \
+         folders, installed plugins), never changed here: add, change or remove these with “claude mcp …” \
+         or /mcp in a Claude Code session. Keys and other values set in their environment are not shown. \
+         Connectors from your claude.ai account are not listed. “off” means turned off in /mcp for that \
+         folder, or its plugin is turned off.",
+    ));
+    help.set_wrap(true);
+    help.set_xalign(0.0);
+    help.add_css_class("dim-label");
+    help.add_css_class("caption");
+    help.set_margin_top(12);
+    content.append(&top);
+    content.append(&summary);
+    content.append(&groups);
+    content.append(&help);
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .child(
+            &adw::Clamp::builder()
+                .maximum_size(1100)
+                .child(&content)
+                .build(),
+        )
+        .build();
+    (scroll, groups, summary, refresh)
 }
 
 fn text_dialog(parent: &gtk::Widget, title: &str, text: &str) {

@@ -426,6 +426,10 @@ impl App {
                 a.stack.set_visible_child_name(&p);
             }
         }
+        if std::env::var("ROVIBE_MCP_TAB").as_deref() == Ok("claude") {
+            a.stack.set_visible_child_name("mcp");
+            a.mcp.show_claude_tab();
+        }
         if let Ok(f) = std::env::var("ROVIBE_MCP_ADD") {
             a.stack.set_visible_child_name("mcp");
             a.mcp.add_dialog(a.window.upcast_ref(), f.into());
