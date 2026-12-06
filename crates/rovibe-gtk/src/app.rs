@@ -122,6 +122,7 @@ impl App {
             Some("app.import-games"),
         );
         menu.append(Some("New environment…"), Some("app.add-env"));
+        menu.append(Some("API keys…"), Some("app.api-keys"));
         menu.append(Some("Quit"), Some("app.quit"));
         let menu_button = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")
@@ -373,6 +374,10 @@ impl App {
             a.memory.open_note(&n);
         }
         a.stats.maybe_auto_fetch();
+        if std::env::var_os("ROVIBE_API_KEYS_DIALOG").is_some() {
+            a.stack.set_visible_child_name("stats");
+            a.stats.key_dialog();
+        }
         Ok(a)
     }
 
@@ -465,6 +470,10 @@ impl App {
     }
 
     fn install_actions(self: &Rc<Self>, app: &adw::Application) {
+        self.action(app, "api-keys", &[], |a| {
+            a.stack.set_visible_child_name("stats");
+            a.stats.key_dialog();
+        });
         self.action(app, "palette", &["<Ctrl><Shift>k"], |a| a.palette.toggle());
         self.action(app, "new-terminal", &["<Ctrl><Shift>t"], |a| {
             a.new_terminal(None)
@@ -605,6 +614,7 @@ impl App {
             Command::new("New game…", "Ctrl+Shift+N", "app.add-game"),
             Command::new("Import games from a folder…", "", "app.import-games"),
             Command::new("New environment…", "", "app.add-env"),
+            Command::new("API keys…", "", "app.api-keys"),
             Command::new("Zoom terminals in", "Ctrl++", "app.zoom-in"),
             Command::new("Zoom terminals out", "Ctrl+-", "app.zoom-out"),
             Command::new("Reset terminal zoom", "Ctrl+0", "app.zoom-reset"),

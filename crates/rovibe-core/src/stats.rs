@@ -695,9 +695,10 @@ fn change(now: Option<f64>, before: Option<f64>) -> Option<f64> {
     }
 }
 
-/// The dashboard tiles of a game, from the stored history (last 56 days before `today`).
+/// The dashboard tiles of a game, from the stored history (the last 70 days before `today`: two
+/// 28-day windows, plus the days Roblox has not computed yet).
 pub fn tiles(conn: &Connection, game_id: i64, today: &str) -> anyhow::Result<Vec<Tile>> {
-    let from = add_days(today, -56)?;
+    let from = add_days(today, -70)?;
     let mut out = vec![];
     for d in DEFS.iter().filter(|d| d.tile) {
         let pts: Vec<Point> = series(conn, game_id, d, &from)?

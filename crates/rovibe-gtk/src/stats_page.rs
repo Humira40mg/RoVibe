@@ -986,33 +986,69 @@ impl StatsPage {
         (d, ok)
     }
 
-    fn key_dialog(self: &Rc<Self>) {
+    /// Settings › API keys: the analytics key, shown masked, replaced or removed. Also opened from
+    /// the banner of this page.
+    pub fn key_dialog(self: &Rc<Self>) {
+        use rovibe_core::secrets::{self, Store};
+        let paths = self.ctx.borrow().paths.clone();
+        let current = secrets::get(&paths, "analytics").ok().flatten();
+        let state = adw::ActionRow::builder().title("Analytics key").build();
+        let where_ = |s: Store| match s {
+            Store::Env => "from the ROVIBE_KEY_ANALYTICS variable",
+            Store::SecretService => "saved in the desktop keyring",
+            Store::File => "saved in a private file",
+        };
+        match &current {
+            Some((k, s)) => state.set_subtitle(&format!("{} · {}", secrets::masked(k), where_(*s))),
+            None => state.set_subtitle("Not set: RoVibe cannot read your games' stats"),
+        }
+        let rm = gtk::Button::with_label("Remove");
+        rm.add_css_class("flat");
+        rm.set_valign(gtk::Align::Center);
+        rm.set_visible(matches!(
+            current,
+            Some((_, Store::SecretService | Store::File))
+        ));
+        state.add_suffix(&rm);
         let entry = adw::PasswordEntryRow::builder()
-            .title("Analytics API key")
+            .title(if current.is_some() {
+                "Replace with a new key"
+            } else {
+                "Paste the key here"
+            })
             .build();
         let help = adw::ActionRow::builder()
             .title("Create it on create.roblox.com › Open Cloud › API keys")
-            .subtitle("Permission universe.analytics:read on your experiences. It is kept in the desktop keyring (or a private file), never in the config.")
+            .subtitle("Add the universe.analytics API system (read) for your experiences. RoVibe only reads; the key never goes into the config, the database or the logs.")
             .build();
         help.set_subtitle_lines(3);
         let (d, ok) = self.dialog(
-            "Analytics key",
-            &[entry.upcast_ref(), help.upcast_ref()],
+            "API keys",
+            &[state.upcast_ref(), entry.upcast_ref(), help.upcast_ref()],
             "Save",
         );
         let me = self.clone();
         let dd = d.clone();
+        let p = paths.clone();
+        rm.connect_clicked(move |_| {
+            match secrets::remove(&p, "analytics") {
+                Ok(_) => (me.toast)("Analytics key removed"),
+                Err(e) => (me.toast)(&format!("{e:#}")),
+            }
+            dd.close();
+            me.reload();
+        });
+        let me = self.clone();
+        let dd = d.clone();
         ok.connect_clicked(move |_| {
-            let r = rovibe_core::secrets::set(&me.ctx.borrow().paths, "analytics", &entry.text());
-            match r {
+            let key = entry.text().trim().to_string();
+            if key.is_empty() {
+                dd.close();
+                return;
+            }
+            match secrets::set(&paths, "analytics", &key) {
                 Ok(s) => {
-                    (me.toast)(&format!(
-                        "Key saved ({})",
-                        match s {
-                            rovibe_core::secrets::Store::SecretService => "desktop keyring",
-                            _ => "private file",
-                        }
-                    ));
+                    (me.toast)(&format!("Key {}", where_(s)));
                     dd.close();
                     me.reload();
                     me.fetch(false);

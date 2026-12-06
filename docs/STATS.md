@@ -16,7 +16,8 @@ On [create.roblox.com](https://create.roblox.com) › **Open Cloud** › **API k
   experiences RoVibe may read (or the whole account).
 - **Security**: restrict the key to your IP if you like; give it an expiration date if your policy wants one.
 
-Then give it to RoVibe, either in the window (Stats page › **Add the key…**) or on the command line:
+Then give it to RoVibe, either in the window (menu › **API keys…**, or **Add the key…** on the Stats page) or on the
+command line:
 
 ```bash
 rovibe stats key set            # paste the key; it is read from stdin and not echoed
