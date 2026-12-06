@@ -259,6 +259,11 @@ CREATE TABLE stat_fetch (
   errors TEXT                            -- JSON {metric: message} for metrics that failed
 );
 "#,
+    // 8 — a studio lock unused for `idle_s` seconds (no Studio tool call by its agent) is released.
+    r#"
+ALTER TABLE lock ADD COLUMN last_used_at INTEGER;
+ALTER TABLE lock ADD COLUMN idle_s INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// Opens the database, sets the connection pragmas and runs pending migrations.

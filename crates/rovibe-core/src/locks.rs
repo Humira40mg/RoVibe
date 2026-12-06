@@ -71,9 +71,24 @@ pub struct Lock {
     pub expires_at: i64,
     pub max_until: i64,
     pub timer_unit: Option<String>,
+    /// Last time its agent used Studio (a Studio tool call), for the idle release.
+    pub last_used_at: Option<i64>,
+    /// Released after this many seconds without use (0: only the lifetime counts).
+    pub idle_s: i64,
 }
 
 impl Lock {
+    /// When it is released for lack of use, if it can be.
+    pub fn idle_deadline(&self) -> Option<i64> {
+        (self.idle_s > 0).then(|| self.last_used_at.unwrap_or(self.acquired_at) + self.idle_s)
+    }
+
+    /// The first moment it ends: lifetime, or idle release.
+    pub fn deadline(&self) -> i64 {
+        self.idle_deadline()
+            .map_or(self.expires_at, |d| d.min(self.expires_at))
+    }
+
     pub fn owner(&self) -> ProcId {
         ProcId {
             pid: self.owner_pid,
@@ -96,6 +111,8 @@ impl Lock {
             expires_at: r.get("expires_at")?,
             max_until: r.get("max_until")?,
             timer_unit: r.get("timer_unit")?,
+            last_used_at: r.get("last_used_at")?,
+            idle_s: r.get("idle_s")?,
         })
     }
 }
@@ -148,6 +165,8 @@ pub enum ReapReason {
     HardCap,
     /// The owner process is gone (agent session ended, terminal closed…).
     OwnerDead,
+    /// Its agent stopped using Studio for `idle_s` seconds.
+    Idle,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -187,6 +206,8 @@ pub struct Request<'a> {
     pub game_id: Option<i64>,
     pub ttl_s: i64,
     pub max_hold_s: i64,
+    /// Release after this many seconds without use (0: never; see `touch`).
+    pub idle_s: i64,
 }
 
 /// Runs `f` in a `BEGIN IMMEDIATE` transaction (the write lock is taken up front, so two
@@ -264,6 +285,8 @@ fn reap_in(
                 Some(ReapReason::HardCap)
             } else if now >= l.expires_at {
                 Some(ReapReason::Expired)
+            } else if l.idle_deadline().is_some_and(|d| now >= d) {
+                Some(ReapReason::Idle)
             } else if !alive(l.owner()) {
                 Some(ReapReason::OwnerDead)
             } else {
@@ -328,11 +351,13 @@ pub fn try_acquire(
                 expires_at: (now + req.ttl_s).min(max_until),
                 max_until,
                 timer_unit: None,
+                last_used_at: Some(now),
+                idle_s: req.idle_s.max(0),
             };
             c.execute(
                 "INSERT INTO lock (resource, holder_agent, holder_label, game_id, owner_pid, owner_starttime,
-                                   acquired_at, expires_at, max_until)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                                   acquired_at, expires_at, max_until, last_used_at, idle_s)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     res.as_str(),
                     lock.holder_agent,
@@ -342,7 +367,9 @@ pub fn try_acquire(
                     lock.owner_starttime as i64,
                     lock.acquired_at,
                     lock.expires_at,
-                    lock.max_until
+                    lock.max_until,
+                    lock.last_used_at,
+                    lock.idle_s
                 ],
             )?;
             if let Some(i) = mine {
@@ -353,7 +380,7 @@ pub fn try_acquire(
                 &actor(&lock.holder_label),
                 lock.game_id,
                 "lock.acquired",
-                &serde_json::json!({ "resource": res, "ttl_s": req.ttl_s, "max_until": max_until }),
+                &serde_json::json!({ "resource": res, "ttl_s": req.ttl_s, "max_until": max_until, "idle_s": lock.idle_s }),
             )?;
             return Ok((Acquire::Acquired { lock }, reaped));
         }
@@ -427,9 +454,10 @@ pub fn renew(
             "the {res} lock has already expired"
         );
         l.expires_at = (now + ttl_s).min(l.max_until);
+        l.last_used_at = Some(now);
         c.execute(
-            "UPDATE lock SET expires_at = ?2 WHERE resource = ?1",
-            params![res.as_str(), l.expires_at],
+            "UPDATE lock SET expires_at = ?2, last_used_at = ?3 WHERE resource = ?1",
+            params![res.as_str(), l.expires_at, now],
         )?;
         journal::log(
             c,
@@ -499,8 +527,12 @@ pub fn arm_timer(
         return Ok(None);
     }
     let name = format!("rovibe-lock-{}-{}-{}", lock.resource, lock.owner_pid, now);
-    let unit =
-        crate::timers::schedule(&name, lock.expires_at - now + 1, rovibe, &["lock", "reap"])?;
+    let unit = crate::timers::schedule(
+        &name,
+        (lock.deadline() - now).max(0) + 1,
+        rovibe,
+        &["lock", "reap"],
+    )?;
     set_timer_unit(conn, lock.resource, Some(&unit))?;
     Ok(Some(unit))
 }
@@ -513,7 +545,27 @@ pub fn disarm_timer(lock: &Lock) {
 
 /// Seconds-from-now of the earliest deadline among held locks (for the window's own wake-up).
 pub fn next_deadline(conn: &Connection) -> anyhow::Result<Option<i64>> {
-    Ok(conn.query_row("SELECT MIN(expires_at) FROM lock", [], |r| r.get(0))?)
+    Ok(status(conn)?.locks.iter().map(Lock::deadline).min())
+}
+
+/// The agent used Studio (`at`: when; later while a call runs): its studio lock, if it holds it, counts
+/// as idle from then. Returns whether it held it.
+pub fn touch(conn: &Connection, agent_id: i64, at: i64) -> anyhow::Result<bool> {
+    Ok(conn.execute(
+        "UPDATE lock SET last_used_at = ?2 WHERE resource = 'studio' AND holder_agent = ?1",
+        params![agent_id, at],
+    )? > 0)
+}
+
+/// Whether a tool call (Claude Code's `tool_name`) uses Roblox Studio: a tool of an MCP server whose
+/// name mentions Studio (`mcp__roblox-studio__run_code`), or RoVibe's own `studio_*` tools.
+pub fn is_studio_tool(tool: &str) -> bool {
+    let Some(rest) = tool.strip_prefix("mcp__") else {
+        return false;
+    };
+    let (server, name) = rest.split_once("__").unwrap_or((rest, ""));
+    server.to_ascii_lowercase().contains("studio")
+        || (server == "rovibe" && (name.starts_with("studio_") || name == "lock_renew"))
 }
 
 #[cfg(test)]
@@ -538,6 +590,7 @@ mod tests {
             game_id: None,
             ttl_s: 600,
             max_hold_s: 3600,
+            idle_s: 0,
         }
     }
 
@@ -553,6 +606,42 @@ mod tests {
         fn alive(&self) -> impl Fn(ProcId) -> bool + '_ {
             move |p| !self.dead.borrow().contains(&p.pid)
         }
+    }
+
+    #[test]
+    fn unused_studio_lock_is_released() {
+        let c = db::open_in_memory().unwrap();
+        let w = World::new();
+        c.execute("INSERT INTO agent (id, name) VALUES (5, 'a')", [])
+            .unwrap();
+        let mut a = holder("agent:a", 1);
+        a.agent_id = Some(5);
+        let mut rq = req(&a, Resource::Studio);
+        rq.ttl_s = 900;
+        rq.idle_s = 300;
+        try_acquire(&c, &rq, 1000, &w.alive()).unwrap();
+        let l = get(&c, Resource::Studio).unwrap().unwrap();
+        assert_eq!((l.idle_deadline(), l.deadline()), (Some(1300), 1300));
+        assert_eq!(next_deadline(&c).unwrap(), Some(1300));
+        // Using Studio pushes it back; another agent's use does not.
+        assert!(touch(&c, 5, 1200).unwrap());
+        assert!(!touch(&c, 6, 1250).unwrap());
+        assert!(reap(&c, 1300, &w.alive()).unwrap().is_empty());
+        // Still capped by the lifetime.
+        assert!(touch(&c, 5, 1800).unwrap());
+        assert_eq!(get(&c, Resource::Studio).unwrap().unwrap().deadline(), 1900);
+        assert!(touch(&c, 5, 1250).unwrap());
+        let r = reap(&c, 1550, &w.alive()).unwrap();
+        assert_eq!(r[0].reason, ReapReason::Idle);
+        assert!(get(&c, Resource::Studio).unwrap().is_none());
+        // idle_s 0: only the lifetime counts.
+        rq.idle_s = 0;
+        try_acquire(&c, &rq, 2000, &w.alive()).unwrap();
+        assert!(reap(&c, 2800, &w.alive()).unwrap().is_empty());
+        assert!(is_studio_tool("mcp__roblox-studio__run_code"));
+        assert!(is_studio_tool("mcp__rovibe__studio_switch"));
+        assert!(!is_studio_tool("mcp__rovibe__assets_search"));
+        assert!(!is_studio_tool("Bash"));
     }
 
     #[test]

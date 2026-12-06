@@ -358,6 +358,13 @@ const NEEDS_YOU: [&str; 5] = [
     "elicitation_url_dialog",
 ];
 
+/// Claude Code matcher of the tool calls that use Roblox Studio (see `locks::is_studio_tool`).
+pub const STUDIO_TOOLS: &str = "^mcp__.*[sS]tudio";
+
+/// A Studio call that started is "in use" this long, so a long call is not mistaken for idleness
+/// (its end sets the real time).
+const STUDIO_CALL_GRACE_S: i64 = 15 * 60;
+
 /// What a hook did: the agent after the change and, when the user should hear about it, a message.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HookEffect {
@@ -481,6 +488,21 @@ pub fn apply_hook(
             None => return Ok(None),
         },
     };
+    let event = input["hook_event_name"].as_str().unwrap_or_default();
+    if input["tool_name"]
+        .as_str()
+        .is_some_and(crate::locks::is_studio_tool)
+    {
+        match event {
+            "PreToolUse" => {
+                crate::locks::touch(conn, a.id, at + STUDIO_CALL_GRACE_S)?;
+            }
+            "PostToolUse" | "PostToolUseFailure" => {
+                crate::locks::touch(conn, a.id, at)?;
+            }
+            _ => {}
+        }
+    }
     let Some((c, notify)) = change_for_hook(&a, input) else {
         return Ok(None);
     };
@@ -569,7 +591,7 @@ pub fn guard_hook(cfg: &Config, rovibe: &Path) -> Value {
 /// started it and pre-forks spare sessions with it, so another session could inherit it.
 /// RoVibe tools an agent may call without asking: they read, or write only to the game memory and the
 /// agent's own state. Locks, `studio_switch` and asset changes still ask (permission mode permitting).
-pub const ROVIBE_ALLOWED: [&str; 11] = [
+pub const ROVIBE_ALLOWED: [&str; 16] = [
     "game_list",
     "game_show",
     "lock_status",
@@ -581,6 +603,11 @@ pub const ROVIBE_ALLOWED: [&str; 11] = [
     "memory_related",
     "memory_write",
     "stats_summary",
+    "blender_scene",
+    "blender_render",
+    "blender_view_asset",
+    "blender_import",
+    "blender_reset",
 ];
 
 pub fn session_settings(
@@ -628,7 +655,8 @@ pub fn session_settings(
             "Stop": quick(None),
             "StopFailure": quick(None),
             "SessionEnd": sync,
-            "PreToolUse": [guard],
+            // Studio calls keep the agent's studio lock from being released as unused.
+            "PreToolUse": [guard, quick(Some(STUDIO_TOOLS))[0].clone()],
         }
     })
 }
@@ -772,7 +800,10 @@ fn brief(g: &Game, name: &str) -> String {
          folders and ids; take the `studio` lock before any Roblox Studio call and the `gpu` lock before \
          GPU-heavy generation, and release them when done; search the asset library (assets_search) before \
          making any sound, texture or model; search the game memory (memory_search) before building a system, \
-         and record what you built, where and why (memory_write) when you finish. Call the tool mcp__rovibe__agent_status (state waiting + note) when you are blocked on something only the \
+         and record what you built, where and why (memory_write) when you finish. To see a 3D model \
+         (an asset of the library or what you built), use RoVibe's shared headless Blender: blender_view_asset \
+         for a library asset, blender_run then blender_render for your own scene; the images come back to you \
+         and the user sees them on RoVibe's Blender page. Call the tool mcp__rovibe__agent_status (state waiting + note) when you are blocked on something only the \
          user can do. Never publish to players.",
         g.name, g.slug
     )
@@ -854,6 +885,12 @@ pub fn claude_bin() -> String {
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "claude".into())
+}
+
+/// Whether RoVibe sees this agent's tool calls (Claude Code hooks): only then can its studio lock be
+/// released for lack of use, since other CLIs call Studio without RoVibe knowing.
+pub fn has_hooks(backend: &str) -> bool {
+    matches!(backend, "claude-bg" | "tmux")
 }
 
 /// True for agents that run in a tmux session (every backend but Claude Code's background sessions).
@@ -1717,6 +1754,52 @@ mod tests {
         assert_eq!(resolve(&conn, &format!("#{}", a.id)).unwrap().id, a.id);
         assert_eq!(resolve(&conn, "s-1").unwrap().id, a.id);
         assert!(find(&conn, "nobody").unwrap().is_none());
+    }
+
+    #[test]
+    fn studio_calls_keep_the_studio_lock() {
+        let (conn, _, g, _d) = setup();
+        let a = agent(&conn, &g);
+        let h = crate::locks::Holder {
+            label: "agent:x".into(),
+            agent_id: Some(a.id),
+            owner: crate::procs::ProcId {
+                pid: 1,
+                starttime: 1,
+            },
+        };
+        let rq = crate::locks::Request {
+            resource: crate::locks::Resource::Studio,
+            holder: &h,
+            game_id: None,
+            ttl_s: 3600,
+            max_hold_s: 3600,
+            idle_s: 300,
+        };
+        crate::locks::try_acquire(&conn, &rq, 100, &|_| true).unwrap();
+        let deadline = || {
+            crate::locks::get(&conn, crate::locks::Resource::Studio)
+                .unwrap()
+                .unwrap()
+                .deadline()
+        };
+        assert_eq!(deadline(), 400);
+        let call = |ev: &str, tool: &str, at: i64| {
+            apply_hook(
+                &conn,
+                &json!({"hook_event_name": ev, "tool_name": tool}),
+                Some(a.id),
+                at,
+            )
+            .unwrap();
+        };
+        call("PostToolUse", "Bash", 350);
+        assert_eq!(deadline(), 400);
+        // A long Studio call is in use until it ends.
+        call("PreToolUse", "mcp__roblox-studio__run_code", 350);
+        assert!(deadline() > 1000);
+        call("PostToolUse", "mcp__roblox-studio__run_code", 380);
+        assert_eq!(deadline(), 680);
     }
 
     #[test]

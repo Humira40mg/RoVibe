@@ -44,6 +44,9 @@ pub struct Config {
     #[serde(default)]
     pub voice: VoiceSettings,
 
+    #[serde(default)]
+    pub blender: BlenderSettings,
+
     #[serde(default, rename = "mcp_server", skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<McpServerEntry>,
 }
@@ -441,6 +444,9 @@ pub struct LockSettings {
     pub max_hold_min: i64,
     /// Seconds between SIGTERM and SIGKILL when Studio is closed on expiry.
     pub studio_grace_s: u64,
+    /// An agent's studio lock is released after this many minutes without a Studio tool call (0: off),
+    /// so a forgotten lock does not block the other agents. Studio stays open; the work is saved.
+    pub studio_idle_min: i64,
 }
 
 impl Default for LockSettings {
@@ -449,6 +455,7 @@ impl Default for LockSettings {
             default_ttl_min: 15,
             max_hold_min: 60,
             studio_grace_s: 15,
+            studio_idle_min: 5,
         }
     }
 }
@@ -642,6 +649,34 @@ impl Default for BackupSettings {
     }
 }
 
+/// RoVibe's headless Blender (docs/BLENDER.md); the program is `[assets] blender`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct BlenderSettings {
+    /// Start it with the window.
+    pub autostart: bool,
+    /// Stop it after this many minutes without a request (0: never). The open window keeps it alive.
+    pub idle_minutes: u64,
+    /// Render engine for previews: `eevee`, `workbench` (fast, flat) or `cycles` (slow).
+    pub engine: String,
+    /// Size of rendered images, in pixels (square).
+    pub size: u32,
+    /// Renders kept per scene.
+    pub keep_renders: usize,
+}
+
+impl Default for BlenderSettings {
+    fn default() -> Self {
+        BlenderSettings {
+            autostart: true,
+            idle_minutes: 30,
+            engine: "eevee".into(),
+            size: 640,
+            keep_renders: 30,
+        }
+    }
+}
+
 /// Optional local push-to-talk with whisper.cpp (docs/VOICE.md). Off by default.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -724,6 +759,12 @@ impl Config {
                     );
                 }
             }
+        }
+        if !["eevee", "workbench", "cycles"].contains(&self.blender.engine.as_str()) {
+            bail!(
+                "blender.engine « {} » is not one of eevee, workbench, cycles",
+                self.blender.engine
+            );
         }
         if self.agents.cli != "claude" && self.agents.profile(&self.agents.cli).is_none() {
             bail!(

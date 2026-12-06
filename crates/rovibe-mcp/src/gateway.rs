@@ -315,6 +315,7 @@ impl Gw {
                     game_id: None,
                     ttl_s: c.config.locks.default_ttl_min * 60,
                     max_hold_s: c.config.locks.max_hold_min * 60,
+                    idle_s: 0,
                 };
                 locks::try_acquire(&c.db, &req, now(), &|p| p.is_alive())
                     .map_err(|e| format!("{e:#}"))?

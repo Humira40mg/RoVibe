@@ -37,7 +37,8 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 5 (game memory), 6 (stats) and 7 (finishing):
 - environments, game registry, SQLite with migrations, the `rovibe` CLI (`--json` everywhere), the window with its
   layout, command palette and embedded terminals;
-- Studio and GPU locks shared by agents (FIFO queue, expiry, hard cap, freed when the agent's session ends),
+- Studio and GPU locks shared by agents (FIFO queue, expiry, hard cap, freed when the agent's session ends or
+  stops using Studio for a few minutes),
   `studio switch` to open a game's world, a scratch copy or the cloud place, world backups and size checks;
 - import of places built directly in Studio as Luau/Rojo projects, with per-game language (Luau or roblox-ts) and
   the matching agent skill;
@@ -55,6 +56,9 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 - stats: daily Open Cloud analytics kept in SQLite (fetched by the window, `rovibe stats fetch` or a daily timer),
   API keys in the desktop keyring, a Stats page with tiles, annotated charts, funnels and a comparison of all games,
   the `stats_summary` tool for agents, and the RoVibe Stats module (Luau or roblox-ts) with its agent skill;
+- a shared headless Blender: agents model and render in their own scene and see the images, a Blender page in the
+  window shows every render and turns around library models ("View in 3D" on the Assets page); it starts with the
+  window and stops when idle ([`docs/BLENDER.md`](docs/BLENDER.md));
 - cloud actions (optional `agent-cloud` key): agents run Luau tests on the place in the cloud and manage game events,
   the icon and page thumbnails, each call approved by you ([`docs/CLOUD.md`](docs/CLOUD.md));
 - publishing: agents upload *saved* versions only (`rovibe publish-saved`, MCP `publish_saved`); publishing to

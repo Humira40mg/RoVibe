@@ -7,6 +7,7 @@
 mod add_game;
 mod app;
 mod assets_page;
+mod blender_page;
 mod dialogs;
 mod game_edit;
 mod mcp_page;

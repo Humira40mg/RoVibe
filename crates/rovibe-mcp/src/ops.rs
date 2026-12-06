@@ -45,16 +45,27 @@ pub struct AcquireArgs {
 
 /// Takes a lock, waiting in the FIFO queue up to `wait`. Arms the expiry timer on success.
 pub async fn acquire(ctx: &Mutex<Ctx>, a: AcquireArgs) -> anyhow::Result<Acquire> {
-    let (game_id, ttl_s, max_hold_s) = {
+    let (game_id, ttl_s, max_hold_s, idle_s) = {
         let c = lock_ctx(ctx)?;
         let game_id = match &a.game {
             Some(k) => Some(games::get(&c.db, k)?.id),
             None => None,
         };
+        // Released when unused only for agents whose Studio calls RoVibe sees (Claude Code hooks).
+        let watched = a.resource == Resource::Studio
+            && a.holder.agent_id.is_some_and(|id| {
+                rovibe_core::agents::get(&c.db, id)
+                    .is_ok_and(|ag| rovibe_core::agents::has_hooks(&ag.backend))
+            });
         (
             game_id,
             a.ttl_s.unwrap_or(c.config.locks.default_ttl_min * 60),
             c.config.locks.max_hold_min * 60,
+            if watched {
+                c.config.locks.studio_idle_min.max(0) * 60
+            } else {
+                0
+            },
         )
     };
     let started = Instant::now();
@@ -68,6 +79,7 @@ pub async fn acquire(ctx: &Mutex<Ctx>, a: AcquireArgs) -> anyhow::Result<Acquire
                 game_id,
                 ttl_s,
                 max_hold_s,
+                idle_s,
             };
             locks::try_acquire(&c.db, &req, util::now(), &alive)?
         };
@@ -165,6 +177,16 @@ pub async fn reap(ctx: &Mutex<Ctx>) -> anyhow::Result<Vec<Reaped>> {
         locks::reap(&c.db, util::now(), &alive)?
     };
     run_effects(ctx, &reaped).await;
+    // A timer that fired at an idle deadline the agent pushed back (it used Studio since): wake again
+    // at the new one.
+    if let Ok(c) = lock_ctx(ctx) {
+        let now = util::now();
+        for l in locks::status(&c.db)?.locks {
+            if l.idle_s > 0 && l.deadline() > now {
+                let _ = locks::arm_timer(&c.db, &l, now, &rovibe_bin());
+            }
+        }
+    }
     Ok(reaped)
 }
 
@@ -176,6 +198,23 @@ pub async fn run_effects(ctx: &Mutex<Ctx>, reaped: &[Reaped]) {
     for r in reaped {
         locks::disarm_timer(&r.lock);
         match r.lock.resource {
+            Resource::Studio if r.reason == ReapReason::Idle => {
+                // Unused: freed for the next agent like a release (save + backup); Studio stays open.
+                let end = end_session(ctx, "idle").await;
+                if let Ok(c) = lock_ctx(ctx) {
+                    let _ = journal::log(
+                        &c.db,
+                        "system",
+                        r.lock.game_id,
+                        "studio.idle_release",
+                        &serde_json::json!({
+                            "holder": r.lock.holder_label,
+                            "idle_s": r.lock.idle_s,
+                            "saved": end.as_ref().ok().and_then(|e| e.as_ref()).map(|e| e.saves.iter().all(|s| s.ok)),
+                        }),
+                    );
+                }
+            }
             Resource::Studio => {
                 // Never close Studio without a successful save of everything open in it.
                 let (saved_ok, error) = match end_session(ctx, reason_str(r.reason)).await {
@@ -242,6 +281,7 @@ fn reason_str(r: ReapReason) -> &'static str {
         ReapReason::Expired => "expired",
         ReapReason::HardCap => "hard_cap",
         ReapReason::OwnerDead => "owner_dead",
+        ReapReason::Idle => "idle",
     }
 }
 

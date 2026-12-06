@@ -13,6 +13,7 @@ use rovibe_core::{Ctx, Paths, games, journal};
 mod agent_cmd;
 mod assets_cmd;
 mod backup_cmd;
+mod blender_cmd;
 mod cloud_cmd;
 mod daily_timer;
 mod locks_cmd;
@@ -66,6 +67,9 @@ enum Cmd {
     /// icon and thumbnails.
     #[command(subcommand)]
     Cloud(cloud_cmd::CloudCmd),
+    /// RoVibe's shared headless Blender: status, start/stop, run Python, render, view a library model.
+    #[command(subcommand)]
+    Blender(blender_cmd::BlenderCmd),
     /// Back up RoVibe's database, config and game memory (and, optionally, the asset libraries).
     #[command(subcommand)]
     Backup(backup_cmd::BackupCmd),
@@ -378,6 +382,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::Memory(c) => memory_cmd::memory_cmd(c, json),
         Cmd::Stats(c) => stats_cmd::stats_cmd(c, json),
         Cmd::Cloud(c) => cloud_cmd::cloud_cmd(c, json),
+        Cmd::Blender(c) => blender_cmd::blender_cmd(c, json),
         Cmd::Backup(c) => backup_cmd::backup_cmd(c, json),
         Cmd::Voice(c) => voice_cmd(c, json),
         Cmd::McpServers(c) => assets_cmd::servers_cmd(c, json),

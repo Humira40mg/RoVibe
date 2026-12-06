@@ -29,7 +29,8 @@ pub const INSTRUCTIONS: &str = "RoVibe: the user's Roblox control room. Use it t
 `studio` lock (lock_acquire) before any Studio MCP call and open your game with studio_switch, which returns the \
 studio_id to use; take the `gpu` lock before GPU-heavy generation. Renew a lock you still need (lock_renew) and \
 release it as soon as you are done (lock_release): locks expire, and Studio is saved and closed when the studio \
-lock expires. Before making any sound, music, voice, texture or model, search the asset library (assets_search): \
+lock expires; the studio lock is also released after a few minutes without a Studio call (Studio stays open), so \
+check you still hold it (lock_status) before going back to Studio after other work. Before making any sound, music, voice, texture or model, search the asset library (assets_search): \
 reuse what exists; register what you make (assets_register) and record Roblox ids after uploads \
 (assets_mark_uploaded). Each game has a memory (Markdown notes on its systems, modules, decisions and lessons): \
 search it (memory_search) before building a system, since another game may already have one to reuse, and when you \
@@ -37,7 +38,11 @@ finish something worth knowing, record what you built, where and why (memory_wri
 log new events through the game's RoVibe Stats module (rovibe-stats skill). When RoVibe started you as an \
 agent, report with agent_status when you need the user. To put your work on Roblox, publish_saved uploads a \
 Saved version of the game's world (players do not get it); you can never publish to players: tell the user it \
-is ready and they publish from RoVibe. When the user added an `agent-cloud` key, cloud_luau_run tests server code \
+is ready and they publish from RoVibe. 3D: RoVibe runs a headless Blender you can drive \
+(blender_run, blender_import, blender_export) and SEE (blender_render returns images; blender_view_asset shows \
+any 3D model of the asset library). You cannot see a 3D file by reading it: to look at a model, view it through \
+RoVibe's Blender (the user sees the same renders on RoVibe's Blender page), instead of guessing from names or numbers. When the user \
+added an `agent-cloud` key, cloud_luau_run tests server code \
 on the real place in the cloud, cloud_event_* manage the game's events and cloud_thumbnail*/cloud_icon_set its \
 page images; each such call is approved by the user.";
 
@@ -179,6 +184,51 @@ pub struct PublishSavedArgs {
     pub game: Option<String>,
     /// A .rbxl or .rbxlx file; defaults to the game's world file.
     pub file: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BlenderRunArgs {
+    /// Python run in your own scene of RoVibe's Blender: `bpy`, `scene` (your scene), `Vector` and `math` are
+    /// defined; operators act on your scene. Print what you want back, or set `result`.
+    pub code: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema, Default)]
+pub struct BlenderRenderArgs {
+    /// Views: iso (default), front, back, right, left, top, iso_back, or camera (the scene's own camera).
+    pub views: Option<Vec<String>>,
+    /// Image size in pixels (square; default from the config, 640).
+    pub size: Option<u32>,
+    /// eevee (default), workbench (fast, flat colours) or cycles (slow).
+    pub engine: Option<String>,
+    /// Exact camera direction instead of a named view: azimuth in degrees (0 = from +X, 90 = from +Y)…
+    pub yaw: Option<f64>,
+    /// …and elevation in degrees (0 = level, 90 = from above).
+    pub pitch: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BlenderImportArgs {
+    /// A model file (.fbx, .obj, .glb, .gltf, .stl, .dae, .usd, .blend)…
+    pub file: Option<String>,
+    /// …or a library asset id (assets_search) to bring into your scene.
+    pub asset_id: Option<i64>,
+    /// Empty your scene first.
+    pub clear: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BlenderExportArgs {
+    /// Absolute path of the file to write: .glb, .gltf, .fbx, .obj or .blend (your scene only).
+    pub file: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BlenderViewAssetArgs {
+    /// Library asset id (from assets_search) of a 3D model.
+    pub asset_id: i64,
+    /// Views (default iso and front): iso, front, back, right, left, top, iso_back.
+    pub views: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -388,6 +438,36 @@ fn event_input(a: &CloudEventArgs) -> rovibe_core::cloud::EventInput {
     }
 }
 
+/// This agent's scene in RoVibe's Blender.
+fn blender_scene_name() -> String {
+    std::env::var("ROVIBE_AGENT")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "shared".into())
+}
+
+/// Renders as MCP content: a line per image, then the images themselves (so the model sees them).
+fn render_result(
+    renders: &[rovibe_core::blender::Render],
+) -> Result<rmcp::model::CallToolResult, String> {
+    use base64::Engine;
+    let mut content = vec![rmcp::model::ContentBlock::text(
+        renders
+            .iter()
+            .map(|r| format!("{} view, {}: {}", r.view, r.engine, r.file.display()))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )];
+    for r in renders {
+        let bytes = std::fs::read(&r.file).map_err(|e| format!("{}: {e}", r.file.display()))?;
+        content.push(rmcp::model::ContentBlock::image(
+            base64::engine::general_purpose::STANDARD.encode(bytes),
+            "image/png",
+        ));
+    }
+    Ok(rmcp::model::CallToolResult::success(content))
+}
+
 /// What an Open Cloud call needs: the key, the game and its ids.
 struct CloudCall {
     api: rovibe_core::cloud::Api,
@@ -397,6 +477,22 @@ struct CloudCall {
 }
 
 impl RovibeServer {
+    fn cfg_paths(&self) -> Result<(rovibe_core::Config, rovibe_core::Paths), String> {
+        let ctx = self
+            .ctx
+            .lock()
+            .map_err(|_| "internal lock poisoned".to_string())?;
+        Ok((ctx.config.clone(), ctx.paths.clone()))
+    }
+
+    fn asset_file(&self, id: i64) -> Result<std::path::PathBuf, String> {
+        let ctx = self
+            .ctx
+            .lock()
+            .map_err(|_| "internal lock poisoned".to_string())?;
+        rovibe_core::blender::model_file(&ctx.db, id).map_err(err)
+    }
+
     fn cloud(&self, game: Option<String>) -> Result<CloudCall, String> {
         let (paths, g) = {
             let ctx = self
@@ -480,7 +576,9 @@ impl RovibeServer {
 
     #[tool(
         description = "Take the `studio` or `gpu` lock. Answers outcome acquired / already_held / queued (with your position). \
-Set wait_seconds to wait in the queue. Take `studio` before any Studio MCP call; renew it while you work, release it when done."
+Set wait_seconds to wait in the queue. Take `studio` before any Studio MCP call; renew it while you work, release it when done. \
+An agent's `studio` lock is also released (work saved, Studio left open) after a few minutes without a Studio call \
+(`idle_s` in the answer), so other agents are not blocked: take it again before your next Studio call."
     )]
     async fn lock_acquire(
         &self,
@@ -563,7 +661,9 @@ Whatever was open is saved first (never published) and closed; if it cannot be s
 
     #[tool(
         description = "Search the asset library (sounds, music, voices, textures, images, models) before making anything new. \
-Returns the best matches with their file, previews, duration, Roblox ids and `coverage` (share of your words found)."
+Returns the best matches with their file, previews, duration, Roblox ids and `coverage` (share of your words found). \
+A model's previews are small still images: to really see a 3D model, call blender_view_asset with its id (models carry \
+`see_in_3d`)."
     )]
     fn assets_search(&self, Parameters(a): Parameters<AssetsSearchArgs>) -> Result<String, String> {
         let ctx = self
@@ -588,20 +688,25 @@ Returns the best matches with their file, previews, duration, Roblox ids and `co
             .iter()
             .map(|h| {
                 let x = &h.asset;
-                serde_json::json!({
+                let mut row = serde_json::json!({
                     "id": x.id, "kind": x.kind, "name": x.name, "description": x.description,
                     "file": x.file_path, "previews": x.preview_paths, "duration_ms": x.duration_ms,
                     "style": x.style, "games": x.games,
                     "roblox_asset_ids": x.uploads.iter().map(|u| u.roblox_asset_id).collect::<Vec<_>>(),
                     "coverage": (h.coverage * 100.0).round() / 100.0,
-                })
+                });
+                if rovibe_core::blender::is_model(std::path::Path::new(&x.file_path)) {
+                    row["see_in_3d"] = serde_json::json!(format!("blender_view_asset {{\"asset_id\": {}}}", x.id));
+                }
+                row
             })
             .collect();
         to_text(&rows)
     }
 
     #[tool(
-        description = "Full record of one asset: file, previews, metadata, how it was made, games, Roblox uploads, and the memory notes that use it."
+        description = "Full record of one asset: file, previews, metadata, how it was made, games, Roblox uploads, and the memory notes that use it. \
+For a 3D model, blender_view_asset shows it to you."
     )]
     fn assets_get(&self, Parameters(a): Parameters<AssetIdArgs>) -> Result<String, String> {
         let ctx = self
@@ -613,6 +718,10 @@ Returns the best matches with their file, previews, duration, Roblox ids and `co
         v["memory_notes"] =
             serde_json::to_value(memory::notes_using_asset(&ctx.db, a.id).unwrap_or_default())
                 .map_err(|e| e.to_string())?;
+        if rovibe_core::blender::is_model(std::path::Path::new(&asset.file_path)) {
+            v["see_in_3d"] =
+                serde_json::json!(format!("blender_view_asset {{\"asset_id\": {}}}", a.id));
+        }
         to_text(&v)
     }
 
@@ -1168,6 +1277,143 @@ id. Players see it at once: show it to the user first. Needs the `agent-cloud` k
             serde_json::json!({ "icon": path, "file": file }),
         );
         Ok(format!("icon set to {path}"))
+    }
+
+    #[tool(
+        description = "Run Blender Python in your own scene of RoVibe's headless Blender (started on demand; \
+other agents have their own scenes). `bpy`, `scene`, `Vector`, `math` are defined; print what you want back or \
+set `result`. Use it to model, edit materials, rig or check a model, then blender_render to SEE the result."
+    )]
+    async fn blender_run(
+        &self,
+        Parameters(a): Parameters<BlenderRunArgs>,
+    ) -> Result<String, String> {
+        let (cfg, paths) = self.cfg_paths()?;
+        let scene = blender_scene_name();
+        let v = blocking(move || rovibe_core::blender::exec(&cfg, &paths, &scene, &a.code)).await?;
+        let mut out = v["output"].as_str().unwrap_or("").to_string();
+        if let Some(r) = v["result"].as_str() {
+            out.push_str(&format!("\nresult = {r}"));
+        }
+        Ok(if out.trim().is_empty() {
+            "done (no output)".into()
+        } else {
+            out
+        })
+    }
+
+    #[tool(
+        description = "What is in your scene of RoVibe's Blender: objects with type, location, rotation, scale, \
+dimensions, polygons and materials."
+    )]
+    async fn blender_scene(&self) -> Result<String, String> {
+        let (cfg, paths) = self.cfg_paths()?;
+        let scene = blender_scene_name();
+        let v = blocking(move || rovibe_core::blender::info(&cfg, &paths, &scene)).await?;
+        to_text(&v)
+    }
+
+    #[tool(
+        description = "Render your scene of RoVibe's Blender and SEE it: returns the images. Views are framed on \
+your objects (iso by default; front, back, right, left, top, iso_back, or camera), or give yaw/pitch. The user \
+sees the same renders on RoVibe's Blender page. Render after each meaningful change instead of guessing."
+    )]
+    async fn blender_render(
+        &self,
+        Parameters(a): Parameters<BlenderRenderArgs>,
+    ) -> Result<rmcp::model::CallToolResult, String> {
+        let (cfg, paths) = self.cfg_paths()?;
+        let scene = blender_scene_name();
+        let views = a.views.unwrap_or_default();
+        let yp = match (a.yaw, a.pitch) {
+            (None, None) => None,
+            (y, p) => Some((y.unwrap_or(-45.0), p.unwrap_or(30.0))),
+        };
+        let r = blocking(move || {
+            let r = rovibe_core::blender::render(
+                &cfg,
+                &paths,
+                &scene,
+                &views,
+                a.size,
+                a.engine.as_deref(),
+                yp,
+            )?;
+            rovibe_core::blender::prune_renders(&paths, cfg.blender.keep_renders);
+            Ok(r)
+        })
+        .await?;
+        render_result(&r)
+    }
+
+    #[tool(
+        description = "LOOK at a 3D model of the asset library: RoVibe's Blender renders it alone and returns the \
+images (iso and front by default). Use it before reusing a model, to check it is the right one, and after \
+registering one. Does not touch your own scene."
+    )]
+    async fn blender_view_asset(
+        &self,
+        Parameters(a): Parameters<BlenderViewAssetArgs>,
+    ) -> Result<rmcp::model::CallToolResult, String> {
+        let file = self.asset_file(a.asset_id)?;
+        let (cfg, paths) = self.cfg_paths()?;
+        let scene = format!("{}-asset", blender_scene_name());
+        let views = a
+            .views
+            .unwrap_or_else(|| vec!["iso".into(), "front".into()]);
+        let r = blocking(move || {
+            rovibe_core::blender::import(&cfg, &paths, &scene, &file, true)?;
+            let r = rovibe_core::blender::render(&cfg, &paths, &scene, &views, None, None, None)?;
+            rovibe_core::blender::prune_renders(&paths, cfg.blender.keep_renders);
+            Ok(r)
+        })
+        .await?;
+        render_result(&r)
+    }
+
+    #[tool(
+        description = "Bring a model file or a library asset (asset_id) into your scene of RoVibe's Blender \
+(clear: empty the scene first). Returns the new objects."
+    )]
+    async fn blender_import(
+        &self,
+        Parameters(a): Parameters<BlenderImportArgs>,
+    ) -> Result<String, String> {
+        let file = match (a.file, a.asset_id) {
+            (Some(f), _) => rovibe_core::util::expand_tilde(&f),
+            (None, Some(id)) => self.asset_file(id)?,
+            (None, None) => return Err("give file or asset_id".into()),
+        };
+        let (cfg, paths) = self.cfg_paths()?;
+        let scene = blender_scene_name();
+        let clear = a.clear.unwrap_or(false);
+        let objs =
+            blocking(move || rovibe_core::blender::import(&cfg, &paths, &scene, &file, clear))
+                .await?;
+        to_text(&serde_json::json!({ "imported": objs }))
+    }
+
+    #[tool(
+        description = "Save your scene of RoVibe's Blender to a file: .glb/.gltf (Roblox imports these), .fbx, \
+.obj or .blend. Then register it with assets_register."
+    )]
+    async fn blender_export(
+        &self,
+        Parameters(a): Parameters<BlenderExportArgs>,
+    ) -> Result<String, String> {
+        let (cfg, paths) = self.cfg_paths()?;
+        let scene = blender_scene_name();
+        let file = rovibe_core::util::expand_tilde(&a.file);
+        let v = blocking(move || rovibe_core::blender::export(&cfg, &paths, &scene, &file)).await?;
+        to_text(&v)
+    }
+
+    #[tool(description = "Empty your scene of RoVibe's Blender.")]
+    async fn blender_reset(&self) -> Result<String, String> {
+        let (cfg, paths) = self.cfg_paths()?;
+        let scene = blender_scene_name();
+        blocking(move || rovibe_core::blender::reset(&cfg, &paths, &scene)).await?;
+        Ok("scene emptied".into())
     }
 
     #[tool(

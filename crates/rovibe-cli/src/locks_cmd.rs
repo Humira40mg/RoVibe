@@ -202,7 +202,7 @@ pub fn lock_cmd(c: LockCmd, json: bool) -> anyhow::Result<()> {
                 Acquire::Queued { position, held_by } => {
                     let by = held_by
                         .map(|l| {
-                            format!("held by {} ({} left)", l.holder_label, left(l.expires_at))
+                            format!("held by {} ({} left)", l.holder_label, left(l.deadline()))
                         })
                         .unwrap_or_else(|| "free, but others are first in line".into());
                     bail!("{resource} is {by}; you would be #{position} in the queue (use --wait)");
@@ -253,12 +253,18 @@ pub fn lock_cmd(c: LockCmd, json: bool) -> anyhow::Result<()> {
             for r in Resource::ALL {
                 match s.locks.iter().find(|l| l.resource == r) {
                     Some(l) => println!(
-                        "{:<7} {} — {} left (until {} UTC, cap {} UTC), pid {}",
+                        "{:<7} {} — {} left (until {} UTC, cap {} UTC{}), pid {}",
                         r.as_str(),
                         l.holder_label,
-                        left(l.expires_at),
+                        left(l.deadline()),
                         fmt_time(l.expires_at),
                         fmt_time(l.max_until),
+                        l.idle_deadline()
+                            .map(|d| format!(
+                                ", released at {} UTC unless Studio is used",
+                                fmt_time(d)
+                            ))
+                            .unwrap_or_default(),
                         l.owner_pid
                     ),
                     None => println!("{:<7} free", r.as_str()),

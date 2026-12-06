@@ -184,11 +184,16 @@ impl StudioPage {
                     let game = game_name(l.game_id)
                         .map(|g| format!(" · {g}"))
                         .unwrap_or_default();
+                    let idle = l
+                        .idle_deadline()
+                        .filter(|d| *d < l.expires_at)
+                        .map(|d| format!(", freed at {} if Studio stays unused", clock(d)))
+                        .unwrap_or_default();
                     row.set_subtitle(&format!(
-                        "{}{}{game} · {} (until {}, hard cap {})",
+                        "{}{}{game} · {} (until {}, hard cap {}{idle})",
                         l.holder_label,
                         if mine { " (this window)" } else { "" },
-                        mins_left(l.expires_at),
+                        mins_left(l.deadline()),
                         clock(l.expires_at),
                         clock(l.max_until)
                     ));

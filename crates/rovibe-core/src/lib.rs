@@ -4,6 +4,7 @@
 pub mod agents;
 pub mod assets;
 pub mod backup;
+pub mod blender;
 pub mod claude_mcp;
 pub mod cloud;
 pub mod config;

@@ -18,7 +18,7 @@ use crate::dialogs::Shared;
 use crate::studio_page::run_rovibe;
 
 /// Decodes one of RoVibe's preview PNGs into a texture, at most `max_w`×`max_h` (0: full size).
-fn load_texture(path: &Path, max_w: u32, max_h: u32) -> Option<gdk::Texture> {
+pub(crate) fn load_texture(path: &Path, max_w: u32, max_h: u32) -> Option<gdk::Texture> {
     let mut img = image::open(path).ok()?;
     if max_w > 0 && (img.width() > max_w || img.height() > max_h) {
         img = img.thumbnail(max_w, max_h);
@@ -145,6 +145,9 @@ fn external_player_cmd() -> Option<&'static str> {
         .find(|p| rovibe_core::util::find_program(p).is_some())
 }
 
+/// Opens a model file on the Blender page.
+pub type OpenModel = Rc<dyn Fn(PathBuf)>;
+
 pub struct AssetsPage {
     pub root: gtk::Widget,
     ctx: Shared,
@@ -161,6 +164,8 @@ pub struct AssetsPage {
     stale: std::cell::Cell<bool>,
     /// Keeps the sound of the detail pane alive (and stops it when another asset is shown).
     media: RefCell<Option<gtk::MediaFile>>,
+    /// Opens a model on the Blender page (set by the window).
+    view_3d: RefCell<Option<OpenModel>>,
 }
 
 impl AssetsPage {
@@ -315,6 +320,7 @@ impl AssetsPage {
             thumbs,
             stale: std::cell::Cell::new(true),
             media: RefCell::new(None),
+            view_3d: RefCell::new(None),
         });
         let p = page.clone();
         page.root.connect_map(move |_| {
@@ -428,6 +434,10 @@ impl AssetsPage {
         self.detail.append(&s);
     }
 
+    pub fn set_view_3d(&self, f: OpenModel) {
+        *self.view_3d.borrow_mut() = Some(f);
+    }
+
     fn show_selected(self: &Rc<Self>) {
         let Some(a) = self.selected() else {
             self.show_empty_detail();
@@ -452,6 +462,19 @@ impl AssetsPage {
         sub.add_css_class("dim-label");
         sub.set_xalign(0.0);
         d.append(&sub);
+
+        let file = expand_tilde(&a.file_path);
+        if rovibe_core::blender::is_model(&file) && file.is_file() {
+            if let Some(open) = self.view_3d.borrow().clone() {
+                let b = gtk::Button::with_label("View in 3D");
+                b.set_tooltip_text(Some(
+                    "Open it in RoVibe's Blender: turn around it, render other views",
+                ));
+                b.set_halign(gtk::Align::Start);
+                b.connect_clicked(move |_| open(file.clone()));
+                d.append(&b);
+            }
+        }
 
         if is_audio(&a.kind) && Path::new(&a.file_path).exists() {
             if gst_playbin_available() {

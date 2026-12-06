@@ -14,6 +14,7 @@ use gtk::{gio, glib};
 use rovibe_core::{Ctx, games};
 
 use crate::assets_page::AssetsPage;
+use crate::blender_page::BlenderPage;
 use crate::dialogs::{self, Shared};
 use crate::mcp_page::McpPage;
 use crate::memory_page::MemoryPage;
@@ -59,6 +60,7 @@ pub struct App {
     memory: Rc<MemoryPage>,
     stats: Rc<StatsPage>,
     mcp: Rc<McpPage>,
+    blender: Rc<BlenderPage>,
     /// Library state shown by the Assets page (count, last change), to reload it only when it changed.
     assets_sig: Cell<(i64, i64, i64)>,
     /// A refresh is already scheduled (debounce of database change events, or the minute tick).
@@ -73,13 +75,14 @@ pub struct App {
     _db_monitors: Vec<gio::FileMonitor>,
 }
 
-const PAGES: [(&str, &str, &str); 6] = [
+const PAGES: [(&str, &str, &str); 7] = [
     ("agents", "Agents", "utilities-terminal-symbolic"),
     ("assets", "Assets", "folder-pictures-symbolic"),
     ("memory", "Memory", "x-office-document-symbolic"),
     ("stats", "Stats", "x-office-spreadsheet-symbolic"),
     ("studio", "Studio & locks", "system-lock-screen-symbolic"),
     ("mcp", "MCP Control", "network-server-symbolic"),
+    ("blender", "Blender", "applications-graphics-symbolic"),
 ];
 
 // French AZERTY keyboards type digits with Shift: register the unshifted symbols too.
@@ -205,6 +208,24 @@ impl App {
                 }
             }),
         );
+        let cell = app_cell.clone();
+        let blender = BlenderPage::new(
+            ctx.clone(),
+            Rc::new(move |m: &str| {
+                if let Some(app) = cell.borrow().upgrade() {
+                    app.toast(m);
+                }
+            }),
+        );
+        {
+            let cell = app_cell.clone();
+            assets.set_view_3d(Rc::new(move |f: std::path::PathBuf| {
+                if let Some(app) = cell.borrow().upgrade() {
+                    app.stack.set_visible_child_name("blender");
+                    app.blender.view_file(f);
+                }
+            }));
+        }
         for (i, (name, title, icon)) in PAGES.iter().enumerate() {
             let child: gtk::Widget = if i == 0 {
                 agents_stack.clone().upcast()
@@ -216,6 +237,8 @@ impl App {
                 memory.root.clone()
             } else if *name == "stats" {
                 stats.root.clone()
+            } else if *name == "blender" {
+                blender.root.clone()
             } else {
                 mcp.root.clone()
             };
@@ -378,6 +401,7 @@ impl App {
             memory,
             stats,
             mcp,
+            blender,
             assets_sig: Cell::new((-1, -1, -1)),
             refresh_pending: Cell::new(false),
             tick_pending: Cell::new(false),
@@ -438,6 +462,11 @@ impl App {
             a.memory.open_note(&n);
         }
         a.stats.maybe_auto_fetch();
+        crate::blender_page::autostart(&a.ctx);
+        if let Ok(f) = std::env::var("ROVIBE_BLENDER_VIEW") {
+            a.stack.set_visible_child_name("blender");
+            a.blender.view_file(f.into());
+        }
         if std::env::var_os("ROVIBE_TILED").is_some() {
             a.tile_button.set_active(true);
         }
@@ -1534,7 +1563,9 @@ impl App {
         let holder = |res: &str| -> String {
             ctx.db
                 .query_row(
-                    "SELECT holder_label, expires_at FROM lock WHERE resource = ?1",
+                    "SELECT holder_label, MIN(expires_at, CASE WHEN idle_s > 0 \
+                     THEN COALESCE(last_used_at, acquired_at) + idle_s ELSE expires_at END) \
+                     FROM lock WHERE resource = ?1",
                     [res],
                     |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
                 )
@@ -1596,7 +1627,7 @@ impl App {
             let needs = st.as_ref().is_some_and(|s| {
                 s.locks
                     .iter()
-                    .any(|l| now >= l.expires_at || !l.owner().is_alive())
+                    .any(|l| now >= l.deadline() || !l.owner().is_alive())
             });
             (any, needs)
         };

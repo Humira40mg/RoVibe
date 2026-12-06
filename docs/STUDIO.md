@@ -14,6 +14,19 @@ Rules: FIFO queue; lifetime renewed by the holder; hard cap (60 min by default) 
 is a process (pid and start time), so a lock whose owner is gone is freed at the next call, by the window, or by
 the transient systemd user timer armed for its deadline (`rovibe lock reap`).
 
+**Unused studio lock.** An agent's studio lock is also released after `[locks] studio_idle_min` minutes (default 5,
+`0` turns it off) without a Studio tool call by that agent, so a forgotten lock does not block the others. It ends
+like a release: the open place is saved and the world backed up, and Studio stays open for the next agent. RoVibe
+sees Studio calls through Claude Code's hooks (any tool of an MCP server whose name contains "studio", and
+RoVibe's `studio_*` tools; a call that is still running counts as use), so this applies to Claude Code agents only:
+locks taken by other agent CLIs or by you only expire. `rovibe lock status` and the Studio page show when an unused
+lock will be freed.
+
+```toml
+[locks]
+studio_idle_min = 5
+```
+
 **Studio is never closed with unsaved work**: if a save needs the user, the lock is freed but Studio stays open,
 and the journal says why.
 

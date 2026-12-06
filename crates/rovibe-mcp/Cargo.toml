@@ -13,6 +13,7 @@ rusqlite.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+base64 = "0.23"
 rmcp = { version = "3.12", default-features = false, features = ["server", "client", "macros", "transport-io", "transport-child-process"] }
 tokio = { version = "1", features = ["rt", "io-std", "macros", "process", "time"] }
 

@@ -52,7 +52,9 @@ An unknown game returns a tool error (`isError: true`) with a message telling th
 
 The owner of a lock taken through MCP is the agent's `rovibe mcp` process: it lives exactly as long as the Claude
 Code session, so a session that ends frees its locks. Locks expire after `ttl_minutes` (default 15) unless renewed,
-and never live past the hard cap (default 60 min after acquisition).
+and never live past the hard cap (default 60 min after acquisition). A Claude Code agent's `studio` lock is also
+released after `[locks] studio_idle_min` minutes (default 5) without a Studio tool call (Studio stays open, the place
+is saved); the lock then carries `idle_s` and `last_used_at`. See [STUDIO.md](STUDIO.md).
 
 ### `lock_acquire`
 
@@ -223,3 +225,24 @@ None of these is pre-allowed: Claude Code asks the user before each call. `game?
 | `cloud_thumbnail_add` | `file`, `alt_text?`, `position?` | Uploads an image and adds it to the thumbnails |
 | `cloud_thumbnails_set` | `assets` | Keeps only these images, in this order |
 | `cloud_icon_set` | `file?` or `asset?` | Sets the game icon |
+
+## Blender (RoVibe's headless Blender)
+
+One shared `blender -b` process, started on demand (or with the window) and stopped after `[blender] idle_minutes`
+without a request. Each agent works in its own scene (named after the agent), so agents never see each other's
+objects; requests run one at a time. Renders also appear on the window's Blender page. See [BLENDER.md](BLENDER.md).
+`blender_scene`, `blender_render`, `blender_view_asset`, `blender_import` and `blender_reset` are pre-allowed;
+`blender_run` and `blender_export` ask the user (permission mode permitting).
+
+| Tool | Arguments | Does |
+|---|---|---|
+| `blender_run` | `code` | Runs Blender Python in the agent's scene (`bpy`, `scene`, `Vector`, `math` defined); returns what it prints and `result` |
+| `blender_scene` | | Objects of the scene: type, transform, dimensions, polygons, materials |
+| `blender_render` | `views?`, `size?`, `engine?`, `yaw?`, `pitch?` | Renders the scene, framed on its objects, and returns the images (MCP image content) |
+| `blender_view_asset` | `asset_id`, `views?` | Renders a 3D model of the asset library alone (iso and front by default) and returns the images |
+| `blender_import` | `file?` or `asset_id?`, `clear?` | Imports a model (.fbx, .obj, .glb/.gltf, .stl, .dae, .usd, .blend) into the scene |
+| `blender_export` | `file` | Saves the scene as .glb/.gltf, .fbx, .obj or .blend |
+| `blender_reset` | | Empties the scene |
+
+Views: `iso` (default), `front`, `back`, `right`, `left`, `top`, `iso_back`, or `camera` (the scene's camera).
+`assets_search` and `assets_get` mark 3D models with `see_in_3d`, pointing agents to `blender_view_asset`.
