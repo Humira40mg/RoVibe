@@ -131,3 +131,18 @@ Timings: `game import-place` including the module map 0.52 s (39 module notes, 4
 against the 47 `require` lines of the source); a rescan with nothing changed 5 ms; `memory sync --rebuild` 13 ms;
 the `SessionStart` hook with its briefing 3.4 ms. A real haiku agent received the briefing as `SessionStart`
 context and called `memory_search` on its own.
+
+## Phase 6 — target laptop (2026-12-06)
+
+Release build (2 min 00 s). The same real place imported into a temporary RoVibe home, with the Stats module added
+on import; a real experience's analytics read with a user-owned Open Cloud key.
+
+| | RSS | PSS |
+|---|---|---|
+| Window on the Stats page, no data | 150 MB | 106 MB |
+| Window on the Stats page, a year of a real game's analytics stored | 150 MB | 104 MB |
+
+Timings: `stats fetch --days 365` 10 s for 16 series (3,821 values; the filter-only series first list their values
+with `dimension-values`); a refused key is explained after one extra call (key introspection). The generated project
+builds with Rojo 7.7 (`RoVibe/Stats` ModuleScript and `RoVibe/StatsAuto` Script in ServerScriptService); a second
+`stats instrument` writes nothing.
