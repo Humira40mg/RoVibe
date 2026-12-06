@@ -23,6 +23,8 @@ provides=('rovibe')
 conflicts=('rovibe')
 source=("$_pkgname::git+$url.git")
 sha256sums=('SKIP')
+# makepkg's LTO flags make the C part (bundled SQLite) and the final link much heavier on memory.
+options=('!lto' '!debug')
 
 pkgver() {
   cd "$_pkgname"
@@ -47,8 +49,9 @@ build() {
 check() {
   cd "$_pkgname"
   export RUSTUP_TOOLCHAIN=stable
-  # Unit tests only: the integration tests start servers and windows.
-  env -u ROVIBE_HOME cargo test --frozen --release --workspace --lib --bins
+  # The core's unit tests only (the rest starts servers and windows, and building every test binary in release
+  # costs as much as the build itself).
+  env -u ROVIBE_HOME cargo test --frozen --release -p rovibe-core --lib
 }
 
 package() {
