@@ -85,9 +85,16 @@ fn write_new(path: &Path, contents: &str, out: &mut Installed) -> anyhow::Result
     Ok(())
 }
 
-/// Adds the module to a game's code (only the files that are missing), the agents' skill, and a
-/// memory note describing it.
-pub fn install(conn: &Connection, cfg: &Config, game: &Game) -> anyhow::Result<Installed> {
+type Target = (
+    PathBuf,
+    String,
+    PathBuf,
+    String,
+    [(&'static str, &'static str); 2],
+);
+
+/// Where the module goes: (code folder, language, module folder, module instance path, files).
+fn target(cfg: &Config, game: &Game) -> anyhow::Result<Target> {
     let code = crate::games::folders(cfg, game)
         .get("code")
         .cloned()
@@ -123,6 +130,19 @@ pub fn install(conn: &Connection, cfg: &Config, game: &Game) -> anyhow::Result<I
             ],
         )
     };
+    Ok((code, lang, folder, module, files))
+}
+
+/// The module's folder when the game already has it.
+pub fn installed(cfg: &Config, game: &Game) -> Option<PathBuf> {
+    let (_, _, folder, _, files) = target(cfg, game).ok()?;
+    folder.join(files[0].0).is_file().then_some(folder)
+}
+
+/// Adds the module to a game's code (only the files that are missing), the agents' skill, and a
+/// memory note describing it.
+pub fn install(conn: &Connection, cfg: &Config, game: &Game) -> anyhow::Result<Installed> {
+    let (code, lang, folder, module, files) = target(cfg, game)?;
     let mut out = Installed {
         language: lang.clone(),
         folder: folder.clone(),
@@ -140,6 +160,8 @@ pub fn install(conn: &Connection, cfg: &Config, game: &Game) -> anyhow::Result<I
         std::fs::create_dir_all(skill.parent().unwrap_or(&code))?;
         crate::util::write_atomic(&skill, SKILL.as_bytes())?;
         out.written.push(skill);
+    } else {
+        out.kept.push(skill);
     }
     // A memory note agents find when they search for stats or analytics.
     if let Some(env) = cfg.environment(&game.environment) {
@@ -228,6 +250,7 @@ mod tests {
         )
         .unwrap();
         let g = crate::games::get(&conn, "boat-race").unwrap();
+        assert_eq!(installed(&cfg, &g), None);
         let r = install(&conn, &cfg, &g).unwrap();
         assert_eq!(r.language, "luau");
         assert_eq!(r.module, "ServerScriptService.RoVibe.Stats");
@@ -243,8 +266,12 @@ mod tests {
         std::fs::write(&stats, "-- edited").unwrap();
         let r = install(&conn, &cfg, &g).unwrap();
         assert!(r.written.is_empty(), "{:?}", r.written);
-        assert_eq!(r.kept.len(), 2);
+        assert_eq!(r.kept.len(), 3, "{:?}", r.kept); // the two files and the skill
         assert!(r.note.is_none());
+        assert_eq!(
+            installed(&cfg, &g),
+            Some(code.join("src/ServerScriptService/RoVibe"))
+        );
         assert_eq!(std::fs::read_to_string(&stats).unwrap(), "-- edited");
     }
 }

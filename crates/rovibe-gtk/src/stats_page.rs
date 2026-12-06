@@ -62,6 +62,7 @@ pub struct StatsPage {
     env_name: RefCell<Option<String>>,
     fetching: Cell<bool>,
     fetch_btn: gtk::Button,
+    instrument_btn: gtk::Button,
 }
 
 impl StatsPage {
@@ -140,6 +141,7 @@ impl StatsPage {
             env_name: RefCell::new(None),
             fetching: Cell::new(false),
             fetch_btn: fetch_btn.clone(),
+            instrument_btn: instrument.clone(),
         });
         let p = page.clone();
         page.root.connect_map(move |_| {
@@ -275,10 +277,7 @@ impl StatsPage {
 
     fn fetch_status(&self, g: &Game) -> String {
         if g.universe_id.is_none() {
-            return format!(
-                "No universe id: rovibe game edit {} --universe <id>",
-                g.slug
-            );
+            return "No universe id yet (game settings, or rovibe game edit --universe)".into();
         }
         match stats::last_fetch(&self.ctx.borrow().db, g.id)
             .ok()
@@ -300,6 +299,8 @@ impl StatsPage {
 
     fn show_overview(self: &Rc<Self>) {
         self.status.set_text("");
+        self.status.set_tooltip_text(None);
+        self.instrument_btn.set_label("Add Stats module");
         let list: Vec<Game> = self
             .env_name
             .borrow()
@@ -373,7 +374,28 @@ impl StatsPage {
     // One game
 
     fn show_game(self: &Rc<Self>, g: &Game) {
-        self.status.set_text(&self.fetch_status(g));
+        let st = self.fetch_status(g);
+        self.status.set_text(&st);
+        self.status.set_tooltip_text(Some(&st));
+        let added = {
+            let ctx = self.ctx.borrow();
+            rovibe_core::instrument::installed(&ctx.config, g)
+        };
+        match added {
+            Some(dir) => {
+                self.instrument_btn.set_label("Stats module ✓");
+                self.instrument_btn.set_tooltip_text(Some(&format!(
+                    "The game has the RoVibe Stats module ({}). Click to restore missing files and refresh the agents' skill",
+                    dir.display()
+                )));
+            }
+            None => {
+                self.instrument_btn.set_label("Add Stats module");
+                self.instrument_btn.set_tooltip_text(Some(
+                    "Add the RoVibe Stats module to the game's code, so its own events, funnels and currency are measured",
+                ));
+            }
+        }
         let t = today();
         let tiles = stats::tiles(&self.ctx.borrow().db, g.id, &t).unwrap_or_default();
         let flow = gtk::FlowBox::new();
@@ -926,6 +948,7 @@ impl StatsPage {
                     )),
                     Err(e) => (me.toast)(&e),
                 }
+                me.reload();
             },
         );
     }
