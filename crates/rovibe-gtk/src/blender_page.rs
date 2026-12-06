@@ -42,7 +42,8 @@ pub struct BlenderPage {
     caption: gtk::Label,
     spinner: gtk::Spinner,
     history: gtk::Box,
-    controls: gtk::Box,
+    /// View buttons; a flow box so they wrap in a narrow (tiled) window.
+    controls: gtk::FlowBox,
     /// Scene folders listed (name, newest render), to rebuild the list only when it changed.
     listed: RefCell<Vec<(String, SystemTime)>>,
     /// Selected scene folder, and the render shown.
@@ -66,7 +67,8 @@ impl BlenderPage {
         let status = gtk::Label::new(Some("…"));
         status.set_xalign(0.0);
         status.set_hexpand(true);
-        status.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        status.set_wrap(true);
+        status.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         let start_stop = gtk::Button::with_label("Start");
         let autostart = gtk::Switch::new();
         autostart.set_valign(gtk::Align::Center);
@@ -107,12 +109,13 @@ impl BlenderPage {
         scenes_title.set_margin_start(12);
         scenes_title.set_margin_top(6);
         let left = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        left.set_size_request(190, -1);
+        left.set_size_request(150, -1);
         left.append(&scenes_title);
         left.append(&scenes_scroll);
 
         let picture = gtk::Picture::new();
         picture.set_content_fit(gtk::ContentFit::Contain);
+        picture.set_can_shrink(true);
         picture.set_hexpand(true);
         picture.set_vexpand(true);
         let empty = adw::StatusPage::builder()
@@ -142,8 +145,14 @@ impl BlenderPage {
         caption.set_xalign(0.0);
         caption.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
 
-        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        controls.set_halign(gtk::Align::Center);
+        let controls = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .max_children_per_line(12)
+            .min_children_per_line(3)
+            .column_spacing(4)
+            .row_spacing(4)
+            .halign(gtk::Align::Center)
+            .build();
 
         let history = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let history_scroll = gtk::ScrolledWindow::builder()
@@ -240,10 +249,8 @@ impl BlenderPage {
                 });
                 me.render(vec![view.to_string()], None);
             });
-            self.controls.append(&b);
+            self.controls.insert(&b, -1);
         }
-        self.controls
-            .append(&gtk::Separator::new(gtk::Orientation::Vertical));
         for (icon, step, tip) in [
             ("object-rotate-left-symbolic", -45.0, "Orbit 45° left"),
             ("object-rotate-right-symbolic", 45.0, "Orbit 45° right"),
@@ -256,10 +263,8 @@ impl BlenderPage {
                 me.yaw.set(y);
                 me.render(vec![], Some((y, 25.0)));
             });
-            self.controls.append(&b);
+            self.controls.insert(&b, -1);
         }
-        self.controls
-            .append(&gtk::Separator::new(gtk::Orientation::Vertical));
         let again = gtk::Button::with_label("Render");
         again.set_tooltip_text(Some(
             "Render the scene again from the same view (after an agent changed it)",
@@ -279,7 +284,7 @@ impl BlenderPage {
                 me.render(vec![], Some((me.yaw.get(), 25.0)));
             }
         });
-        self.controls.append(&again);
+        self.controls.insert(&again, -1);
     }
 
     fn connect(self: &Rc<Self>) {

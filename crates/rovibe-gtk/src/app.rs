@@ -353,6 +353,17 @@ impl App {
             .default_height(800)
             .content(&view)
             .build();
+        // For screenshots of narrow (tiled) windows: ROVIBE_WINDOW_SIZE=944x1019.
+        if let Some((w, h)) = std::env::var("ROVIBE_WINDOW_SIZE")
+            .ok()
+            .and_then(|v| {
+                v.split_once('x')
+                    .map(|(w, h)| (w.parse().ok(), h.parse().ok()))
+            })
+            .and_then(|(w, h)| Some((w?, h?)))
+        {
+            window.set_default_size(w, h);
+        }
 
         // Agents change the database from other processes: watch its files (inotify, no polling).
         let db_monitors: Vec<gio::FileMonitor> = {

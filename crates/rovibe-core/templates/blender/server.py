@@ -233,6 +233,7 @@ def op_render(s, req):
 def import_file(s, path):
     ext = path.lower().rsplit(".", 1)[-1]
     before = set(bpy.data.objects)
+    scenes_before = set(bpy.data.scenes)
     with in_scene(s):
         if ext == "blend":
             with bpy.data.libraries.load(path, link=False) as (src, dst):
@@ -262,6 +263,9 @@ def import_file(s, path):
     for o in new:
         if s.name not in [x.name for x in o.users_scene]:
             s.collection.objects.link(o)
+    # Some importers (glTF) add a scene of their own: its objects are now in `s`, drop it.
+    for extra in [x for x in bpy.data.scenes if x not in scenes_before and x != s]:
+        bpy.data.scenes.remove(extra)
     return [o.name for o in new]
 
 
@@ -347,6 +351,9 @@ def handle(conn):
                 ans = {"error": "no scene %r" % req.get("scene")}
             else:
                 ans = fn(s, req)
+    except ValueError as e:
+        # Expected refusals (empty scene, unknown format…): the message is enough.
+        ans = {"error": "ValueError: %s" % e}
     except Exception:
         ans = {"error": traceback.format_exc(limit=6)[-6000:]}
     try:
