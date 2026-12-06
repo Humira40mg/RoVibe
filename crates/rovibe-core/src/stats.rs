@@ -36,6 +36,9 @@ pub struct Def {
     pub label: &'static str,
     pub unit: Unit,
     pub breakdown: &'static [&'static str],
+    /// A dimension of `breakdown` that Roblox only accepts as a filter (CustomEventName, CurrencyType,
+    /// FunnelName): its values are listed with `dimension-values`, then each one is queried on its own.
+    pub split: Option<&'static str>,
     /// Granularity `None` over the last 28 days, stored as one snapshot per fetch day (funnels).
     pub snapshot: bool,
     /// Shown on the dashboard tile.
@@ -57,6 +60,7 @@ const fn d(
         label,
         unit,
         breakdown: &[],
+        split: None,
         snapshot: false,
         tile,
         help,
@@ -158,6 +162,7 @@ pub const DEFS: &[Def] = &[
         label: "Traffic sources",
         unit: Unit::Count,
         breakdown: &["AcquisitionSource"],
+        split: None,
         snapshot: false,
         tile: false,
         help: "Daily players by where they came from.",
@@ -168,6 +173,7 @@ pub const DEFS: &[Def] = &[
         label: "Game events",
         unit: Unit::Count,
         breakdown: &["CustomEventName"],
+        split: Some("CustomEventName"),
         snapshot: false,
         tile: false,
         help: "How many times each event the game logs (Stats.event) happened.",
@@ -178,6 +184,7 @@ pub const DEFS: &[Def] = &[
         label: "Game event values",
         unit: Unit::Count,
         breakdown: &["CustomEventName"],
+        split: Some("CustomEventName"),
         snapshot: false,
         tile: false,
         help: "Sum of the values of each logged event.",
@@ -188,6 +195,7 @@ pub const DEFS: &[Def] = &[
         label: "Economy",
         unit: Unit::Count,
         breakdown: &["FlowType", "CurrencyType"],
+        split: Some("CurrencyType"),
         snapshot: false,
         tile: false,
         help: "In-game currency earned (sources) and spent (sinks).",
@@ -198,6 +206,7 @@ pub const DEFS: &[Def] = &[
         label: "Funnels",
         unit: Unit::Rate,
         breakdown: &["FunnelName", "FunnelStep"],
+        split: Some("FunnelName"),
         snapshot: true,
         tile: false,
         help: "Completion of each funnel step over the last 28 days (onboarding and the game's own funnels).",
@@ -415,6 +424,7 @@ impl Client {
     }
 
     /// One metric between two days (`end` excluded), polling long-running queries.
+    #[allow(clippy::too_many_arguments)] // the query's own fields, as Roblox names them
     pub fn metric(
         &self,
         universe: i64,
@@ -423,6 +433,7 @@ impl Client {
         start: &str,
         end: &str,
         breakdown: &[&str],
+        filter: Option<(&str, &str)>,
     ) -> Result<Vec<Series>, ApiError> {
         let mut body = json!({
             "metric": metric,
@@ -433,15 +444,63 @@ impl Client {
         if !breakdown.is_empty() {
             body["breakdown"] = json!(breakdown);
         }
+        if let Some((dim, value)) = filter {
+            body["filter"] = json!([{ "dimension": dim, "values": [value], "operation": "In" }]);
+        }
+        let v = self.run(universe, "metrics", metric, &body)?;
+        Ok(parse_values(&v["response"]["values"]))
+    }
+
+    /// The values a dimension took for a metric between two days, biggest first (at most `limit`).
+    pub fn dimension_values(
+        &self,
+        universe: i64,
+        metric: &str,
+        dimension: &str,
+        start: &str,
+        end: &str,
+        limit: u32,
+    ) -> Result<Vec<String>, ApiError> {
+        let body = json!({
+            "metric": metric,
+            "dimensions": [dimension],
+            "startTime": rfc3339(start),
+            "endTime": rfc3339(end),
+            "granularity": "None",
+            "limit": limit,
+        });
+        let v = self.run(universe, "dimension-values", metric, &body)?;
+        Ok(v["response"]["values"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|d| d["dimension"].as_str().is_none_or(|d| d == dimension))
+            .flat_map(|d| d["values"].as_array().cloned().unwrap_or_default())
+            .filter_map(|x| match &x["value"] {
+                Value::String(s) => Some(s.clone()),
+                Value::Null => None,
+                other => Some(other.to_string()),
+            })
+            .collect())
+    }
+
+    /// POSTs a query to `…/universes/{universe}/{endpoint}` and polls it until it is done.
+    fn run(
+        &self,
+        universe: i64,
+        endpoint: &str,
+        metric: &str,
+        body: &Value,
+    ) -> Result<Value, ApiError> {
         let url = format!(
-            "{}/analytics-query-api/v1/universes/{universe}/metrics",
+            "{}/analytics-query-api/v1/universes/{universe}/{endpoint}",
             self.base
         );
         let (_, mut v) = self.answer(
             self.agent
                 .post(&url)
                 .header("x-api-key", &self.key)
-                .send_json(&body),
+                .send_json(body),
         )?;
         let mut waited = 0.0;
         while v["done"] == false {
@@ -471,7 +530,7 @@ impl Client {
                 message: v["error"]["message"].as_str().unwrap_or("").to_string(),
             });
         }
-        Ok(parse_values(&v["response"]["values"]))
+        Ok(v)
     }
 }
 
@@ -531,10 +590,25 @@ fn query_split(
     d: &Def,
     start: &str,
     end: &str,
+    filter: Option<(&str, &str)>,
     depth: u32,
 ) -> Result<Vec<Series>, ApiError> {
     let granularity = if d.snapshot { "None" } else { "OneDay" };
-    match client.metric(universe, d.metric, granularity, start, end, d.breakdown) {
+    let breakdown: Vec<&str> = d
+        .breakdown
+        .iter()
+        .copied()
+        .filter(|b| Some(*b) != d.split)
+        .collect();
+    match client.metric(
+        universe,
+        d.metric,
+        granularity,
+        start,
+        end,
+        &breakdown,
+        filter,
+    ) {
         // Over the data-point budget: two halves.
         Err(e) if e.status == 429 && depth < 3 && !d.snapshot => {
             let (a, b) = (parse_day(start).unwrap_or(0), parse_day(end).unwrap_or(0));
@@ -542,8 +616,8 @@ fn query_split(
             if mid == start {
                 return Err(e);
             }
-            let mut x = query_split(client, universe, d, start, &mid, depth + 1)?;
-            let y = query_split(client, universe, d, &mid, end, depth + 1)?;
+            let mut x = query_split(client, universe, d, start, &mid, filter, depth + 1)?;
+            let y = query_split(client, universe, d, &mid, end, filter, depth + 1)?;
             for s in y {
                 match x.iter_mut().find(|t| t.breakdown == s.breakdown) {
                     Some(t) => t.points.extend(s.points),
@@ -554,6 +628,61 @@ fn query_split(
         }
         r => r,
     }
+}
+
+/// Most values of a filter-only dimension fetched (each one is a query of its own).
+const SPLIT_LIMIT: u32 = 25;
+
+/// One definition's series. A filter-only dimension (`Def::split`) is listed first, then each of its
+/// values is queried with a filter, and put back into the breakdown in the definition's order.
+fn query_def(
+    client: &Client,
+    universe: i64,
+    d: &Def,
+    start: &str,
+    end: &str,
+) -> Result<Vec<Series>, ApiError> {
+    let Some(split) = d.split else {
+        return query_split(client, universe, d, start, end, None, 0);
+    };
+    let values = match client.dimension_values(universe, d.metric, split, start, end, SPLIT_LIMIT) {
+        // Funnel names may only be listed through a funnel metric that does not require them.
+        Err(e) if split == "FunnelName" && e.status == 400 => client.dimension_values(
+            universe,
+            "FunnelUserTotalCount",
+            split,
+            start,
+            end,
+            SPLIT_LIMIT,
+        )?,
+        r => r?,
+    };
+    let mut out = vec![];
+    for v in values {
+        for mut s in query_split(client, universe, d, start, end, Some((split, &v)), 0)? {
+            let mut pairs: Vec<(String, String)> = s
+                .breakdown
+                .split(';')
+                .filter_map(|kv| kv.split_once('='))
+                .map(|(k, x)| (k.to_string(), x.to_string()))
+                .filter(|(k, _)| k != split)
+                .collect();
+            pairs.push((split.to_string(), v.clone()));
+            pairs.sort_by_key(|(k, _)| {
+                d.breakdown
+                    .iter()
+                    .position(|b| b == k)
+                    .unwrap_or(usize::MAX)
+            });
+            s.breakdown = pairs
+                .iter()
+                .map(|(k, x)| format!("{k}={x}"))
+                .collect::<Vec<_>>()
+                .join(";");
+            out.push(s);
+        }
+    }
+    Ok(out)
 }
 
 /// Fetches the last `days` full days (UTC) of every series of [`DEFS`] (or only `only`) and upserts them.
@@ -587,9 +716,9 @@ pub fn fetch(
             continue;
         }
         let r = if d.snapshot {
-            query_split(client, universe, d, &snap_start, &end, 0)
+            query_def(client, universe, d, &snap_start, &end)
         } else {
-            query_split(client, universe, d, &start, &end, 0)
+            query_def(client, universe, d, &start, &end)
         };
         let series = match r {
             Ok(s) => s,
@@ -624,6 +753,18 @@ pub fn fetch(
         }
         tx.commit()?;
     }
+    // A partial fetch (`only`) updates the record of the full one: the series it got are no longer in
+    // error, the others keep their state.
+    let (mut points, mut errors) = (rep.points as i64, rep.errors.clone());
+    if let Some(o) = only {
+        if let Some(prev) = last_fetch(conn, game.id)? {
+            let mut e = prev.errors;
+            e.retain(|k, _| !o.contains(&k.as_str()));
+            e.extend(rep.errors.clone());
+            errors = e;
+            points += prev.points;
+        }
+    }
     conn.execute(
         "INSERT INTO stat_fetch (game_id, fetched_at, points, errors) VALUES (?1, ?2, ?3, ?4) \
          ON CONFLICT (game_id) DO UPDATE SET fetched_at = excluded.fetched_at, points = excluded.points, \
@@ -631,8 +772,8 @@ pub fn fetch(
         params![
             game.id,
             at,
-            rep.points as i64,
-            (!rep.errors.is_empty()).then(|| serde_json::to_string(&rep.errors).unwrap_or_default())
+            points,
+            (!errors.is_empty()).then(|| serde_json::to_string(&errors).unwrap_or_default())
         ],
     )?;
     Ok(rep)
@@ -935,7 +1076,11 @@ pub fn summary(
             if f.points == 0 && !f.errors.is_empty() {
                 out.push_str(&format!(
                     "\n- The last fetch ({when}) FAILED: {}. The numbers below (if any) are older.",
-                    f.errors.values().next().cloned().unwrap_or_default()
+                    f.errors
+                        .values()
+                        .next()
+                        .map(|e| e.trim_end_matches('.').to_string())
+                        .unwrap_or_default()
                 ));
             } else {
                 out.push_str(&format!(

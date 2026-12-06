@@ -671,8 +671,23 @@ impl StatsPage {
                 .iter()
                 .flat_map(|s| s.points.iter().filter_map(|p| p.value.map(val)))
                 .fold(0.0f64, f64::max)
-                .max(1e-9)
-                * 1.1;
+                .max(1e-9);
+            // Four grid steps of a round size (1, 2, 2.5 or 5 × 10^k) that hold the biggest value.
+            let step = {
+                let raw = max / 4.0;
+                let p = 10f64.powf(raw.log10().floor());
+                [1.0, 2.0, 2.5, 5.0, 10.0]
+                    .iter()
+                    .map(|m| m * p)
+                    .find(|s| s * 4.0 >= max)
+                    .unwrap_or(10.0 * p)
+            };
+            let max = step * 4.0;
+            let decimals = if step >= 1.0 {
+                0
+            } else {
+                (-step.log10().floor()) as usize + 1
+            };
             let y_of = |v: f64| top + ph - (val(v) / max) * ph;
             // Grid and labels.
             cr.set_font_size(10.0);
@@ -684,10 +699,10 @@ impl StatsPage {
                 let _ = cr.stroke();
                 let v = max * (4 - i) as f64 / 4.0;
                 let label = match c.def.unit {
-                    Unit::Rate => format!("{v:.0} %"),
-                    Unit::Minutes => format!("{v:.0} min"),
-                    _ if v >= 10_000.0 => format!("{:.0}k", v / 1000.0),
-                    _ => format!("{v:.0}"),
+                    Unit::Rate => format!("{v:.decimals$} %"),
+                    Unit::Minutes => format!("{v:.decimals$} min"),
+                    _ if v >= 10_000.0 => format!("{}k", v / 1000.0),
+                    _ => format!("{v:.decimals$}"),
                 };
                 cr.set_source_rgba(fr, fgc, fb, 0.5);
                 cr.move_to(4.0, y + 3.0);
@@ -731,11 +746,18 @@ impl StatsPage {
                 cr.set_source_rgb(r, g, b);
                 cr.set_line_width(2.0);
                 let mut first = true;
+                let mut prev: Option<i64> = None;
                 for p in &s.points {
                     let Some(v) = p.value else {
                         first = true;
                         continue;
                     };
+                    // A day Roblox has no value for breaks the line (no straight line across a gap).
+                    let day = stats::parse_day(&p.day).unwrap_or(0) / 86400;
+                    if prev.is_some_and(|d| day - d > 1) {
+                        first = true;
+                    }
+                    prev = Some(day);
                     let (x, y) = (x_of(&p.day), y_of(v));
                     if first {
                         cr.move_to(x, y);
@@ -1024,7 +1046,7 @@ impl StatsPage {
             .build();
         let help = adw::ActionRow::builder()
             .title("Create it on create.roblox.com › Open Cloud › API keys")
-            .subtitle("Add the universe.analytics API system (read) for your experiences. RoVibe only reads; the key never goes into the config, the database or the logs.")
+            .subtitle("Create it from your own account (also for group games): add the universe-analytics API system, pick your experiences, tick read. RoVibe only reads; the key never goes into the config, the database or the logs.")
             .build();
         help.set_subtitle_lines(3);
         let (d, ok) = self.dialog(

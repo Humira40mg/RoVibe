@@ -12,8 +12,11 @@ read-only. RoVibe never writes to your experience.
 
 On [create.roblox.com](https://create.roblox.com) › **Open Cloud** › **API keys** › **Create API key**:
 
-- **Access permissions**: add the **universe.analytics** API system (`universe.analytics:read`), and select the
-  experiences RoVibe may read (or the whole account).
+- Create it from your **own account**, even when the experiences belong to a group you are in: group keys do not
+  offer analytics.
+- **Access permissions**: add the **universe-analytics** API system, select the experiences RoVibe may read, and
+  tick the **read** operation (`universe.analytics:read`). A key saved without a system has no permission at all:
+  RoVibe asks Roblox what the key allows and says so when a fetch is refused.
 - **Security**: restrict the key to your IP if you like; give it an expiration date if your policy wants one.
 
 Then give it to RoVibe, either in the window (menu › **API keys…**, or **Add the key…** on the Stats page) or on the
@@ -81,7 +84,9 @@ rovibe stats metrics                      # the series RoVibe keeps and their Ro
 | `economy` | `EconomyTransactionAmount` by `FlowType`, `CurrencyType` | Currency earned and spent |
 | `funnels` | `FunnelStepCompletionRate` by `FunnelName`, `FunnelStep` | Funnels, over the last 28 days |
 
-The last four only have data once the game sends events: see [INSTRUMENT.md](INSTRUMENT.md).
+The last four only have data once the game sends events: see [INSTRUMENT.md](INSTRUMENT.md). Roblox only accepts
+event names, currencies and funnel names as filters, not as breakdowns: RoVibe first lists them
+(`dimension-values`, the 25 biggest), then queries each one.
 
 On the **Stats** page: pick a game (the sidebar selection follows) or **All games** to compare them side by side;
 pick the period (28 days, 90 days, a year). Tiles show the 7-day average and its change against the 7 and 28 days
@@ -118,7 +123,9 @@ instrument_on_import = true # add the Stats module after `game import-place`
 ## Limits
 
 - Roblox computes analytics once a day: yesterday's values appear during the day, as estimates.
-- Whether rate metrics come as fractions (0.21) or percentages (21) is not documented; RoVibe treats a series whose
-  values are all ≤ 1 as fractions.
+- Rates come as fractions (0.057 for 5.7 %), checked on real data; Roblox does not document it, so RoVibe still
+  treats a series whose values all stay within 0–1 as fractions.
+- A user-owned key works for experiences of a group where you have a role; group-owned keys do not offer the
+  analytics permission (December 2026).
 - Data store reading (`universe-datastores.objects:read`) is not used: everything above comes from Roblox's own
   analytics, which need no change to how a game saves its data.

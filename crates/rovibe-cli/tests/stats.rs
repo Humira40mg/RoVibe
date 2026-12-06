@@ -63,6 +63,42 @@ fn fake_roblox() -> (String, Arc<Mutex<Vec<String>>>) {
                     401,
                     serde_json::json!({"code": 16, "message": "Invalid API key"}),
                 )
+            } else if path.ends_with("/dimension-values") {
+                // Like Roblox: filter-only dimensions are listed here; FunnelName only through a funnel
+                // metric that does not require it as a filter.
+                let dim = req["dimensions"][0].as_str().unwrap_or("").to_string();
+                let values: Vec<&str> = match (metric.as_str(), dim.as_str()) {
+                    ("CustomEventCount" | "CustomEventSumValue", "CustomEventName") => {
+                        vec!["BossDefeated"]
+                    }
+                    ("EconomyTransactionAmount", "CurrencyType") => vec!["Coins"],
+                    ("FunnelUserTotalCount", "FunnelName") => vec!["Onboarding"],
+                    _ => vec![],
+                };
+                if metric == "FunnelStepCompletionRate" {
+                    (
+                        400,
+                        serde_json::json!({"done": true, "error": {"code": 2001, "message": "Dimension FunnelName is required as a filter for metric FunnelStepCompletionRate."}}),
+                    )
+                } else {
+                    (
+                        200,
+                        serde_json::json!({"done": true, "response": {"values": [{"dimension": dim,
+                            "values": values.iter().map(|v| serde_json::json!({"value": v})).collect::<Vec<_>>()}]}}),
+                    )
+                }
+            } else if req["breakdown"].as_array().is_some_and(|b| {
+                b.iter().any(|d| {
+                    matches!(
+                        d.as_str(),
+                        Some("CustomEventName" | "CurrencyType" | "FunnelName")
+                    )
+                })
+            }) {
+                (
+                    400,
+                    serde_json::json!({"done": true, "error": {"code": 2001, "message": "Query Validation Errors: Query Error: Dimension is filter-only."}}),
+                )
             } else if path.contains("/operations/") {
                 (
                     200,
@@ -88,11 +124,24 @@ fn fake_roblox() -> (String, Arc<Mutex<Vec<String>>>) {
                         400,
                         serde_json::json!({"done": true, "error": {"code": 2001, "message": "startTime is too old"}}),
                     ),
-                    "CustomEventCount" => (
+                    "CustomEventCount" if req["filter"][0]["values"][0] == "BossDefeated" => (
                         200,
                         serde_json::json!({"done": true, "response": {"values": [
-                        {"breakdowns": [{"dimension": "CustomEventName", "value": "BossDefeated"}], "dataPoints": pts(5.0, 7.0)}]}}),
+                            {"breakdowns": [], "dataPoints": pts(5.0, 7.0)}]}}),
                     ),
+                    "EconomyTransactionAmount" if req["filter"][0]["values"][0] == "Coins" => (
+                        200,
+                        serde_json::json!({"done": true, "response": {"values": [
+                        {"breakdowns": [{"dimension": "FlowType", "value": "Sink"}], "dataPoints": pts(300.0, 250.0)}]}}),
+                    ),
+                    "FunnelStepCompletionRate" if req["filter"][0]["values"][0] == "Onboarding" => {
+                        (
+                            200,
+                            serde_json::json!({"done": true, "response": {"values": [
+                            {"breakdowns": [{"dimension": "FunnelStep", "value": "1"}], "dataPoints": [{"time": "2026-11-07T00:00:00Z", "value": 1.0}]},
+                            {"breakdowns": [{"dimension": "FunnelStep", "value": "2"}], "dataPoints": [{"time": "2026-11-07T00:00:00Z", "value": 0.62}]}]}}),
+                        )
+                    }
                     _ => (
                         200,
                         serde_json::json!({"done": true, "response": {"values": []}}),
@@ -255,6 +304,34 @@ fn key_fetch_show_annotate() {
         "30",
     ]);
     assert_eq!(s[0]["points"][0]["value"], 0.21);
+
+    // Filter-only dimensions: listed with dimension-values, then one filtered query per value, stored
+    // with the full breakdown in the definition's order.
+    let series_of = |metric: &str| {
+        e.json(&[
+            "stats",
+            "series",
+            "--game",
+            "boat-race",
+            "--metric",
+            metric,
+            "--days",
+            "60",
+        ])
+    };
+    let ev = series_of("events");
+    assert_eq!(ev[0]["breakdown"], "CustomEventName=BossDefeated", "{ev}");
+    let eco = series_of("economy");
+    assert_eq!(
+        eco[0]["breakdown"], "FlowType=Sink;CurrencyType=Coins",
+        "{eco}"
+    );
+    let fun = series_of("funnels");
+    assert_eq!(fun.as_array().unwrap().len(), 2, "{fun}");
+    assert_eq!(
+        fun[1]["breakdown"], "FunnelName=Onboarding;FunnelStep=2",
+        "{fun}"
+    );
 
     let show = e.json(&["stats", "show", "--game", "boat-race"]);
     let dau = show["tiles"]
