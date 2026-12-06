@@ -679,7 +679,10 @@ impl App {
     }
 
     fn toast(&self, msg: &str) {
-        self.toasts.add_toast(adw::Toast::new(msg));
+        // Messages are plain text (errors contain `<id>`, paths…): never Pango markup.
+        let t = adw::Toast::new(msg);
+        t.set_use_markup(false);
+        self.toasts.add_toast(t);
     }
 
     fn use_env(self: &Rc<Self>, name: &str) {

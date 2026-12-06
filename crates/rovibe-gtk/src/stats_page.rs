@@ -284,6 +284,11 @@ impl StatsPage {
             .flatten()
         {
             Some(f) if f.errors.is_empty() => format!("Fetched {}", crate::app::ago(f.at)),
+            Some(f) if f.points == 0 => format!(
+                "Fetch failed {}: {}",
+                crate::app::ago(f.at),
+                f.errors.values().next().cloned().unwrap_or_default()
+            ),
             Some(f) => format!(
                 "Fetched {} · {} series failed: {}",
                 crate::app::ago(f.at),

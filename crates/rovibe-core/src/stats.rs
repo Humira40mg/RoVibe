@@ -276,6 +276,9 @@ pub struct ApiError {
 impl std::fmt::Display for ApiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.status {
+            401 | 403 if !self.message.is_empty() && self.code == Some(KEY_EXPLAINED) => {
+                write!(f, "{}", self.message)
+            }
             401 | 403 => write!(
                 f,
                 "the analytics key was refused ({}): it needs the universe.analytics:read permission for this \
@@ -291,6 +294,46 @@ impl std::fmt::Display for ApiError {
 }
 
 impl std::error::Error for ApiError {}
+
+/// `ApiError::code` of a refusal whose message already says what is wrong with the key.
+const KEY_EXPLAINED: i64 = -1;
+
+/// Why a key was refused, from `POST /api-keys/v1/introspect` (which only describes the key).
+pub fn explain_refusal(introspection: &Value, status: u16) -> String {
+    let fix = "edit the key on create.roblox.com › Open Cloud › API Keys: under Access Permissions add the \
+               universe-analytics system, pick this experience, tick read, and save (the key itself stays the same)";
+    if introspection["enabled"] == json!(false) {
+        return format!(
+            "the analytics key is disabled ({status}): enable it on create.roblox.com › Open Cloud › API Keys"
+        );
+    }
+    if introspection["expired"] == json!(true) {
+        return format!(
+            "the analytics key has expired ({status}): regenerate it, then save it again in RoVibe"
+        );
+    }
+    let Some(scopes) = introspection["scopes"].as_array() else {
+        return format!("the analytics key was refused ({status}): {fix}");
+    };
+    let analytics = scopes.iter().any(|s| {
+        s["name"].as_str().is_some_and(|n| n.contains("analytics"))
+            || s["operations"].as_array().is_some_and(|o| {
+                o.iter()
+                    .any(|o| o.as_str() == Some("universe.analytics:read"))
+            })
+    });
+    if scopes.is_empty() {
+        format!("the analytics key has no permission at all ({status}): {fix}")
+    } else if !analytics {
+        format!("the analytics key has no universe-analytics permission ({status}): {fix}")
+    } else {
+        format!(
+            "the analytics key has universe-analytics but Roblox refused it for this experience ({status}): check that \
+             the key lists this experience (or is not restricted by experience), and that your account has a role \
+             with analytics access in the group that owns it"
+        )
+    }
+}
 
 pub struct Client {
     base: String,
@@ -339,8 +382,11 @@ impl Client {
         let text = r.body_mut().read_to_string().unwrap_or_default();
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         if status >= 400 {
+            // `{error: {code, message}}`, `{errors: [{code, message}]}` (403 "Scope not authorized.") or flat.
             let e = if v["error"].is_object() {
                 &v["error"]
+            } else if v["errors"][0].is_object() {
+                &v["errors"][0]
             } else {
                 &v
             };
@@ -354,6 +400,18 @@ impl Client {
             });
         }
         Ok((status, v))
+    }
+
+    /// What Roblox says about this key (`POST /api-keys/v1/introspect`): name, owner, scopes, enabled, expired.
+    pub fn introspect(&self) -> Result<Value, ApiError> {
+        let url = format!("{}/api-keys/v1/introspect", self.base);
+        let (_, v) = self.answer(
+            self.agent
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .send_json(json!({ "apiKey": self.key })),
+        )?;
+        Ok(v)
     }
 
     /// One metric between two days (`end` excluded), polling long-running queries.
@@ -535,10 +593,17 @@ pub fn fetch(
         };
         let series = match r {
             Ok(s) => s,
-            Err(e) => {
+            Err(mut e) => {
+                // A refused key fails every metric the same way: say why once, and stop there.
+                let refused = e.status == 401 || e.status == 403;
+                if refused {
+                    if let Ok(v) = client.introspect() {
+                        e.message = explain_refusal(&v, e.status);
+                        e.code = Some(KEY_EXPLAINED);
+                    }
+                }
                 rep.errors.insert(d.key.to_string(), e.to_string());
-                // A refused key fails every metric the same way: stop there.
-                if e.status == 401 || e.status == 403 {
+                if refused {
                     break;
                 }
                 continue;
@@ -866,9 +931,27 @@ pub fn summary(
     match last_fetch(conn, game.id)? {
         Some(f) => {
             let (y, mo, d, h, mi, _) = crate::util::civil(f.at);
-            out.push_str(&format!(
-                " (fetched {y}-{mo:02}-{d:02} {h:02}:{mi:02} UTC; Roblox numbers arrive a day late)"
-            ))
+            let when = format!("{y}-{mo:02}-{d:02} {h:02}:{mi:02} UTC");
+            if f.points == 0 && !f.errors.is_empty() {
+                out.push_str(&format!(
+                    "\n- The last fetch ({when}) FAILED: {}. The numbers below (if any) are older.",
+                    f.errors.values().next().cloned().unwrap_or_default()
+                ));
+            } else {
+                out.push_str(&format!(
+                    " (fetched {when}; Roblox numbers arrive a day late)"
+                ));
+                if !f.errors.is_empty() {
+                    out.push_str(&format!(
+                        "\n- Not fetched: {}",
+                        f.errors
+                            .iter()
+                            .map(|(k, v)| format!("{k} ({v})"))
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    ));
+                }
+            }
         }
         None => {
             out.push_str(": never fetched (rovibe stats fetch).");
@@ -919,6 +1002,26 @@ pub fn summary(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn refusal_explained_from_introspection() {
+        let m = |v: serde_json::Value| super::explain_refusal(&v, 403);
+        assert!(
+            m(json!({"scopes": [], "enabled": true, "expired": false}))
+                .contains("no permission at all")
+        );
+        assert!(
+            m(json!({"scopes": [{"name": "universe-datastores", "operations": ["universe-datastores.objects:read"]}],
+                "enabled": true}))
+            .contains("no universe-analytics permission")
+        );
+        assert!(
+            m(json!({"scopes": [{"name": "universe-analytics", "operations": ["universe.analytics:read"]}]}))
+                .contains("for this experience")
+        );
+        assert!(m(json!({"scopes": [], "enabled": false})).contains("disabled"));
+        assert!(m(json!({"scopes": [], "expired": true})).contains("expired"));
+    }
+
     use super::*;
 
     #[test]

@@ -49,7 +49,16 @@ fn fake_roblox() -> (String, Arc<Mutex<Vec<String>>>) {
                     {"time": "2026-12-04T00:00:00Z", "value": b, "status": "Projected"}
                 ])
             };
-            let (code, answer) = if key != KEY {
+            let (code, answer) = if path.ends_with("/api-keys/v1/introspect")
+                && req["apiKey"] == "key-without-scopes"
+            {
+                // A real key with no permission attached (what Roblox answers for it).
+                (
+                    200,
+                    serde_json::json!({"name": "RoVibe", "authorizedUserId": 1, "scopes": [],
+                        "enabled": true, "expired": false}),
+                )
+            } else if key != KEY {
                 (
                     401,
                     serde_json::json!({"code": 16, "message": "Invalid API key"}),
@@ -340,6 +349,36 @@ fn key_fetch_show_annotate() {
             .as_str()
             .unwrap()
             .contains("universe.analytics:read")
+    );
+
+    // A key without any permission: Roblox's introspection says so, and the summary agents read says the
+    // fetch failed (the older numbers stay).
+    std::fs::write(
+        e.home.path().join("data/keys/analytics"),
+        "key-without-scopes",
+    )
+    .unwrap();
+    let r = e.json(&["stats", "fetch", "--game", "boat-race"]);
+    let err = r[0]["errors"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    assert!(
+        err.as_str().unwrap().contains("no permission at all"),
+        "{err}"
+    );
+    let sum = e.json(&["stats", "summary", "--game", "boat-race"]);
+    let sum = sum["summary"].as_str().unwrap();
+    assert!(
+        sum.contains("FAILED") && sum.contains("no permission at all"),
+        "{sum}"
+    );
+    assert!(
+        sum.contains("Daily players"),
+        "older numbers still shown: {sum}"
     );
 }
 
