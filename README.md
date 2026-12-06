@@ -33,8 +33,8 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 
 ## Status
 
-**Phase 6 of 7 (stats) is in progress**; phases 1 (foundation), 2 (locks and Studio), 3 (assets and gateway),
-4 (agents) and 5 (game memory) are done:
+**Phase 7 of 7 (finishing) is in progress**; phases 1 (foundation), 2 (locks and Studio), 3 (assets and gateway),
+4 (agents), 5 (game memory) and 6 (stats) are done, and phase 7 has started:
 - environments, game registry, SQLite with migrations, the `rovibe` CLI (`--json` everywhere), the window with its
   layout, command palette and embedded terminals;
 - Studio and GPU locks shared by agents (FIFO queue, expiry, hard cap, freed when the agent's session ends),
@@ -52,7 +52,10 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
   Memory page with a graph of each note's neighbourhood;
 - stats: daily Open Cloud analytics kept in SQLite (fetched by the window, `rovibe stats fetch` or a daily timer),
   API keys in the desktop keyring, a Stats page with tiles, annotated charts, funnels and a comparison of all games,
-  the `stats_summary` tool for agents, and the RoVibe Stats module (Luau or roblox-ts) with its agent skill.
+  the `stats_summary` tool for agents, and the RoVibe Stats module (Luau or roblox-ts) with its agent skill;
+- publishing: agents upload *saved* versions only (`rovibe publish-saved`, MCP `publish_saved`); publishing to
+  players is a dialog in the window with the typed game name and a passphrase-encrypted key
+  ([`docs/PUBLISH.md`](docs/PUBLISH.md)).
 
 The roadmap is in [`docs/PLAN.md`](docs/PLAN.md); measurements are in [`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md).
 

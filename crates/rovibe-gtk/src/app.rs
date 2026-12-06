@@ -123,6 +123,7 @@ impl App {
         );
         menu.append(Some("New environment…"), Some("app.add-env"));
         menu.append(Some("API keys…"), Some("app.api-keys"));
+        menu.append(Some("Publish to players…"), Some("app.publish"));
         menu.append(Some("Quit"), Some("app.quit"));
         let menu_button = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")
@@ -374,6 +375,9 @@ impl App {
             a.memory.open_note(&n);
         }
         a.stats.maybe_auto_fetch();
+        if std::env::var_os("ROVIBE_PUBLISH_DIALOG").is_some() {
+            a.publish();
+        }
         if std::env::var_os("ROVIBE_API_KEYS_DIALOG").is_some() {
             a.stack.set_visible_child_name("stats");
             a.stats.key_dialog();
@@ -524,6 +528,7 @@ impl App {
             });
         });
         self.action(app, "new-agent", &["<Ctrl><Shift>a"], |a| a.new_agent());
+        self.action(app, "publish", &["<Ctrl><Shift>p"], |a| a.publish());
         let w = self.window.clone();
         self.action(app, "quit", &["<Ctrl><Shift>q"], move |_| w.close());
         for (name, f) in [
@@ -615,6 +620,11 @@ impl App {
             Command::new("Import games from a folder…", "", "app.import-games"),
             Command::new("New environment…", "", "app.add-env"),
             Command::new("API keys…", "", "app.api-keys"),
+            Command::new(
+                "Publish the selected game to players…",
+                "Ctrl+Shift+P",
+                "app.publish",
+            ),
             Command::new("Zoom terminals in", "Ctrl++", "app.zoom-in"),
             Command::new("Zoom terminals out", "Ctrl+-", "app.zoom-out"),
             Command::new("Reset terminal zoom", "Ctrl+0", "app.zoom-reset"),
@@ -958,6 +968,23 @@ impl App {
                 me.schedule_agent_sync();
             }
         });
+    }
+
+    /// Publish the selected game to players (only here, only by you: plan §8).
+    fn publish(self: &Rc<Self>) {
+        let Some(slug) = self.selected_game.borrow().clone() else {
+            return self.toast("Select a game in the sidebar first");
+        };
+        let Some(g) = crate::publish::game(&self.ctx, &slug) else {
+            return self.toast("Unknown game");
+        };
+        let me = self.clone();
+        crate::publish::dialog(
+            self.window.upcast_ref(),
+            self.ctx.clone(),
+            g,
+            Rc::new(move |m: &str| me.toast(m)),
+        );
     }
 
     fn new_agent(self: &Rc<Self>) {

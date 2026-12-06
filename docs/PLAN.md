@@ -42,13 +42,16 @@ Hard constraints carried over from the brief:
   (`.rbxl/.rbxlx/.rbxm/.rbxmx`), `roblox-studio:…` links, plus `--watch-launch studio` (stays alive while Studio runs —
   useful to know when Studio exited). Studio MCP under TuxBlox: `claude mcp add roblox-studio --scope user -- ~/.tuxblox/studio-mcp`
   (no `~` expansion in most clients). Studio must already be open with a place loaded.
-- **Place publishing**: `POST https://apis.roblox.com/universes/v1/{universeId}/places/{placeId}/versions?versionType=Saved|Published`,
-  body = raw place file (`application/octet-stream` for `.rbxl`, `application/xml` for `.rbxlx`), header `x-api-key`,
-  rate limit 10 req/60 s per key and IP. A newer endpoint also exists (`PATCH /assets/v1/assets/{placeId}` with
-  `"published": true|false`). **Scopes are split**: `universe-places:write` saves without publishing, `universe:publish`
-  publishes. Places containing EditableImage, EditableMesh, PartOperation (unions), SurfaceAppearance or BaseWrap
+- **Place publishing** (verified phase 7): `PATCH https://apis.roblox.com/assets/v1/assets/{placeId}`, multipart with
+  a `request` part `{"assetId","assetType":"Place","published":false|true}` and the file as `fileContent`
+  (`application/octet-stream` for `.rbxl`, `application/xml` for `.rbxlx`), header `x-api-key`; it returns an
+  operation polled at `GET /assets/v1/operations/{id}` until `response.revisionId`. The older
+  `POST /universes/v1/{u}/places/{p}/versions?versionType=` endpoint is marked beta and is not used. **Permissions
+  are split**: universe-places *write* saves without publishing, universe *publish* publishes; keys must be created
+  from a user account (group keys cannot). Places containing EditableImage, EditableMesh, PartOperation (unions),
+  SurfaceAppearance or BaseWrap
   **cannot** be uploaded through Open Cloud — `rovibe` must detect and report this instead of failing silently
-  (TO VERIFY on a real world file: detection by scanning the `.rbxl` class list).
+  (phase 7: Roblox's error message is shown as is; see `docs/PUBLISH.md`).
 - **Analytics Query API**: `POST https://apis.roblox.com/analytics-query-api/v1/universes/{id}/metrics`, scope
   `universe.analytics:read`, async operations (`202` + `path`, poll until `done`). Each data point has a `status`:
   `Valid`, `Projected` or `NotStatisticallySignificant`. History: **1468 days** for engagement/retention/RFY,
@@ -559,17 +562,18 @@ available, otherwise a `0600` file in RoVibe's data folder) — `analytics` (`un
 
 Defence in depth, each layer tested:
 
-1. **Code**: `rovibe-core` exposes `publish_saved(game, file)` only; its `VersionType` enum has a single variant
-   `Saved`. The code able to send `versionType=Published` lives **only in `rovibe-gtk`**, which `rovibe` (CLI + MCP)
-   does not depend on.
-2. **Credentials**: agents' calls use the `agent-save` key, which has `universe-places:write` but not
-   `universe:publish` — Roblox itself rejects a publish with it. The `live-publish` key is stored encrypted with a
-   passphrase you type in the publish dialog, so even a process running as your user cannot use it unattended.
-3. **UI**: publishing is a keyboard action in the window (`Ctrl+Shift+P` on a game), with a dialog where you type
-   the game name (and the key passphrase).
-4. **Tests** (`tests/no_agent_publish.rs`): `cargo tree -p rovibe-cli` does not contain `rovibe-gtk`; the release
-   `rovibe` binary contains neither `versionType=Published` nor `"published":true`; every MCP tool and CLI subcommand
-   is enumerated and none accepts a version type; `publish_saved` builds a URL ending in `versionType=Saved`
+1. **Code**: `rovibe-core` exposes `places::publish_saved(game, file)` only; uploads are generic over a
+   `VersionKind` whose only implementation in core is `Saved` (`published: false`). The `Live` kind
+   (`published: true`) lives **only in `rovibe-gtk`**, which `rovibe` (CLI + MCP) does not depend on.
+2. **Credentials**: agents' calls use the `agent-save` key, which has universe-places *write* but not universe
+   *publish* — Roblox itself rejects a publish with it. The `live-publish` key is stored encrypted (Argon2id +
+   ChaCha20-Poly1305) with a passphrase you type in the publish dialog, so even a process running as your user
+   cannot use it unattended.
+3. **UI**: publishing is a keyboard action in the window (`Ctrl+Shift+P` on the selected game), with a dialog
+   where you type the game name and the key passphrase; the world is backed up first and the publish journaled.
+4. **Tests** (`tests/no_agent_publish.rs`): `cargo tree -p rovibe-cli` does not contain `rovibe-gtk`; neither the
+   core/CLI/MCP sources nor the `rovibe` binary contain `"published":true` or `versionType=Published`; no CLI
+   subcommand or MCP tool publishes or accepts a version type; `publish_saved` sends `"published":false`
    (checked against a local mock server).
 
 Honest limit: agents run as your user and have a shell, so code alone cannot stop an agent from writing its own

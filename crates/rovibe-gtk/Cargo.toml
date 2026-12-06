@@ -18,3 +18,6 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
 vte = { package = "vte4", version = "0.10" }
+# The live-publish key is stored encrypted with a passphrase (plan §8): only the window can use it.
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc", "getrandom"] }

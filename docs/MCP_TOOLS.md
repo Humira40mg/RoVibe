@@ -195,6 +195,15 @@ Stats of « Boat Race » (fetched 2026-12-05 08:12 UTC; Roblox numbers arrive a 
 - 2026-11-14 update: Update 1.2: new boats
 ```
 
-## Coming
+## Places
 
-`publish_saved` (phase 7). Planned signatures: plan §9.
+### `publish_saved`
+
+`game?` (defaults to the agent's game), `file?` (a `.rbxl`/`.rbxlx`; defaults to the game's world file). Uploads the
+file as a new **saved** version of the game's cloud place, which players never see, and returns the revision number.
+Needs the `agent-save` key (universe-places, write). Claude Code asks the user before each call. Publishing to
+players is done by the user in the window; no tool can do it. See [PUBLISH.md](PUBLISH.md).
+
+```json
+{ "game": "boat-race", "place_id": 7654321, "file": "/home/you/Roblox/Boat Race/worlds/boat-race.rbxl", "size_bytes": 4182733, "version": "42", "published": false }
+```

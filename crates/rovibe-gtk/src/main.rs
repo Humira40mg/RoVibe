@@ -7,8 +7,10 @@
 mod app;
 mod assets_page;
 mod dialogs;
+mod live_key;
 mod memory_page;
 mod palette;
+mod publish;
 mod stats_page;
 mod studio_page;
 mod terminals;
