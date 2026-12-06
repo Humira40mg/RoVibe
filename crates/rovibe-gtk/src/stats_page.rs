@@ -1013,74 +1013,150 @@ impl StatsPage {
         (d, ok)
     }
 
-    /// Settings › API keys: the analytics key, shown masked, replaced or removed. Also opened from
+    /// Settings › API keys: every key RoVibe uses, shown masked, replaced or removed. Also opened from
     /// the banner of this page.
     pub fn key_dialog(self: &Rc<Self>) {
         use rovibe_core::secrets::{self, Store};
         let paths = self.ctx.borrow().paths.clone();
-        let current = secrets::get(&paths, "analytics").ok().flatten();
-        let state = adw::ActionRow::builder().title("Analytics key").build();
         let where_ = |s: Store| match s {
-            Store::Env => "from the ROVIBE_KEY_ANALYTICS variable",
+            Store::Env => "from its ROVIBE_KEY_… variable",
             Store::SecretService => "saved in the desktop keyring",
             Store::File => "saved in a private file",
         };
-        match &current {
-            Some((k, s)) => state.set_subtitle(&format!("{} · {}", secrets::masked(k), where_(*s))),
-            None => state.set_subtitle("Not set: RoVibe cannot read your games' stats"),
-        }
-        let rm = gtk::Button::with_label("Remove");
-        rm.add_css_class("flat");
-        rm.set_valign(gtk::Align::Center);
-        rm.set_visible(matches!(
-            current,
-            Some((_, Store::SecretService | Store::File))
+        // (key, title, without it, how to create it)
+        let specs: [(&str, &str, &str, &str); 3] = [
+            (
+                "analytics",
+                "Stats (analytics)",
+                "Not set: RoVibe cannot read your games' stats",
+                "API system universe-analytics, operation read, on your experiences.",
+            ),
+            (
+                "agent-save",
+                "Saved versions (agents)",
+                "Not set: agents cannot upload Saved versions (players never see those)",
+                "API system universe-places, operation write, on your experiences. Never add the publish \
+                 operation to this key: that is what makes Roblox refuse a publish attempted with it.",
+            ),
+            (
+                "datastore",
+                "Data stores (optional)",
+                "Not set: the Stats page does not read values your games save",
+                "API system universe-datastores, operation read (objects), on your experiences.",
+            ),
+        ];
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 18);
+        let intro = gtk::Label::new(Some(
+            "Create each key on create.roblox.com › Creator Dashboard › Open Cloud › API Keys, from your own \
+             account, also for group games (group keys cannot read analytics or upload places). One key per \
+             line below, with only what it needs. Keys never go into the config, the database or the logs.",
         ));
-        state.add_suffix(&rm);
-        let entry = adw::PasswordEntryRow::builder()
-            .title(if current.is_some() {
-                "Replace with a new key"
-            } else {
-                "Paste the key here"
-            })
-            .build();
-        let help = adw::ActionRow::builder()
-            .title("Create it on create.roblox.com › Open Cloud › API keys")
-            .subtitle("Create it from your own account (also for group games): add the universe-analytics API system, pick your experiences, tick read. RoVibe only reads; the key never goes into the config, the database or the logs.")
-            .build();
-        help.set_subtitle_lines(3);
-        let (d, ok) = self.dialog(
-            "API keys",
-            &[state.upcast_ref(), entry.upcast_ref(), help.upcast_ref()],
-            "Save",
-        );
-        let me = self.clone();
-        let dd = d.clone();
-        let p = paths.clone();
-        rm.connect_clicked(move |_| {
-            match secrets::remove(&p, "analytics") {
-                Ok(_) => (me.toast)("Analytics key removed"),
-                Err(e) => (me.toast)(&format!("{e:#}")),
+        intro.set_wrap(true);
+        intro.set_xalign(0.0);
+        intro.add_css_class("dim-label");
+        body.append(&intro);
+        let mut entries: Vec<(&'static str, adw::PasswordEntryRow)> = vec![];
+        for (key, title, unset, how) in specs {
+            let current = secrets::get(&paths, key).ok().flatten();
+            let group = adw::PreferencesGroup::builder()
+                .title(title)
+                .description(how)
+                .build();
+            let state = adw::ActionRow::builder()
+                .title(match &current {
+                    Some((k, s)) => format!("{} · {}", secrets::masked(k), where_(*s)),
+                    None => unset.to_string(),
+                })
+                .build();
+            if matches!(current, Some((_, Store::SecretService | Store::File))) {
+                let rm = gtk::Button::with_label("Remove");
+                rm.add_css_class("flat");
+                rm.set_valign(gtk::Align::Center);
+                let (me, p, st) = (self.clone(), paths.clone(), state.clone());
+                rm.connect_clicked(move |b| {
+                    match secrets::remove(&p, key) {
+                        Ok(_) => {
+                            st.set_title(unset);
+                            b.set_visible(false);
+                            (me.toast)(&format!("{title} key removed"));
+                        }
+                        Err(e) => (me.toast)(&format!("{e:#}")),
+                    }
+                    me.reload();
+                });
+                state.add_suffix(&rm);
             }
-            dd.close();
-            me.reload();
-        });
+            let entry = adw::PasswordEntryRow::builder()
+                .title(if current.is_some() {
+                    "Replace with a new key"
+                } else {
+                    "Paste the key here"
+                })
+                .build();
+            group.add(&state);
+            group.add(&entry);
+            body.append(&group);
+            entries.push((key, entry));
+        }
+        let publish = gtk::Label::new(Some(
+            "The key that publishes to players is never kept here: you type it in the Publish dialog \
+             (Ctrl+Shift+P), where it is encrypted with your passphrase.",
+        ));
+        publish.set_wrap(true);
+        publish.set_xalign(0.0);
+        publish.add_css_class("dim-label");
+        publish.add_css_class("caption");
+        body.append(&publish);
+
+        let d = adw::Dialog::builder()
+            .title("API keys")
+            .content_width(560)
+            .content_height(680)
+            .build();
+        let header = adw::HeaderBar::new();
+        let ok = gtk::Button::with_label("Save");
+        ok.add_css_class("suggested-action");
+        header.pack_end(&ok);
+        let tv = adw::ToolbarView::new();
+        tv.add_top_bar(&header);
+        tv.set_content(Some(
+            &gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .propagate_natural_height(true)
+                .child(
+                    &adw::Clamp::builder()
+                        .child(&body)
+                        .margin_top(12)
+                        .margin_bottom(18)
+                        .margin_start(12)
+                        .margin_end(12)
+                        .build(),
+                )
+                .build(),
+        ));
+        d.set_child(Some(&tv));
         let me = self.clone();
         let dd = d.clone();
         ok.connect_clicked(move |_| {
-            let key = entry.text().trim().to_string();
-            if key.is_empty() {
-                dd.close();
+            let mut saved = vec![];
+            for (key, entry) in &entries {
+                let text = entry.text().trim().to_string();
+                if text.is_empty() {
+                    continue;
+                }
+                match secrets::set(&paths, key, &text) {
+                    Ok(s) => saved.push(format!("{key} {}", where_(s))),
+                    Err(e) => return (me.toast)(&format!("{key}: {e:#}")),
+                }
+            }
+            dd.close();
+            if saved.is_empty() {
                 return;
             }
-            match secrets::set(&paths, "analytics", &key) {
-                Ok(s) => {
-                    (me.toast)(&format!("Key {}", where_(s)));
-                    dd.close();
-                    me.reload();
-                    me.fetch(false);
-                }
-                Err(e) => (me.toast)(&format!("{e:#}")),
+            (me.toast)(&format!("Key saved: {}", saved.join(", ")));
+            me.reload();
+            if saved.iter().any(|s| s.starts_with("analytics")) {
+                me.fetch(false);
             }
         });
         d.present(Some(&self.root));
