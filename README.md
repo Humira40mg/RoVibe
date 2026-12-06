@@ -57,7 +57,9 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
   players is a dialog in the window with the typed game name and a passphrase-encrypted key
   ([`docs/PUBLISH.md`](docs/PUBLISH.md));
 - MCP Control: the gateway's servers, their state, tools and logs, stop and free VRAM, and adding a server from a
-  folder (project detection, a test run, manifest written on save).
+  folder (project detection, a test run, manifest written on save);
+- backups: `rovibe backup now` (database, config, game memory, optionally the asset libraries), a daily timer,
+  pruning, and a restore that first saves what it replaces ([`docs/BACKUP.md`](docs/BACKUP.md)).
 
 The roadmap is in [`docs/PLAN.md`](docs/PLAN.md); measurements are in [`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md).
 

@@ -38,6 +38,9 @@ pub struct Config {
     #[serde(default)]
     pub stats: StatsSettings,
 
+    #[serde(default)]
+    pub backup: BackupSettings,
+
     #[serde(default, rename = "mcp_server", skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<McpServerEntry>,
 }
@@ -512,6 +515,28 @@ impl Default for StatsSettings {
             fetch_days: 35,
             auto_fetch_hours: 24,
             instrument_on_import: true,
+        }
+    }
+}
+
+/// `rovibe backup` (plan §10, phase 7).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct BackupSettings {
+    /// Where `rovibe backup now` writes; empty = `<data dir>/backups`. Another disk is better.
+    pub dir: String,
+    /// Automatic archives kept (older ones are deleted after each new one).
+    pub keep: usize,
+    /// Include the asset libraries (can be large); the database, config and game memory always are.
+    pub libraries: bool,
+}
+
+impl Default for BackupSettings {
+    fn default() -> Self {
+        BackupSettings {
+            dir: String::new(),
+            keep: 14,
+            libraries: false,
         }
     }
 }

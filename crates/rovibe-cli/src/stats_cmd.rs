@@ -1,7 +1,6 @@
 //! `rovibe stats …`: Roblox analytics history (plan §7), annotations, the instrumentation template.
 
 use std::io::{BufRead, IsTerminal, Write};
-use std::path::PathBuf;
 
 use clap::Subcommand;
 use rovibe_core::stats::{self, DEFS};
@@ -545,122 +544,18 @@ fn key_cmd(ctx: &Ctx, k: KeyCmd, json: bool) -> anyhow::Result<()> {
     }
 }
 
-fn unit_dir() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| rovibe_core::util::home_dir().join(".config"))
-        .join("systemd/user")
-}
-
-fn units() -> (String, String) {
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("rovibe"));
-    let home = std::env::var("ROVIBE_HOME")
-        .ok()
-        .filter(|h| !h.is_empty())
-        .map(|h| format!("Environment=ROVIBE_HOME={h}\n"))
-        .unwrap_or_default();
-    (
-        format!(
-            "[Unit]\nDescription=RoVibe: fetch the games' Roblox analytics\n\n[Service]\nType=oneshot\n{home}\
-             ExecStart={} stats fetch --all\n",
-            exe.display()
-        ),
-        "[Unit]\nDescription=RoVibe: daily analytics fetch\n\n[Timer]\nOnCalendar=daily\nRandomizedDelaySec=30min\n\
-         Persistent=true\n\n[Install]\nWantedBy=timers.target\n"
-            .to_string(),
-    )
-}
-
-fn systemctl(args: &[&str]) -> anyhow::Result<String> {
-    let out = std::process::Command::new("systemctl")
-        .arg("--user")
-        .args(args)
-        .output()?;
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
+const STATS_TIMER: crate::daily_timer::Daily = crate::daily_timer::Daily {
+    unit: "rovibe-stats",
+    what: "fetch the games' Roblox analytics",
+    args: "stats fetch --all",
+    journal: "stats.timer_install",
+    hint: "rovibe stats timer install",
+};
 
 fn timer_cmd(ctx: &Ctx, t: TimerCmd, json: bool) -> anyhow::Result<()> {
-    let dir = unit_dir();
     match t {
-        TimerCmd::Install { print } => {
-            let (service, timer) = units();
-            if print {
-                println!(
-                    "==> rovibe-stats.service <==\n{service}\n==> rovibe-stats.timer <==\n{timer}"
-                );
-                return Ok(());
-            }
-            anyhow::ensure!(
-                std::env::var_os("ROVIBE_NO_TIMERS").is_none(),
-                "ROVIBE_NO_TIMERS is set: not installing a timer (use --print)"
-            );
-            std::fs::create_dir_all(&dir)?;
-            rovibe_core::util::write_atomic(&dir.join("rovibe-stats.service"), service.as_bytes())?;
-            rovibe_core::util::write_atomic(&dir.join("rovibe-stats.timer"), timer.as_bytes())?;
-            systemctl(&["daemon-reload"])?;
-            systemctl(&["enable", "--now", "rovibe-stats.timer"])?;
-            journal::log(
-                &ctx.db,
-                "user",
-                None,
-                "stats.timer_install",
-                &json!({ "dir": dir }),
-            )?;
-            if json {
-                return print_json(&json!({ "installed": dir }));
-            }
-            println!(
-                "rovibe-stats.timer enabled (daily) in {}",
-                display_path(&dir)
-            );
-            Ok(())
-        }
-        TimerCmd::Remove => {
-            let _ = systemctl(&["disable", "--now", "rovibe-stats.timer"]);
-            let a = std::fs::remove_file(dir.join("rovibe-stats.timer")).is_ok();
-            let b = std::fs::remove_file(dir.join("rovibe-stats.service")).is_ok();
-            let _ = systemctl(&["daemon-reload"]);
-            if json {
-                return print_json(&json!({ "removed": a || b }));
-            }
-            println!(
-                "{}",
-                if a || b {
-                    "removed"
-                } else {
-                    "no timer installed"
-                }
-            );
-            Ok(())
-        }
-        TimerCmd::Status => {
-            let installed = dir.join("rovibe-stats.timer").exists();
-            let active = if installed {
-                systemctl(&["is-active", "rovibe-stats.timer"])?
-            } else {
-                String::new()
-            };
-            let next = if installed {
-                systemctl(&[
-                    "show",
-                    "rovibe-stats.timer",
-                    "--property=NextElapseUSecRealtime",
-                    "--value",
-                ])?
-            } else {
-                String::new()
-            };
-            if json {
-                return print_json(
-                    &json!({ "installed": installed, "active": active, "next": next }),
-                );
-            }
-            if installed {
-                println!("rovibe-stats.timer: {active}, next run {next}");
-            } else {
-                println!("not installed (rovibe stats timer install)");
-            }
-            Ok(())
-        }
+        TimerCmd::Install { print } => STATS_TIMER.install(ctx, print, json),
+        TimerCmd::Remove => STATS_TIMER.remove(json),
+        TimerCmd::Status => STATS_TIMER.status(json),
     }
 }

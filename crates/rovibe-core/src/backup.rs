@@ -1,6 +1,9 @@
-//! `rovibe assets backup|restore` (plan §6.3): a `.tar.zst` with a database snapshot (`VACUUM INTO`)
-//! and the library folder of every environment. Files indexed in place (in game folders) are not
-//! included: they stay where they are.
+//! Backups (plan §6.3, phase 7): a `.tar.zst` with a database snapshot (`VACUUM INTO`), `config.toml`, the
+//! game memory vault of every environment and, optionally, the asset library of every environment.
+//! Files indexed in place (in game folders) are not included: they stay where they are. World files have
+//! their own backups (`rovibe world backup`).
+//!
+//! `rovibe assets backup|restore` writes the same archive with the libraries and without config and vaults.
 
 use std::path::{Path, PathBuf};
 
@@ -21,6 +24,32 @@ pub struct Manifest {
     pub schema_version: usize,
     /// Environment name → its library folder when the backup was made.
     pub libraries: Vec<(String, String)>,
+    /// Environment name → its memory vault (format 2).
+    #[serde(default)]
+    pub vaults: Vec<(String, String)>,
+    /// `config.toml` is in the archive (format 2).
+    #[serde(default)]
+    pub config: bool,
+}
+
+/// What goes in an archive.
+#[derive(Debug, Clone, Default)]
+pub struct Contents {
+    pub libraries: bool,
+    pub vaults: bool,
+    /// `config.toml` to include.
+    pub config_file: Option<PathBuf>,
+}
+
+impl Contents {
+    /// Everything RoVibe owns except, unless asked, the libraries.
+    pub fn full(config_file: &Path, libraries: bool) -> Contents {
+        Contents {
+            libraries,
+            vaults: true,
+            config_file: Some(config_file.to_path_buf()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -28,15 +57,37 @@ pub struct BackupReport {
     pub archive: String,
     pub bytes: u64,
     pub libraries: Vec<(String, String)>,
+    pub vaults: Vec<(String, String)>,
+    pub config: bool,
     pub assets: i64,
     pub in_place_not_included: i64,
 }
 
+/// The asset backup: database and libraries.
 pub fn backup(
     conn: &Connection,
     cfg: &Config,
     out: &Path,
     now: i64,
+) -> anyhow::Result<BackupReport> {
+    backup_with(
+        conn,
+        cfg,
+        out,
+        now,
+        &Contents {
+            libraries: true,
+            ..Default::default()
+        },
+    )
+}
+
+pub fn backup_with(
+    conn: &Connection,
+    cfg: &Config,
+    out: &Path,
+    now: i64,
+    what: &Contents,
 ) -> anyhow::Result<BackupReport> {
     let parent = out
         .parent()
@@ -48,20 +99,35 @@ pub fn backup(
     conn.execute("VACUUM INTO ?1", [snap.to_string_lossy()])
         .context("database snapshot (VACUUM INTO)")?;
     let res = (|| -> anyhow::Result<BackupReport> {
-        let libraries: Vec<(String, PathBuf)> = cfg
-            .environments
-            .iter()
-            .map(|e| (e.name.clone(), library_root(e)))
-            .filter(|(_, p)| p.is_dir())
-            .collect();
+        let folders = |on: bool, f: &dyn Fn(&crate::config::Environment) -> PathBuf| {
+            let mut v: Vec<(String, PathBuf)> = if on {
+                cfg.environments
+                    .iter()
+                    .map(|e| (e.name.clone(), f(e)))
+                    .filter(|(_, p)| p.is_dir())
+                    .collect()
+            } else {
+                vec![]
+            };
+            v.dedup_by(|a, b| a.1 == b.1);
+            v
+        };
+        let libraries = folders(what.libraries, &library_root);
+        let vaults = folders(what.vaults, &crate::config::Environment::memory_root);
+        let config = what.config_file.as_ref().filter(|f| f.is_file());
         let manifest = Manifest {
-            format: 1,
+            format: 2,
             created_at: now,
             schema_version: crate::db::schema_version(conn)?,
             libraries: libraries
                 .iter()
                 .map(|(n, p)| (n.clone(), display_path(p)))
                 .collect(),
+            vaults: vaults
+                .iter()
+                .map(|(n, p)| (n.clone(), display_path(p)))
+                .collect(),
+            config: config.is_some(),
         };
         let tmp = out.with_extension("partial");
         let file =
@@ -77,12 +143,14 @@ pub fn backup(
         h.set_cksum();
         tar.append_data(&mut h, format!("{TOP}/manifest.json"), mjson.as_slice())?;
         tar.append_path_with_name(&snap, format!("{TOP}/rovibe.db"))?;
-        for (name, root) in &libraries {
-            tar.append_dir_all(
-                format!("{TOP}/libraries/{}", crate::util::slugify(name)),
-                root,
-            )
-            .with_context(|| format!("adding {}", root.display()))?;
+        if let Some(c) = config {
+            tar.append_path_with_name(c, format!("{TOP}/config.toml"))?;
+        }
+        for (dir, list) in [("libraries", &libraries), ("vaults", &vaults)] {
+            for (name, root) in list {
+                tar.append_dir_all(format!("{TOP}/{dir}/{}", crate::util::slugify(name)), root)
+                    .with_context(|| format!("adding {}", root.display()))?;
+            }
         }
         tar.into_inner()?.finish()?;
         std::fs::rename(&tmp, out)?;
@@ -95,6 +163,8 @@ pub fn backup(
             archive: display_path(out),
             bytes: std::fs::metadata(out)?.len(),
             libraries: manifest.libraries,
+            vaults: manifest.vaults,
+            config: manifest.config,
             assets,
             in_place_not_included: in_place,
         })
@@ -109,15 +179,29 @@ pub struct RestoreReport {
     /// Previous database, kept next to it.
     pub previous_database: Option<String>,
     pub libraries: Vec<(String, String)>,
+    pub vaults: Vec<(String, String)>,
+    /// Previous config.toml, kept next to it, when the archive had one.
+    pub previous_config: Option<String>,
     /// Environments of the archive that do not exist in the current config.
     pub skipped: Vec<String>,
 }
 
-/// Restores an archive. The database is replaced (the old one is kept as `rovibe.db.before-restore-…`),
-/// library files are written back into the libraries of the environments of the same name.
+/// Restores an archive. The database (and `config.toml`, when the archive has one) is replaced, the old
+/// one kept as `….before-restore-<time>`; library and vault files are written back into the folders of the
+/// environments of the same name (files the archive does not have are left alone).
 /// Nothing else may have the database open: close the window first.
 pub fn restore(
     db_file: &Path,
+    cfg: &Config,
+    archive: &Path,
+    now: i64,
+) -> anyhow::Result<RestoreReport> {
+    restore_with(db_file, None, cfg, archive, now)
+}
+
+pub fn restore_with(
+    db_file: &Path,
+    config_file: Option<&Path>,
     cfg: &Config,
     archive: &Path,
     now: i64,
@@ -138,8 +222,28 @@ pub fn restore(
             &std::fs::read(top.join("manifest.json"))
                 .context("not a RoVibe backup (no manifest.json)")?,
         )?;
-        if manifest.format != 1 {
+        if !(1..=2).contains(&manifest.format) {
             bail!("unsupported backup format {}", manifest.format);
+        }
+        // The config first: the folders below are those of the restored environments.
+        let mut previous_config = None;
+        let mut cfg = cfg.clone();
+        if let Some(cf) = config_file
+            && manifest.config
+        {
+            let archived = top.join("config.toml");
+            let restored = Config::load_or_default(&archived)
+                .context("the config.toml in the archive is unreadable")?;
+            if cf.exists() {
+                let keep = PathBuf::from(format!("{}.before-restore-{}", cf.display(), stamp(now)));
+                std::fs::copy(cf, &keep)?;
+                previous_config = Some(display_path(&keep));
+            }
+            if let Some(d) = cf.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            std::fs::copy(&archived, cf)?;
+            cfg = restored;
         }
         let snap = top.join("rovibe.db");
         // Check the snapshot opens and migrates before touching anything.
@@ -165,29 +269,108 @@ pub fn restore(
             previous = Some(display_path(&keep));
         }
         std::fs::copy(&snap, db_file)?;
-        let mut libraries = vec![];
         let mut skipped = vec![];
-        for (name, _) in &manifest.libraries {
-            let src = top.join("libraries").join(crate::util::slugify(name));
-            match cfg.environment(name) {
-                Some(env) if src.is_dir() => {
-                    let dest = library_root(env);
-                    copy_tree(&src, &dest)?;
-                    libraries.push((name.clone(), display_path(&dest)));
+        let mut put_back = |dir: &str,
+                            list: &[(String, String)],
+                            dest_of: &dyn Fn(&crate::config::Environment) -> PathBuf|
+         -> anyhow::Result<Vec<(String, String)>> {
+            let mut done = vec![];
+            for (name, _) in list {
+                let src = top.join(dir).join(crate::util::slugify(name));
+                match cfg.environment(name) {
+                    Some(env) if src.is_dir() => {
+                        let dest = dest_of(env);
+                        copy_tree(&src, &dest)?;
+                        done.push((name.clone(), display_path(&dest)));
+                    }
+                    Some(_) => {}
+                    None => {
+                        if !skipped.contains(name) {
+                            skipped.push(name.clone());
+                        }
+                    }
                 }
-                Some(_) => {}
-                None => skipped.push(name.clone()),
             }
-        }
+            Ok(done)
+        };
+        let libraries = put_back("libraries", &manifest.libraries, &library_root)?;
+        let vaults = put_back(
+            "vaults",
+            &manifest.vaults,
+            &crate::config::Environment::memory_root,
+        )?;
         Ok(RestoreReport {
             database: display_path(db_file),
             previous_database: previous,
             libraries,
+            vaults,
+            previous_config,
             skipped,
         })
     })();
     let _ = std::fs::remove_dir_all(&staging);
     res
+}
+
+/// Archives in a backup folder, newest first: (path, bytes, modified unix time).
+pub fn list(dir: &Path) -> Vec<(PathBuf, u64, i64)> {
+    let mut v: Vec<(PathBuf, u64, i64)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.starts_with("rovibe-") && n.ends_with(".tar.zst")
+        })
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            let t = m
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_secs() as i64;
+            Some((e.path(), m.len(), t))
+        })
+        .collect();
+    v.sort_by(|a, b| b.2.cmp(&a.2).then(b.0.cmp(&a.0)));
+    v
+}
+
+/// Where `rovibe backup now` writes: `[backup] dir`, or `<data dir>/backups`.
+pub fn default_dir(paths: &crate::Paths, cfg: &Config) -> PathBuf {
+    if cfg.backup.dir.trim().is_empty() {
+        paths.data_dir.join("backups")
+    } else {
+        crate::util::expand_tilde(cfg.backup.dir.trim())
+    }
+}
+
+/// Name of an automatic archive.
+pub fn auto_name(now: i64) -> String {
+    format!("rovibe-{}.tar.zst", stamp(now))
+}
+
+/// Deletes the oldest automatic archives (`rovibe-<time>.tar.zst`) beyond `keep`. Archives named
+/// otherwise (`rovibe-before-restore-…`, your own) are never deleted.
+pub fn prune(dir: &Path, keep: usize) -> Vec<PathBuf> {
+    let auto: Vec<PathBuf> = list(dir)
+        .into_iter()
+        .map(|(p, _, _)| p)
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_prefix("rovibe-"))
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+        })
+        .collect();
+    let mut removed = vec![];
+    for p in auto.into_iter().skip(keep.max(1)) {
+        if std::fs::remove_file(&p).is_ok() {
+            removed.push(p);
+        }
+    }
+    removed
 }
 
 fn copy_tree(src: &Path, dest: &Path) -> anyhow::Result<()> {
@@ -240,5 +423,45 @@ mod tests {
         assert!(Path::new(&stored).exists(), "library file restored");
         let conn = crate::db::open(&db).unwrap();
         assert_eq!(assets::count(&conn).unwrap(), 1);
+    }
+}
+
+#[cfg(test)]
+mod prune_tests {
+    use super::*;
+
+    #[test]
+    fn prune_keeps_the_newest_automatic_archives_only() {
+        let d = tempfile::tempdir().unwrap();
+        for (i, n) in [
+            "rovibe-20261201-010000.tar.zst",
+            "rovibe-20261202-010000.tar.zst",
+            "rovibe-20261203-010000.tar.zst",
+            "rovibe-before-restore-20261201-000000.tar.zst",
+            "mine.tar.zst",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let f = d.path().join(n);
+            std::fs::write(&f, b"x").unwrap();
+            let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + i as u64);
+            std::fs::File::options()
+                .write(true)
+                .open(&f)
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        }
+        let removed = prune(d.path(), 2);
+        assert_eq!(removed.len(), 1);
+        assert!(removed[0].ends_with("rovibe-20261201-010000.tar.zst"));
+        assert!(
+            d.path()
+                .join("rovibe-before-restore-20261201-000000.tar.zst")
+                .exists()
+        );
+        assert!(d.path().join("mine.tar.zst").exists());
+        assert_eq!(list(d.path()).len(), 3, "mine.tar.zst is not RoVibe's");
     }
 }

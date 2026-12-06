@@ -126,6 +126,7 @@ impl App {
         menu.append(Some("New environment…"), Some("app.add-env"));
         menu.append(Some("API keys…"), Some("app.api-keys"));
         menu.append(Some("Publish to players…"), Some("app.publish"));
+        menu.append(Some("Back up now"), Some("app.backup"));
         menu.append(Some("Quit"), Some("app.quit"));
         let menu_button = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")
@@ -490,11 +491,26 @@ impl App {
         }
     }
 
+    /// `rovibe backup now` in the background (database, config, game memory; libraries per config).
+    fn backup_now(self: &Rc<Self>) {
+        self.toast("Backing up…");
+        let me = self.clone();
+        run_rovibe(vec!["backup".into(), "now".into()], move |r| match r {
+            Ok(v) => me.toast(&format!(
+                "Backup written: {} ({:.1} MB)",
+                v["archive"].as_str().unwrap_or("?"),
+                v["bytes"].as_f64().unwrap_or(0.0) / 1048576.0
+            )),
+            Err(e) => me.toast(&format!("Backup failed: {e}")),
+        });
+    }
+
     fn install_actions(self: &Rc<Self>, app: &adw::Application) {
         self.action(app, "api-keys", &[], |a| {
             a.stack.set_visible_child_name("stats");
             a.stats.key_dialog();
         });
+        self.action(app, "backup", &[], |a| a.backup_now());
         self.action(app, "palette", &["<Ctrl><Shift>k"], |a| a.palette.toggle());
         self.action(app, "new-terminal", &["<Ctrl><Shift>t"], |a| {
             a.new_terminal(None)
@@ -637,6 +653,11 @@ impl App {
             Command::new("Import games from a folder…", "", "app.import-games"),
             Command::new("New environment…", "", "app.add-env"),
             Command::new("API keys…", "", "app.api-keys"),
+            Command::new(
+                "Back up now (database, config, game memory)",
+                "",
+                "app.backup",
+            ),
             Command::new(
                 "Publish the selected game to players…",
                 "Ctrl+Shift+P",

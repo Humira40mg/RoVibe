@@ -12,6 +12,8 @@ use rovibe_core::{Ctx, Paths, games, journal};
 
 mod agent_cmd;
 mod assets_cmd;
+mod backup_cmd;
+mod daily_timer;
 mod locks_cmd;
 mod memory_cmd;
 mod stats_cmd;
@@ -59,6 +61,9 @@ enum Cmd {
     /// Roblox analytics of your games: fetch, dashboard, annotations, instrumentation, API keys.
     #[command(subcommand)]
     Stats(stats_cmd::StatsCmd),
+    /// Back up RoVibe's database, config and game memory (and, optionally, the asset libraries).
+    #[command(subcommand)]
+    Backup(backup_cmd::BackupCmd),
     /// Upload the game's world (or --file) to Roblox as a Saved version: stored, openable in Studio, never
     /// given to players. Publishing to players is only done by you, in the window (Ctrl+Shift+P).
     PublishSaved {
@@ -349,6 +354,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::Assets(c) => assets_cmd::assets_cmd(c, json),
         Cmd::Memory(c) => memory_cmd::memory_cmd(c, json),
         Cmd::Stats(c) => stats_cmd::stats_cmd(c, json),
+        Cmd::Backup(c) => backup_cmd::backup_cmd(c, json),
         Cmd::McpServers(c) => assets_cmd::servers_cmd(c, json),
         Cmd::Journal { game, since, limit } => {
             let ctx = Ctx::open()?;

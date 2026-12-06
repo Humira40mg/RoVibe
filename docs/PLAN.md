@@ -386,7 +386,9 @@ user timers work.
 - Gallery: `GridView` with recycled cells; thumbnails decoded on demand into an LRU cache bounded in bytes
   (default 48 MB). Detail pane: big preview, GStreamer playback with waveform and cursor, edit fields, link to game,
   copy Roblox asset ID, delete. Room is left for a 3D viewer later.
-- `rovibe assets backup <file.tar.zst>` / `restore` (DB snapshot via `VACUUM INTO` + asset files).
+- `rovibe assets backup <file.tar.zst>` / `restore` (DB snapshot via `VACUUM INTO` + asset files). Phase 7 adds
+  `rovibe backup now|list|restore|timer`: database, `config.toml` and memory vaults (libraries on request), pruned
+  automatic archives, a daily timer, and a safety archive before every restore (`docs/BACKUP.md`).
 
 **Where the barrier lives — decision (2026-12-05): inside RoVibe's own gateway (§6.4), plus a Claude Code hook for
 the two direct servers.**
@@ -593,6 +595,7 @@ rovibe game add|list|show|edit           # --repo --folder --universe --place --
 rovibe agent start|list|attach|stop|status|hook
 rovibe lock acquire|renew|release|status|break|reap
 rovibe studio switch|status|close        rovibe world backup|list|restore|size
+rovibe backup now|list|restore|timer
 rovibe assets search|get|import|register|register-generation|guard|link|mark-uploaded|edit|rm|backup|restore
 rovibe stats fetch|show|summary|annotate
 rovibe publish-saved --game X [--file F] # Saved only
