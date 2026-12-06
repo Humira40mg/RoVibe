@@ -8,7 +8,7 @@ pkgrel=1
 pkgdesc="Control room for multi-agent Roblox development: Claude Code agents, Studio locks, assets, game memory, stats"
 arch=('x86_64' 'aarch64')
 url="https://github.com/Humira40mg/RoVibe"
-license=('LicenseRef-unknown')
+license=('MIT')
 depends=('gtk4' 'libadwaita' 'vte4' 'glib2' 'cairo' 'pango' 'gcc-libs' 'glibc')
 makedepends=('cargo' 'git')
 optdepends=(
@@ -60,6 +60,7 @@ package() {
   install -Dm644 packaging/io.github.humira40mg.RoVibe.desktop -t "$pkgdir/usr/share/applications"
   install -Dm644 packaging/icons/io.github.humira40mg.RoVibe.svg \
     -t "$pkgdir/usr/share/icons/hicolor/scalable/apps"
+  install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
   install -Dm644 README.md -t "$pkgdir/usr/share/doc/$pkgname"
   cp -r docs "$pkgdir/usr/share/doc/$pkgname/"
 }

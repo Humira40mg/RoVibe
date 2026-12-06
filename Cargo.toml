@@ -7,6 +7,7 @@ exclude = ["proto/egui-term"]
 version = "0.1.0"
 edition = "2024"
 repository = "https://github.com/Humira40mg/RoVibe"
+license = "MIT"
 rust-version = "1.85"
 
 [workspace.dependencies]

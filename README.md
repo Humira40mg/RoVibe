@@ -151,4 +151,4 @@ Claude Code CLI, and optionally mcpctl (a local MCP gateway) for generation serv
 
 ## License
 
-To be decided.
+[MIT](LICENSE).

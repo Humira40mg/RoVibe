@@ -3,6 +3,7 @@ name = "rovibe-core"
 description = "RoVibe core: database, config, games, locks, assets, stats. No GUI dependency."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 
 [dependencies]

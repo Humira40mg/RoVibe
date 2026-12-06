@@ -3,6 +3,7 @@ name = "rovibe-cli"
 description = "The `rovibe` command: every RoVibe action from the shell, plus `rovibe mcp`. No GUI dependency."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 
 [[bin]]

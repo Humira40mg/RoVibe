@@ -3,6 +3,7 @@ name = "rovibe-mcp"
 description = "RoVibe MCP server (stdio) for agents. No GUI dependency."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
