@@ -44,6 +44,8 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 - the asset library (dedup, previews, full-text search, Roblox ids, backups, gallery with playback) and
   `rovibe gateway`, which serves local MCP servers on demand, shares the GPU, and stops agents from generating
   what already exists;
+- other agent CLIs: Codex, OpenCode or your own profile can run agents too, in tmux, with RoVibe's MCP tools and
+  the brief ([`docs/AGENT_CLIS.md`](docs/AGENT_CLIS.md));
 - agents: Claude Code background sessions started per game, their state in the sidebar (working, waiting for you,
   done, failed) from Claude Code hooks, sessions opened in tabs, desktop notifications, and four sub-agents
   (checker, playtester, 3D artist, audio);

@@ -236,6 +236,63 @@ pub struct AgentSettings {
     /// First prompt of an agent started without a task; the default when unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_prompt: Option<String>,
+    /// Which agent CLI new agents run: `claude` (Claude Code, the default and the most integrated), `codex`,
+    /// `opencode`, or a profile of `clis`. Other CLIs run in tmux (docs/AGENT_CLIS.md).
+    pub cli: String,
+    /// Extra arguments for `cli` when it is not Claude Code (Claude's are `claude_args`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cli_args: Vec<String>,
+    /// Your own agent CLI profiles (or changes to the built-in `codex` and `opencode` ones).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub clis: BTreeMap<String, CliProfile>,
+}
+
+/// How RoVibe starts an agent CLI other than Claude Code.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CliProfile {
+    /// The program, e.g. `codex`.
+    pub command: String,
+    /// Arguments always given to it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// How the first message is passed: `arg` (last argument), `flag:<flag>` (e.g. `flag:--prompt`) or
+    /// `none`.
+    pub prompt: String,
+    /// How RoVibe's MCP servers are given to it: `codex` (`-c mcp_servers.…` overrides), `opencode`
+    /// (`OPENCODE_CONFIG_CONTENT`) or `none` (configure them in the CLI yourself).
+    pub mcp: String,
+    /// Flag that picks the model, e.g. `--model` (none: the model field is ignored).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_flag: Option<String>,
+}
+
+impl Default for CliProfile {
+    fn default() -> Self {
+        CliProfile {
+            command: String::new(),
+            args: vec![],
+            prompt: "arg".into(),
+            mcp: "none".into(),
+            model_flag: None,
+        }
+    }
+}
+
+/// The agent CLIs RoVibe knows without configuration (besides `claude`).
+pub fn builtin_cli(name: &str) -> Option<CliProfile> {
+    let p = |command: &str, prompt: &str, mcp: &str| CliProfile {
+        command: command.into(),
+        args: vec![],
+        prompt: prompt.into(),
+        mcp: mcp.into(),
+        model_flag: Some("--model".into()),
+    };
+    match name {
+        "codex" => Some(p("codex", "arg", "codex")),
+        "opencode" => Some(p("opencode", "flag:--prompt", "opencode")),
+        _ => None,
+    }
 }
 
 /// First prompt of an agent started without a task (`[agents] start_prompt` overrides it).
@@ -243,6 +300,22 @@ pub const DEFAULT_START_PROMPT: &str = "You were started from RoVibe without a t
     say in one short sentence that you are ready, then wait for the user's instructions.";
 
 impl AgentSettings {
+    /// The profile of an agent CLI other than Claude Code: yours first, then the built-in one.
+    pub fn profile(&self, cli: &str) -> Option<CliProfile> {
+        self.clis.get(cli).cloned().or_else(|| builtin_cli(cli))
+    }
+
+    /// Every CLI name agents can run.
+    pub fn cli_names(&self) -> Vec<String> {
+        let mut v: Vec<String> = ["claude", "codex", "opencode"].map(String::from).to_vec();
+        for k in self.clis.keys() {
+            if !v.contains(k) {
+                v.push(k.clone());
+            }
+        }
+        v
+    }
+
     /// The first prompt of an agent started without a task.
     pub fn start_prompt(&self) -> &str {
         self.start_prompt
@@ -268,6 +341,9 @@ impl Default for AgentSettings {
             subagents: true,
             quick_start: true,
             start_prompt: None,
+            cli: "claude".into(),
+            cli_args: vec![],
+            clis: BTreeMap::new(),
         }
     }
 }
@@ -647,6 +723,32 @@ impl Config {
                         m.folder
                     );
                 }
+            }
+        }
+        if self.agents.cli != "claude" && self.agents.profile(&self.agents.cli).is_none() {
+            bail!(
+                "agents.cli « {} » is not one of {}",
+                self.agents.cli,
+                self.agents.cli_names().join(", ")
+            );
+        }
+        for (name, p) in &self.agents.clis {
+            if name == "claude" || name == "claude-bg" || name == "tmux" {
+                bail!("agents.clis.{name}: this name is taken");
+            }
+            if p.command.trim().is_empty() {
+                bail!("agents.clis.{name}: command is empty");
+            }
+            let prompt_ok = p.prompt == "arg"
+                || p.prompt == "none"
+                || p.prompt
+                    .strip_prefix("flag:")
+                    .is_some_and(|f| !f.is_empty());
+            if !prompt_ok {
+                bail!("agents.clis.{name}: prompt must be arg, none or flag:<flag>");
+            }
+            if !["codex", "opencode", "none"].contains(&p.mcp.as_str()) {
+                bail!("agents.clis.{name}: mcp must be codex, opencode or none");
             }
         }
         if !AGENT_BACKENDS.contains(&self.agents.backend.as_str()) {

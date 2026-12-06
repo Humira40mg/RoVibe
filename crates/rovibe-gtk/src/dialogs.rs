@@ -336,6 +336,11 @@ pub fn new_agent(
 
 /// The agent command as one line: `claude [--model m] [--permission-mode p] [extra args]`.
 pub fn agent_command_line(a: &rovibe_core::config::AgentSettings) -> String {
+    if a.cli != "claude" {
+        let mut words = vec![a.cli.clone()];
+        words.extend(a.cli_args.iter().cloned());
+        return crate::mcp_page::join_args(&words);
+    }
     let mut words = vec!["claude".to_string()];
     if let Some(m) = &a.model {
         words.extend(["--model".into(), m.clone()]);
@@ -347,10 +352,40 @@ pub fn agent_command_line(a: &rovibe_core::config::AgentSettings) -> String {
     crate::mcp_page::join_args(&words)
 }
 
-/// Model, permission mode and the other arguments of an agent command line.
+/// Model, permission mode and the other arguments of a Claude Code command line.
 pub type AgentCommand = (Option<String>, Option<String>, Vec<String>);
 
-/// Reads a command line back into (model, permission mode, other arguments).
+/// Applies an agent command line to the settings: `claude …` (model, permission mode, other arguments)
+/// or another agent CLI (`codex …`, `opencode …`, a profile of `[agents.clis]`) with its arguments.
+pub fn apply_agent_command(
+    a: &mut rovibe_core::config::AgentSettings,
+    line: &str,
+) -> Result<(), String> {
+    let words = crate::mcp_page::split_args(line);
+    if let Some((first, rest)) = words.split_first() {
+        let name = first.rsplit('/').next().unwrap_or(first);
+        if name != "claude" {
+            if a.profile(name).is_none() {
+                return Err(format!(
+                    "The command must start with one of {} (or add a profile under [agents.clis] in \
+                     config.toml)",
+                    a.cli_names().join(", ")
+                ));
+            }
+            a.cli = name.to_string();
+            a.cli_args = rest.to_vec();
+            return Ok(());
+        }
+    }
+    let (model, mode, extra) = parse_agent_command(line)?;
+    a.cli = "claude".into();
+    a.model = model;
+    a.permission_mode = mode;
+    a.claude_args = extra;
+    Ok(())
+}
+
+/// Reads a Claude Code command line back into (model, permission mode, other arguments).
 pub fn parse_agent_command(line: &str) -> Result<AgentCommand, String> {
     let words = crate::mcp_page::split_args(line);
     let Some((first, rest)) = words.split_first() else {
@@ -412,7 +447,9 @@ pub fn agent_settings(parent: &gtk::Widget, ctx: Shared, done: impl Fn(String) +
     let hint = gtk::Label::new(Some(
         "For example claude --model opus --permission-mode acceptEdits. RoVibe adds its own options \
          (background session, its hooks and MCP servers, the game's brief). Permission modes: manual, \
-         acceptEdits, auto, plan.",
+         acceptEdits, auto, plan. Other agent CLIs work too, in a tmux session: codex, opencode (e.g. \
+         codex --model gpt-5), with RoVibe's MCP tools and the brief in their first message, but no live \
+         status or asset guard (docs/AGENT_CLIS.md).",
     ));
     hint.set_wrap(true);
     hint.set_xalign(0.0);
@@ -425,22 +462,18 @@ pub fn agent_settings(parent: &gtk::Widget, ctx: Shared, done: impl Fn(String) +
     let (dialog, ok) = frame("Agent settings", body.upcast_ref(), "Save");
     let d = dialog.clone();
     ok.connect_clicked(move |_| {
-        let (model, mode, extra) = match parse_agent_command(command.text().as_str()) {
-            Ok(v) => v,
-            Err(e) => {
-                err.set_text(&e);
-                err.set_visible(true);
-                return;
-            }
-        };
+        let mut agents = ctx.borrow().config.agents.clone();
+        if let Err(e) = apply_agent_command(&mut agents, command.text().as_str()) {
+            err.set_text(&e);
+            err.set_visible(true);
+            return;
+        }
         let text = prompt.text().trim().to_string();
         let r = {
             let mut c = ctx.borrow_mut();
+            c.config.agents = agents;
             let s = &mut c.config.agents;
             s.quick_start = quick.is_active();
-            s.model = model;
-            s.permission_mode = mode;
-            s.claude_args = extra;
             s.start_prompt = (!text.is_empty()
                 && text != rovibe_core::config::DEFAULT_START_PROMPT)
                 .then_some(text);
@@ -463,6 +496,31 @@ pub fn agent_settings(parent: &gtk::Widget, ctx: Shared, done: impl Fn(String) +
 #[cfg(test)]
 mod agent_command_tests {
     use super::*;
+
+    #[test]
+    fn other_clis_in_the_command() {
+        let mut a = rovibe_core::config::AgentSettings::default();
+        apply_agent_command(&mut a, "codex --model gpt-5 -a on-request").unwrap();
+        assert_eq!(
+            (a.cli.as_str(), a.cli_args.clone()),
+            (
+                "codex",
+                vec![
+                    "--model".to_string(),
+                    "gpt-5".into(),
+                    "-a".into(),
+                    "on-request".into()
+                ]
+            )
+        );
+        assert_eq!(agent_command_line(&a), "codex --model gpt-5 -a on-request");
+        assert!(apply_agent_command(&mut a, "aider").is_err());
+        apply_agent_command(&mut a, "claude --model opus").unwrap();
+        assert_eq!(
+            (a.cli.as_str(), a.model.as_deref()),
+            ("claude", Some("opus"))
+        );
+    }
 
     #[test]
     fn command_line_round_trip() {

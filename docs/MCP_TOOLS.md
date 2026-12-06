@@ -207,3 +207,19 @@ players is done by the user in the window; no tool can do it. See [PUBLISH.md](P
 ```json
 { "game": "boat-race", "place_id": 7654321, "file": "/home/you/Roblox/Boat Race/worlds/boat-race.rbxl", "size_bytes": 4182733, "version": "42", "published": false }
 ```
+
+## Cloud actions (optional `agent-cloud` key)
+
+None of these is pre-allowed: Claude Code asks the user before each call. `game?` defaults to the agent's game. See
+[CLOUD.md](CLOUD.md) for the key and Roblox's limits.
+
+| Tool | Arguments | Does |
+|---|---|---|
+| `cloud_luau_run` | `script`, `place_version?`, `timeout_seconds?` (1–300, default 60) | Runs Luau on the place in a headless server; returns `state`, `results`, `error`, `logs` |
+| `cloud_events_list` | `include_past?` | The game's events (id, title, times, visibility, categories) |
+| `cloud_event_save` | `event_id?`, `title`, `subtitle`, `description`, `start_time`, `end_time`, `visibility`, `categories`, `tagline`, `place_id` | Creates an event (private by default) or changes the given fields of one |
+| `cloud_event_delete` | `event_id` | Deletes an event |
+| `cloud_thumbnails_list` | | The game page's thumbnails, in order |
+| `cloud_thumbnail_add` | `file`, `alt_text?`, `position?` | Uploads an image and adds it to the thumbnails |
+| `cloud_thumbnails_set` | `assets` | Keeps only these images, in this order |
+| `cloud_icon_set` | `file?` or `asset?` | Sets the game icon |

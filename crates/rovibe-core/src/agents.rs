@@ -6,6 +6,11 @@
 //! row here. Hooks are passed per session with `--settings <file>`: the user's own Claude settings are
 //! never edited to run agents.
 //!
+//! Other agent CLIs (Codex, OpenCode, your own profiles, see `config::CliProfile`) run in a detached tmux
+//! session too; their `backend` is the CLI's name. They get RoVibe's MCP servers on their command line or
+//! environment and the brief and memory briefing in their first message, but no hooks: their state is
+//! `working` until their tmux session ends, or what they report with the `agent_status` tool.
+//!
 //! States: `working` (busy), `waiting` (needs you: permission, question, dialog), `done` (finished its
 //! turn), `failed` (API error or did not start), `stopped` (process gone; `attach` resumes it).
 
@@ -786,6 +791,8 @@ pub struct StartOptions {
     /// A Claude Code agent definition to run as the main agent (`--agent`).
     pub agent: Option<String>,
     pub backend: Option<String>,
+    /// `claude` (default from the config) or another agent CLI (`codex`, `opencode`, a profile).
+    pub cli: Option<String>,
     /// Start somewhere else than the game's code folder.
     pub cwd: Option<PathBuf>,
 }
@@ -847,6 +854,11 @@ pub fn claude_bin() -> String {
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "claude".into())
+}
+
+/// True for agents that run in a tmux session (every backend but Claude Code's background sessions).
+pub fn uses_tmux(backend: &str) -> bool {
+    backend != "claude-bg"
 }
 
 fn tmux_session(a: &Agent) -> String {
@@ -959,6 +971,158 @@ pub fn plan_launch(
     })
 }
 
+/// A TOML value for a `-c key=value` override (JSON strings and arrays are valid TOML).
+fn toml_value(v: &Value) -> String {
+    match v {
+        Value::Object(o) => format!(
+            "{{{}}}",
+            o.iter()
+                .map(|(k, v)| format!("{}={}", Value::String(k.clone()), toml_value(v)))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        Value::Array(a) => format!(
+            "[{}]",
+            a.iter().map(toml_value).collect::<Vec<_>>().join(",")
+        ),
+        other => other.to_string(),
+    }
+}
+
+/// The first message of an agent CLI without hooks: the brief and the memory briefing, then the task.
+pub fn cli_first_message(
+    cfg: &Config,
+    g: &Game,
+    name: &str,
+    memory: Option<&str>,
+    task: &str,
+) -> String {
+    let mut parts = vec![];
+    if cfg.agents.brief {
+        parts.push(brief(g, name).replace(
+            "mcp__rovibe__agent_status",
+            "agent_status (rovibe MCP server)",
+        ));
+    }
+    if let Some(m) = memory.filter(|m| !m.trim().is_empty()) {
+        parts.push(m.trim().to_string());
+    }
+    if parts.is_empty() {
+        return task.to_string();
+    }
+    parts.push(format!("Your task:\n{task}"));
+    parts.join("\n\n")
+}
+
+/// Builds the tmux command that starts `a` with another agent CLI (`p`).
+#[allow(clippy::too_many_arguments)]
+pub fn plan_cli_launch(
+    cfg: &Config,
+    paths: &Paths,
+    g: &Game,
+    a: &Agent,
+    o: &StartOptions,
+    p: &crate::config::CliProfile,
+    memory: Option<&str>,
+    rovibe: &Path,
+    cwd: &Path,
+) -> anyhow::Result<Launch> {
+    let dir = paths.state_dir.join("agents").join(a.id.to_string());
+    std::fs::create_dir_all(&dir)?;
+    let mut env: BTreeMap<String, String> = cfg.agents.env.clone();
+    env.insert("ROVIBE_GAME".into(), g.slug.clone());
+    env.insert("ROVIBE_AGENT".into(), a.name.clone());
+    env.insert("ROVIBE_AGENT_ID".into(), a.id.to_string());
+    env.insert("ROVIBE_AGENT_LABEL".into(), a.label());
+    if let Some(h) = std::env::var_os("ROVIBE_HOME").filter(|v| !v.is_empty()) {
+        env.insert("ROVIBE_HOME".into(), h.to_string_lossy().into_owned());
+    }
+    let mut session_env = env.clone();
+    let mut args: Vec<String> = p.args.clone();
+    if cfg.agents.cli == a.backend {
+        args.extend(cfg.agents.cli_args.iter().cloned());
+    }
+    // RoVibe's MCP servers, with the agent's identity in their own environment.
+    let servers = session_mcp(cfg, rovibe, &env, &[])
+        .map(|m| m["mcpServers"].clone())
+        .unwrap_or(Value::Null);
+    if let Some(list) = servers.as_object() {
+        match p.mcp.as_str() {
+            "codex" => {
+                for (name, s) in list {
+                    for key in ["command", "args", "env"] {
+                        args.extend([
+                            "-c".into(),
+                            format!("mcp_servers.{name}.{key}={}", toml_value(&s[key])),
+                        ]);
+                    }
+                }
+            }
+            "opencode" => {
+                let mut servers = serde_json::Map::new();
+                for (name, s) in list {
+                    let mut command = vec![s["command"].clone()];
+                    command.extend(s["args"].as_array().cloned().unwrap_or_default());
+                    servers.insert(
+                        name.clone(),
+                        json!({ "type": "local", "command": command, "environment": s["env"] }),
+                    );
+                }
+                session_env.insert(
+                    "OPENCODE_CONFIG_CONTENT".into(),
+                    json!({ "mcp": { "servers": servers } }).to_string(),
+                );
+            }
+            _ => {}
+        }
+    }
+    if let (Some(flag), Some(m)) = (&p.model_flag, o.model.as_ref()) {
+        args.extend([flag.clone(), m.clone()]);
+    }
+    let task = o.task.trim();
+    let first = cli_first_message(cfg, g, &a.name, memory, task);
+    match p.prompt.as_str() {
+        "none" => {}
+        "arg" => {
+            if first.starts_with('-') {
+                args.push("--".into());
+            }
+            args.push(first);
+        }
+        f => {
+            if let Some(flag) = f.strip_prefix("flag:") {
+                args.extend([flag.to_string(), first]);
+            }
+        }
+    }
+    crate::util::write_atomic(
+        &dir.join("launch.json"),
+        serde_json::to_string_pretty(
+            &json!({ "cli": a.backend, "command": p.command, "args": args }),
+        )?
+        .as_bytes(),
+    )?;
+    let mut targs = vec![
+        "new-session".into(),
+        "-d".into(),
+        "-s".into(),
+        tmux_session(a),
+        "-c".into(),
+        cwd.to_string_lossy().into_owned(),
+    ];
+    for (k, v) in &session_env {
+        targs.extend(["-e".into(), format!("{k}={v}")]);
+    }
+    targs.push(p.command.clone());
+    targs.extend(args);
+    Ok(Launch {
+        program: "tmux".into(),
+        args: targs,
+        env,
+        cwd: cwd.to_path_buf(),
+    })
+}
+
 /// Runs `c` and returns (success, stdout + stderr), killing it after `limit`.
 fn run_with_timeout(mut c: Command, limit: Duration) -> anyhow::Result<(bool, String)> {
     let mut child = c
@@ -1043,9 +1207,24 @@ pub fn start(
     } else {
         o
     };
-    let backend = o.backend.clone().unwrap_or(cfg.agents.backend.clone());
+    let cli = o.cli.clone().unwrap_or(cfg.agents.cli.clone());
+    let profile = if cli == "claude" {
+        None
+    } else {
+        Some(cfg.agents.profile(&cli).with_context(|| {
+            format!(
+                "unknown agent CLI « {cli} »: one of {}",
+                cfg.agents.cli_names().join(", ")
+            )
+        })?)
+    };
+    // Another CLI runs in tmux; its backend is its name.
+    let backend = match &profile {
+        Some(_) => cli.clone(),
+        None => o.backend.clone().unwrap_or(cfg.agents.backend.clone()),
+    };
     anyhow::ensure!(
-        crate::config::AGENT_BACKENDS.contains(&backend.as_str()),
+        profile.is_some() || crate::config::AGENT_BACKENDS.contains(&backend.as_str()),
         "unknown backend « {backend} »"
     );
     let cwd = match &o.cwd {
@@ -1068,7 +1247,7 @@ pub fn start(
             model: o.model.clone().or(cfg.agents.model.clone()),
             // `claude --bg` picks the session id itself (and ignores --session-id): the SessionStart
             // hook records it. tmux sessions run plain `claude`, which takes ours.
-            session_id: if backend == "tmux" {
+            session_id: if backend == "tmux" && profile.is_none() {
                 Some(new_uuid()?)
             } else {
                 None
@@ -1076,7 +1255,19 @@ pub fn start(
         },
         at,
     )?;
-    let launch = plan_launch(cfg, paths, g, &a, o, rovibe, &cwd)?;
+    let launch = match &profile {
+        Some(p) => {
+            let memory = if cfg.memory.briefing {
+                crate::memory::briefing(conn, cfg, &g.slug, cfg.memory.briefing_chars)
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            plan_cli_launch(cfg, paths, g, &a, o, p, memory.as_deref(), rovibe, &cwd)?
+        }
+        None => plan_launch(cfg, paths, g, &a, o, rovibe, &cwd)?,
+    };
     let result = run_with_timeout(launch.command(), Duration::from_secs(60));
     let fail = |why: String| -> anyhow::Error {
         let _ = update(
@@ -1111,9 +1302,10 @@ pub fn start(
             out
         }));
     }
-    let handle = match backend.as_str() {
-        "tmux" => tmux_session(&a),
-        _ => parse_backgrounded(&out).unwrap_or_else(|| a.name.clone()),
+    let handle = if uses_tmux(&backend) {
+        tmux_session(&a)
+    } else {
+        parse_backgrounded(&out).unwrap_or_else(|| a.name.clone())
     };
     let a = update(
         conn,
@@ -1142,26 +1334,24 @@ pub fn attach_command(a: &Agent) -> Vec<String> {
         .clone()
         .or(a.session_id.clone())
         .unwrap_or(a.name.clone());
-    match a.backend.as_str() {
-        "tmux" => vec!["tmux".into(), "attach-session".into(), "-t".into(), handle],
-        _ => vec![claude_bin(), "attach".into(), handle],
+    if uses_tmux(&a.backend) {
+        vec!["tmux".into(), "attach-session".into(), "-t".into(), handle]
+    } else {
+        vec![claude_bin(), "attach".into(), handle]
     }
 }
 
 /// Stops the session (its conversation is kept) and marks the agent stopped.
 pub fn stop(conn: &Connection, a: &Agent) -> anyhow::Result<Agent> {
     if let Some(h) = &a.handle {
-        let mut c = match a.backend.as_str() {
-            "tmux" => {
-                let mut c = Command::new("tmux");
-                c.args(["kill-session", "-t", h]);
-                c
-            }
-            _ => {
-                let mut c = Command::new(claude_bin());
-                c.args(["stop", h]);
-                c
-            }
+        let mut c = if uses_tmux(&a.backend) {
+            let mut c = Command::new("tmux");
+            c.args(["kill-session", "-t", h]);
+            c
+        } else {
+            let mut c = Command::new(claude_bin());
+            c.args(["stop", h]);
+            c
         };
         if let Some(cwd) = a.cwd.as_deref().filter(|d| Path::new(d).is_dir()) {
             c.current_dir(cwd);
@@ -1319,8 +1509,8 @@ pub fn reconcile(
 ) -> anyhow::Result<Vec<Agent>> {
     let mut changed = vec![];
     for a in list(conn, false, None)? {
-        let c = match a.backend.as_str() {
-            "tmux" => {
+        let c = match uses_tmux(&a.backend) {
+            true => {
                 if !a.is_active() {
                     continue;
                 }
@@ -1334,7 +1524,7 @@ pub fn reconcile(
                     _ => None,
                 }
             }
-            _ => {
+            false => {
                 let Some(list) = sessions else { continue };
                 if a.handle.is_none() && a.session_id.is_none() {
                     continue;
@@ -1812,6 +2002,97 @@ mod tests {
                 .windows(2)
                 .any(|w| w[0] == "--session-id" && w[1] == "s-1")
         );
+    }
+
+    #[test]
+    fn other_agent_clis_get_rovibe_tools_and_the_brief() {
+        let (conn, cfg, g, d) = setup();
+        let paths = Paths::under(d.path());
+        let a = agent(&conn, &g);
+        let o = StartOptions {
+            task: "fix the shop".into(),
+            model: Some("gpt-x".into()),
+            ..StartOptions::default()
+        };
+        let codex = crate::config::builtin_cli("codex").unwrap();
+        let l = plan_cli_launch(
+            &cfg,
+            &paths,
+            &g,
+            &a,
+            &o,
+            &codex,
+            Some("# Game memory\nThe shop uses coins."),
+            Path::new("/usr/bin/rovibe"),
+            d.path(),
+        )
+        .unwrap();
+        assert_eq!(l.program, "tmux");
+        let i = l.args.iter().position(|x| x == "codex").unwrap();
+        let args = &l.args[i + 1..];
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "-c" && w[1] == r#"mcp_servers.rovibe.command="/usr/bin/rovibe""#)
+        );
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "-c" && w[1] == r#"mcp_servers.rovibe.args=["mcp"]"#)
+        );
+        let env = args
+            .iter()
+            .find(|x| x.starts_with("mcp_servers.rovibe.env="))
+            .unwrap();
+        assert!(
+            env.contains(&format!(r#""ROVIBE_AGENT_ID"="{}""#, a.id)),
+            "{env}"
+        );
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "--model" && w[1] == "gpt-x")
+        );
+        let first = args.last().unwrap();
+        assert!(first.starts_with("You are the RoVibe agent"), "{first}");
+        assert!(
+            first.contains("The shop uses coins.") && first.ends_with("Your task:\nfix the shop")
+        );
+        assert!(!first.contains("mcp__rovibe__"));
+
+        let mut cfg2 = cfg.clone();
+        cfg2.agents.brief = false;
+        let oc = crate::config::builtin_cli("opencode").unwrap();
+        let l = plan_cli_launch(
+            &cfg2,
+            &paths,
+            &g,
+            &a,
+            &o,
+            &oc,
+            None,
+            Path::new("/r"),
+            d.path(),
+        )
+        .unwrap();
+        let i = l.args.iter().position(|x| x == "opencode").unwrap();
+        assert_eq!(
+            &l.args[i + 1..],
+            ["--model", "gpt-x", "--prompt", "fix the shop"]
+        );
+        let conf = l
+            .args
+            .iter()
+            .find_map(|x| x.strip_prefix("OPENCODE_CONFIG_CONTENT="))
+            .unwrap();
+        let v: Value = serde_json::from_str(conf).unwrap();
+        assert_eq!(
+            v["mcp"]["servers"]["rovibe"]["command"],
+            json!(["/r", "mcp"])
+        );
+        assert_eq!(v["mcp"]["servers"]["rovibe"]["type"], "local");
+        assert_eq!(
+            v["mcp"]["servers"]["rovibe"]["environment"]["ROVIBE_GAME"],
+            "boat-race"
+        );
+        assert!(uses_tmux("codex") && uses_tmux("tmux") && !uses_tmux("claude-bg"));
     }
 
     #[test]

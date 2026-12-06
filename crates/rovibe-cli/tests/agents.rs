@@ -348,3 +348,72 @@ fn an_agent_without_a_task_gets_the_start_prompt() {
     assert!(a["id"].as_i64().is_some(), "{a}");
     assert!(e.calls().contains("without a task yet"), "{}", e.calls());
 }
+
+/// Another agent CLI (a profile of `[agents.clis]`) runs in tmux with RoVibe's MCP server and the brief.
+#[test]
+fn other_agent_cli_runs_in_tmux() {
+    if Command::new("tmux").arg("-V").output().is_err() {
+        eprintln!("tmux not installed: skipped");
+        return;
+    }
+    let e = Env::new();
+    let fake = e.fake.path().join("othercli");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$FAKE_DIR/othercli.args\"\nenv | grep '^ROVIBE_GAME' > \"$FAKE_DIR/othercli.env\"\nsleep 30\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cfg = e.home.path().join("config/config.toml");
+    let mut text = std::fs::read_to_string(&cfg).unwrap();
+    text.push_str(&format!(
+        "\n[agents.clis.other]\ncommand = \"{}\"\nprompt = \"arg\"\nmcp = \"codex\"\n",
+        fake.display()
+    ));
+    std::fs::write(&cfg, text).unwrap();
+    // A private tmux server (TMUX_TMPDIR), so the test never touches the user's.
+    let run = |args: &[&str]| {
+        let out = e
+            .cmd(args)
+            .env("TMUX_TMPDIR", e.fake.path())
+            .env_remove("TMUX")
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).to_string()
+                + &String::from_utf8_lossy(&out.stderr),
+        )
+    };
+    let (ok, out) = run(&[
+        "agent",
+        "start",
+        "--game",
+        "boat-race",
+        "--cli",
+        "other",
+        "--task",
+        "fix the shop",
+        "--json",
+    ]);
+    assert!(ok, "{out}");
+    let a: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(a["backend"], "other");
+    let args_file = e.fake.path().join("othercli.args");
+    for _ in 0..50 {
+        if args_file.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let args = std::fs::read_to_string(&args_file).unwrap();
+    assert!(args.contains("mcp_servers.rovibe.args=[\"mcp\"]"), "{args}");
+    assert!(args.contains("Your task:\nfix the shop"), "{args}");
+    let env = std::fs::read_to_string(e.fake.path().join("othercli.env")).unwrap();
+    assert_eq!(env.trim(), "ROVIBE_GAME=boat-race");
+    let (ok, out) = run(&["agent", "stop", a["name"].as_str().unwrap()]);
+    assert!(ok, "{out}");
+    let (ok, out) = run(&["agent", "start", "--game", "boat-race", "--cli", "nope"]);
+    assert!(!ok && out.contains("unknown agent CLI"), "{out}");
+}

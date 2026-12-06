@@ -34,9 +34,12 @@ pub enum AgentCmd {
         /// Run a Claude Code agent definition as the main agent.
         #[arg(long)]
         agent: Option<String>,
-        /// claude-bg (default) or tmux.
+        /// claude-bg (default) or tmux, for Claude Code.
         #[arg(long)]
         backend: Option<String>,
+        /// Agent CLI: claude (default from the config), codex, opencode, or a profile of [agents.clis].
+        #[arg(long)]
+        cli: Option<String>,
         /// Start in this folder instead of the game's code folder.
         #[arg(long)]
         cwd: Option<PathBuf>,
@@ -163,6 +166,7 @@ pub fn agent_cmd(c: AgentCmd, json: bool) -> anyhow::Result<()> {
             permission_mode,
             agent,
             backend,
+            cli,
             cwd,
             attach,
         } => {
@@ -179,6 +183,7 @@ pub fn agent_cmd(c: AgentCmd, json: bool) -> anyhow::Result<()> {
                     permission_mode,
                     agent,
                     backend,
+                    cli,
                     cwd,
                 },
                 &rovibe_exe(),
