@@ -1,0 +1,62 @@
+# Maintainer: RoVibe contributors
+# Builds the latest commit of the main branch. `makepkg -si` in this folder builds and installs it.
+
+pkgname=rovibe-git
+_pkgname=RoVibe
+pkgver=0.1.0.r0.g0000000
+pkgrel=1
+pkgdesc="Control room for multi-agent Roblox development: Claude Code agents, Studio locks, assets, game memory, stats"
+arch=('x86_64' 'aarch64')
+url="https://github.com/Humira40mg/RoVibe"
+license=('LicenseRef-unknown')
+depends=('gtk4' 'libadwaita' 'vte4' 'glib2' 'cairo' 'pango' 'gcc-libs' 'glibc')
+makedepends=('cargo' 'git')
+optdepends=(
+  'claude-code: runs the agents'
+  'libnotify: desktop notifications'
+  'rojo: Luau/Rojo projects'
+  'nvidia-utils: free GPU memory in MCP Control'
+  'alsa-utils: push-to-talk recording (or pipewire, sox)'
+  'whisper.cpp: local push-to-talk transcription'
+)
+provides=('rovibe')
+conflicts=('rovibe')
+source=("$_pkgname::git+$url.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$_pkgname"
+  local v
+  v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+  printf "%s.r%s.g%s" "$v" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd "$_pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$_pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --bin rovibe --bin rovibe-app
+}
+
+check() {
+  cd "$_pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  # Unit tests only: the integration tests start servers and windows.
+  env -u ROVIBE_HOME cargo test --frozen --release --workspace --lib --bins
+}
+
+package() {
+  cd "$_pkgname"
+  install -Dm755 target/release/rovibe target/release/rovibe-app -t "$pkgdir/usr/bin"
+  install -Dm644 packaging/io.github.humira40mg.RoVibe.desktop -t "$pkgdir/usr/share/applications"
+  install -Dm644 packaging/icons/io.github.humira40mg.RoVibe.svg \
+    -t "$pkgdir/usr/share/icons/hicolor/scalable/apps"
+  install -Dm644 README.md -t "$pkgdir/usr/share/doc/$pkgname"
+  cp -r docs "$pkgdir/usr/share/doc/$pkgname/"
+}

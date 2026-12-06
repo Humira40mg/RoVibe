@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=RoVibe
-Comment=Control room for multi-agent Roblox development
-Exec=rovibe-app
-Icon=utilities-terminal
-Terminal=false
-Categories=Development;
-StartupWMClass=rovibe-app

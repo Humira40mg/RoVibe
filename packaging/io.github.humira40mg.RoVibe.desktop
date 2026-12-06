@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=RoVibe
+GenericName=Roblox development control room
+Comment=Run Claude Code agents on your Roblox games: Studio locks, assets, game memory, stats
+Exec=rovibe-app
+Icon=io.github.humira40mg.RoVibe
+Terminal=false
+Categories=Development;IDE;
+Keywords=Roblox;Claude;agents;MCP;Studio;
+StartupNotify=true
+StartupWMClass=rovibe-app

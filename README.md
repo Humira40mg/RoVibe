@@ -75,10 +75,17 @@ sudo pacman -S gtk4 libadwaita vte4
 # Debian / Ubuntu
 sudo apt install libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev
 
-cargo build --release
-install -Dm755 target/release/rovibe target/release/rovibe-app -t ~/.local/bin
-install -Dm644 packaging/rovibe.desktop -t ~/.local/share/applications
+scripts/install-local.sh            # builds, installs in ~/.local (binaries, launcher, icon), no root
+scripts/install-local.sh --uninstall
 ```
+
+On Arch Linux, a package can be built instead (`rovibe-git`, the latest commit of `main`):
+
+```bash
+cd packaging/arch && makepkg -si    # installs /usr/bin/rovibe, /usr/bin/rovibe-app, the launcher and the icon
+```
+
+Either way RoVibe appears in application launchers (Rofi `drun`, desktop menus) as **RoVibe**.
 
 `rovibe` (CLI + MCP server) never links a GUI library; `rovibe-app` is the window. `rovibe` alone opens the window.
 
