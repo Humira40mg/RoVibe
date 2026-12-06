@@ -556,7 +556,7 @@ an overview screen compares all games. MCP `stats_summary(game)` returns ~10 lin
 
 API keys: one per purpose, never in the repo, the config or the DB (Secret Service through `secret-tool` when
 available, otherwise a `0600` file in RoVibe's data folder) — `analytics` (`universe.analytics:read`), `agent-save`
-(`universe-places:write` only), `live-publish` (`universe:publish`, see §8).
+(`universe-places:write`, also used by the publish dialog, see §8).
 
 ---
 
@@ -567,12 +567,11 @@ Defence in depth, each layer tested:
 1. **Code**: `rovibe-core` exposes `places::publish_saved(game, file)` only; uploads are generic over a
    `VersionKind` whose only implementation in core is `Saved` (`published: false`). The `Live` kind
    (`published: true`) lives **only in `rovibe-gtk`**, which `rovibe` (CLI + MCP) does not depend on.
-2. **Credentials**: agents' calls use the `agent-save` key, which has universe-places *write* but not universe
-   *publish* — Roblox itself rejects a publish with it. The `live-publish` key is stored encrypted (Argon2id +
-   ChaCha20-Poly1305) with a passphrase you type in the publish dialog, so even a process running as your user
-   cannot use it unattended.
+2. **Credentials** (changed 2026-12): one `agent-save` key (universe-places *write*). Roblox's place publishing
+   endpoint (`versionType=Published`) accepts that permission alone, so a separate passphrase-encrypted
+   `live-publish` key protected nothing extra and was dropped; the publish dialog uses the same key.
 3. **UI**: publishing is a keyboard action in the window (`Ctrl+Shift+P` on the selected game), with a dialog
-   where you type the game name and the key passphrase; the world is backed up first and the publish journaled.
+   you confirm with one click; the world is backed up first and the publish journaled.
 4. **Tests** (`tests/no_agent_publish.rs`): `cargo tree -p rovibe-cli` does not contain `rovibe-gtk`; neither the
    core/CLI/MCP sources nor the `rovibe` binary contain `"published":true` or `versionType=Published`; no CLI
    subcommand or MCP tool publishes or accepts a version type; `publish_saved` sends `"published":false`
@@ -662,7 +661,8 @@ Each phase ends with passing tests, a short demo of the commands, RSS measuremen
 2. Lock expiry through **transient systemd user timers**, no daemon. ✅
 3. Anti-regeneration barrier: **in a separate gateway integrated in RoVibe** (§6.4) rather than in the existing
    mcpctl, plus a `PreToolUse` hook for `blender` and `roblox-studio`. ✅ (changed from the proposal)
-4. **Live-publish key encrypted with a passphrase** typed in the publish dialog, on top of the typed game name. ✅
+4. ~~Live-publish key encrypted with a passphrase~~: replaced by one confirmation with the save key (user's
+   choice, 2026-12). ✅
 5. **Environments = where things are saved** (root + subfolders for code, assets, worlds…), see §3.3; adding MCP
    servers from a folder is a separate feature (§3.5). ✅ (clarified)
 

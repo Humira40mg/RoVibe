@@ -1,26 +1,98 @@
 //! Publishing to players (plan §8): only here, in the window, by you.
 //!
-//! The dialog asks for the game's name typed in full and the passphrase of the live-publish key, backs the
-//! world up, then uploads it as a Published version. This crate is the only one that defines a version kind
-//! other than `Saved`; the `rovibe` binary (CLI, MCP, gateway) does not link it.
+//! The dialog shows what will be published and asks for one confirmation, backs the world up, then sends it as
+//! a Published version with the same `agent-save` key agents use for Saved versions (Roblox's place publishing
+//! endpoint, `versionType=Published`, needs only `universe-places:write`). This crate is the only one that can
+//! ask for a Published version; the `rovibe` binary (CLI, MCP, gateway) does not link it.
 
+use std::path::Path;
 use std::rc::Rc;
+use std::time::Duration;
 
 use adw::prelude::*;
+use anyhow::{Context, bail};
 use gtk::{gio, glib};
+use rovibe_core::Config;
 use rovibe_core::games::{self, Game};
-use rovibe_core::places::{self, VersionKind};
+use rovibe_core::places;
 
 use crate::dialogs::Shared;
-use crate::live_key;
 
-/// A version players get.
-struct Live;
+/// The key used: the one agents save with.
+const KEY: &str = "agent-save";
 
-impl VersionKind for Live {
-    const PUBLISHED: bool = true;
-    const LABEL: &'static str = "published";
-    const KEY: &'static str = "live-publish";
+/// Sends `file` as the Published version of the place; returns Roblox's version number.
+pub(crate) fn send_published(
+    base: &str,
+    universe: i64,
+    place: i64,
+    file: &Path,
+    key: &str,
+) -> anyhow::Result<i64> {
+    let mut body =
+        std::fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
+    let xml = file
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("rbxlx"));
+    if xml {
+        // Roblox has been seen rejecting XML places that end with a newline.
+        while body.last().is_some_and(|b| b.is_ascii_whitespace()) {
+            body.pop();
+        }
+    }
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(300)))
+        .user_agent(concat!("rovibe/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .into();
+    let url =
+        format!("{base}/universes/v1/{universe}/places/{place}/versions?versionType=Published");
+    let mut r = agent
+        .post(&url)
+        .header("x-api-key", key)
+        .header(
+            "Content-Type",
+            if xml {
+                "application/xml"
+            } else {
+                "application/octet-stream"
+            },
+        )
+        .send(&body[..])
+        .context("cannot reach Roblox")?;
+    let status = r.status().as_u16();
+    let text = r.body_mut().read_to_string().unwrap_or_default();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    if status >= 400 {
+        let msg = v["message"]
+            .as_str()
+            .or_else(|| v["errors"][0]["message"].as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| text.chars().take(200).collect());
+        match status {
+            401 | 403 => bail!(
+                "Roblox refused the key ({status}): {msg}. Publishing needs a key created from your own account \
+                 (group keys cannot) with the universe-places system, write operation, for this experience"
+            ),
+            _ => bail!("HTTP {status}: {msg}"),
+        }
+    }
+    v["versionNumber"]
+        .as_i64()
+        .with_context(|| format!("unexpected answer from Roblox: {text}"))
+}
+
+fn publish_live(cfg: &Config, g: &Game, key: &str) -> anyhow::Result<i64> {
+    let place = g.place_id.context("the game has no place id")?;
+    let universe = match g.universe_id {
+        Some(u) => u,
+        None => {
+            places::universe_of(place)?.context("Roblox does not know this place's experience")?
+        }
+    };
+    let (file, _) = places::place_file(cfg, g, None)?;
+    send_published(&rovibe_core::stats::api_base(), universe, place, &file, key)
 }
 
 fn row(title: &str, subtitle: &str) -> adw::ActionRow {
@@ -38,7 +110,7 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
         (c.paths.clone(), c.config.clone())
     };
     let info = adw::PreferencesGroup::builder()
-        .description("Players get this version as soon as Roblox has it. Agents can only upload Saved versions; this is the only place that publishes.")
+        .description("Players get this version as soon as Roblox has it: press Publish to confirm. Agents can only upload Saved versions; this is the only place in RoVibe that publishes.")
         .build();
     let file = places::place_file(&cfg, &g, None);
     info.add(&row(
@@ -85,54 +157,24 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
         info.add(&w);
     }
 
-    let keys = adw::PreferencesGroup::builder()
-        .title("Live-publish key")
-        .build();
-    let has_key = live_key::exists(&paths);
-    let new_key = adw::PasswordEntryRow::builder()
-        .title("Open Cloud key that can publish")
-        .build();
-    let pass = adw::PasswordEntryRow::builder()
-        .title(if has_key {
-            "Passphrase of the live-publish key"
-        } else {
-            "Choose a passphrase (8 characters or more)"
-        })
-        .build();
-    let pass2 = adw::PasswordEntryRow::builder()
-        .title("Passphrase again")
-        .build();
-    if has_key {
-        keys.set_description(Some(
-            "Stored encrypted; the passphrase unlocks it for this publish only.",
-        ));
-        keys.add(&pass);
-        let forget = gtk::Button::with_label("Forget the key");
-        forget.add_css_class("flat");
-        let p = paths.clone();
-        let t = toast.clone();
-        forget.connect_clicked(move |b| {
-            let _ = live_key::remove(&p);
-            b.set_sensitive(false);
-            t("Live-publish key forgotten: close and reopen this dialog to give a new one");
-        });
-        keys.set_header_suffix(Some(&forget));
-    } else {
-        keys.set_description(Some(
-            "Create it on create.roblox.com › Open Cloud › API Keys from your own account (group keys cannot \
-             publish): add the universe system with the publish operation and the universe-places system with \
-             write, for this experience. RoVibe keeps it only encrypted with your passphrase.",
-        ));
-        keys.add(&new_key);
-        keys.add(&pass);
-        keys.add(&pass2);
+    let key = rovibe_core::secrets::get(&paths, KEY)
+        .ok()
+        .flatten()
+        .map(|(k, _)| k);
+    if key.is_none() {
+        let w = row(
+            "No key yet",
+            "Publishing uses the key for saved versions: menu › API keys… › Saved versions (universe-places \
+             system, write, for this experience, created from your own account).",
+        );
+        w.add_css_class("warning");
+        let open = gtk::Button::with_label("API keys…");
+        open.set_valign(gtk::Align::Center);
+        open.set_action_name(Some("app.api-keys"));
+        w.add_suffix(&open);
+        info.add(&w);
     }
 
-    let confirm_group = adw::PreferencesGroup::new();
-    let confirm = adw::EntryRow::builder()
-        .title(format!("Type « {} » to confirm", g.name))
-        .build();
-    confirm_group.add(&confirm);
     let err = gtk::Label::new(None);
     err.add_css_class("error");
     err.set_wrap(true);
@@ -141,8 +183,6 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
 
     let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
     body.append(&info);
-    body.append(&keys);
-    body.append(&confirm_group);
     body.append(&err);
     body.append(&spinner);
 
@@ -168,36 +208,15 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
     ));
     d.set_child(Some(&view));
 
-    // The button only wakes up once the name is typed exactly and a passphrase is given.
-    let can = file.is_ok() && g.place_id.is_some();
-    let update = {
-        let (ok, confirm, pass, name) = (ok.clone(), confirm.clone(), pass.clone(), g.name.clone());
-        move || ok.set_sensitive(can && confirm.text() == name && !pass.text().is_empty())
+    ok.set_sensitive(file.is_ok() && g.place_id.is_some() && key.is_some());
+    let Some(key) = key else {
+        d.present(Some(parent));
+        return;
     };
-    let u = update.clone();
-    confirm.connect_changed(move |_| u());
-    let u = update.clone();
-    pass.connect_changed(move |_| u());
 
     let dd = d.clone();
     ok.connect_clicked(move |b| {
-        let fail = |m: String| {
-            err.set_text(&m);
-            err.set_visible(true);
-        };
-        let passphrase = pass.text().to_string();
-        if !has_key {
-            if passphrase != pass2.text().as_str() {
-                return fail("The two passphrases differ".into());
-            }
-            if let Err(e) = live_key::save(&paths, new_key.text().as_str(), &passphrase) {
-                return fail(format!("{e:#}"));
-            }
-        }
-        let key = match live_key::unlock(&paths, &passphrase) {
-            Ok(k) => k,
-            Err(e) => return fail(format!("{e:#}")),
-        };
+        let key = key.clone();
         err.set_visible(false);
         b.set_sensitive(false);
         spinner.start();
@@ -217,14 +236,14 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
             spinner.clone(),
         );
         glib::spawn_future_local(async move {
-            let r = gio::spawn_blocking(move || places::upload::<Live>(&cfg, &g2, None, &key))
+            let r = gio::spawn_blocking(move || publish_live(&cfg, &g2, &key))
                 .await
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("the upload thread stopped")));
             spinner.stop();
             let c = ctx.borrow();
             match r {
-                Ok(u) => {
-                    let mut detail = serde_json::to_value(&u).unwrap_or_default();
+                Ok(version) => {
+                    let mut detail = serde_json::json!({ "version": version, "key": KEY });
                     if let Ok(bk) = &backup {
                         detail["backup"] = serde_json::json!(bk.path);
                     }
@@ -235,11 +254,7 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
                         "place.published",
                         &detail,
                     );
-                    toast(&format!(
-                        "« {} » published: version {}",
-                        g.name,
-                        u.version.as_deref().unwrap_or("?")
-                    ));
+                    toast(&format!("« {} » published: version {version}", g.name));
                     dd.close();
                 }
                 Err(e) => {
@@ -263,4 +278,75 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
 /// The selected game, for the window's Publish action.
 pub fn game(ctx: &Shared, slug: &str) -> Option<Game> {
     games::get(&ctx.borrow().db, slug).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    /// Answers like Roblox's place publishing endpoint and returns what it received.
+    fn fake(
+        code: u16,
+        answer: &'static str,
+    ) -> (String, std::sync::mpsc::Receiver<(String, String, Vec<u8>)>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut first = String::new();
+            r.read_line(&mut first).unwrap();
+            let (mut len, mut key) = (0, String::new());
+            loop {
+                let mut h = String::new();
+                r.read_line(&mut h).unwrap();
+                let h = h.trim_end();
+                if h.is_empty() {
+                    break;
+                }
+                let (k, v) = h.split_once(':').unwrap();
+                match k.to_ascii_lowercase().as_str() {
+                    "content-length" => len = v.trim().parse().unwrap(),
+                    "x-api-key" => key = v.trim().to_string(),
+                    _ => {}
+                }
+            }
+            let mut body = vec![0; len];
+            r.read_exact(&mut body).unwrap();
+            tx.send((first.trim().to_string(), key, body)).unwrap();
+            let _ = write!(
+                s,
+                "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            );
+        });
+        (base, rx)
+    }
+
+    #[test]
+    fn publishes_with_the_save_key() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("w.rbxlx");
+        std::fs::write(&f, "<roblox/>\n").unwrap();
+        let (base, rx) = fake(200, r#"{"versionNumber":42}"#);
+        assert_eq!(super::send_published(&base, 5, 7, &f, "k1").unwrap(), 42);
+        let (line, key, body) = rx.recv().unwrap();
+        assert_eq!(
+            line,
+            "POST /universes/v1/5/places/7/versions?versionType=Published HTTP/1.1"
+        );
+        assert_eq!(key, "k1");
+        assert_eq!(body, b"<roblox/>");
+
+        let (base, _rx) = fake(403, r#"{"message":"Forbidden"}"#);
+        let e = super::send_published(&base, 5, 7, &f, "k1")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("refused the key (403)") && e.contains("universe-places"),
+            "{e}"
+        );
+    }
 }

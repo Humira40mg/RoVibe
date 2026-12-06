@@ -25,8 +25,7 @@ From the window: menu › Back up now (or the command palette).
 
 The archive is a `.tar.zst` holding a consistent database snapshot (`VACUUM INTO`, safe while agents run),
 `config.toml`, each environment's memory vault (with its `.rovibe-history`), and the libraries when asked. API keys
-are never in it: they live in the desktop keyring (or a `0600` file), and the live-publish key stays encrypted in
-RoVibe's data folder.
+are never in it: they live in the desktop keyring (or a `0600` file).
 
 Settings, in `config.toml`:
 

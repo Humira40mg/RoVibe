@@ -54,8 +54,7 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
   API keys in the desktop keyring, a Stats page with tiles, annotated charts, funnels and a comparison of all games,
   the `stats_summary` tool for agents, and the RoVibe Stats module (Luau or roblox-ts) with its agent skill;
 - publishing: agents upload *saved* versions only (`rovibe publish-saved`, MCP `publish_saved`); publishing to
-  players is a dialog in the window with the typed game name and a passphrase-encrypted key
-  ([`docs/PUBLISH.md`](docs/PUBLISH.md));
+  players is a confirmed action in the window, with the same key ([`docs/PUBLISH.md`](docs/PUBLISH.md));
 - MCP Control: the gateway's servers, their state, tools and logs, stop and free VRAM, and adding a server from a
   folder (project detection, a test run, manifest written on save);
 - backups: `rovibe backup now` (database, config, game memory, optionally the asset libraries), a daily timer,

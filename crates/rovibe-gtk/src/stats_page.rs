@@ -1099,8 +1099,8 @@ impl StatsPage {
             entries.push((key, entry));
         }
         let publish = gtk::Label::new(Some(
-            "The key that publishes to players is never kept here: you type it in the Publish dialog \
-             (Ctrl+Shift+P), where it is encrypted with your passphrase.",
+            "Publishing to players (Ctrl+Shift+P) uses the Saved versions key too, after you confirm in the \
+             Publish dialog; agents' tools can only send Saved versions.",
         ));
         publish.set_wrap(true);
         publish.set_xalign(0.0);
