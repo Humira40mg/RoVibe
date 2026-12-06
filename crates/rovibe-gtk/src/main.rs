@@ -31,6 +31,8 @@ fn main() -> gtk::glib::ExitCode {
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_startup(|_| {
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+        // The installed icon (hicolor theme) for the window, so window managers and task bars show it.
+        gtk::Window::set_default_icon_name(APP_ID);
         let css = gtk::CssProvider::new();
         css.load_from_string(include_str!("style.css"));
         if let Some(display) = gtk::gdk::Display::default() {
