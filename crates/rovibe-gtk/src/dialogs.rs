@@ -80,7 +80,10 @@ pub fn add_environment(parent: &gtk::Widget, ctx: Shared, done: impl Fn() + 'sta
     let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
     let group = adw::PreferencesGroup::builder()
         .description("An environment is where RoVibe saves your work: code, assets, worlds, backups and captures, \
-                      in subfolders of one root folder. You can change each subfolder later.")
+                      in subfolders of one root folder. You can change each subfolder later.\n\n\
+                      Pick the folder that holds (or will hold) your games, not the folder of one game: \
+                      each game gets its own subfolder. A game whose folder is elsewhere can use it anyway \
+                      (Add a game › Folders I already have).")
         .build();
     let name = adw::EntryRow::builder().title("Name").build();
     let (root, chosen) = folder_row("Root folder", "Not chosen", parent);

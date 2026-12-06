@@ -274,6 +274,50 @@ fn import_a_studio_place_as_a_luau_game() {
     let list = json(h, &["game", "list"]);
     assert_eq!(list.as_array().unwrap().len(), 1);
 
+    // Into a game added before with only its ids: the game keeps its ids and gets the code.
+    json(
+        h,
+        &[
+            "game",
+            "add",
+            "Linked",
+            "--place",
+            "7654321098",
+            "--universe",
+            "1234567890",
+        ],
+    );
+    let r = json(
+        h,
+        &[
+            "game",
+            "import-place",
+            place.to_str().unwrap(),
+            "--into",
+            "linked",
+        ],
+    );
+    assert_eq!(r["game"]["slug"], "linked");
+    assert_eq!(r["game"]["place_id"], 7654321098_i64);
+    assert!(
+        root.path()
+            .join("Linked/code/src/ServerScriptService/Main.server.luau")
+            .exists()
+    );
+    // Again: refused (it has code now), and the game stays.
+    let (ok, _, _) = rovibe(
+        h,
+        &[
+            "game",
+            "import-place",
+            place.to_str().unwrap(),
+            "--into",
+            "linked",
+        ],
+    );
+    assert!(!ok);
+    assert_eq!(json(h, &["game", "list"]).as_array().unwrap().len(), 2);
+
     let r = json(h, &["game", "set-language", "old-obby", "roblox-ts"]);
     assert_eq!(r["game"]["language"], "roblox-ts");
     assert!(code.join(".claude/skills/roblox-ts/SKILL.md").exists());

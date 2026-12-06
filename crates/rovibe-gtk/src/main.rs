@@ -8,6 +8,7 @@ mod add_game;
 mod app;
 mod assets_page;
 mod dialogs;
+mod game_edit;
 mod live_key;
 mod mcp_page;
 mod memory_page;

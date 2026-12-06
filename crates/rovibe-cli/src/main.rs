@@ -154,13 +154,18 @@ enum GameCmd {
         game: String,
     },
     Edit(GameEditArgs),
-    /// Import a place built directly in Studio (.rbxl / .rbxlx) as a new Luau game: its scripts become a
-    /// Rojo project, the rest stays in the world file. The original file is never modified.
+    /// Import a place built directly in Studio (.rbxl / .rbxlx) as a new Luau game (--name), or into a
+    /// game already registered (--into): its scripts become a Rojo project, the rest stays in the world
+    /// file. The original file is never modified.
     ImportPlace {
         file: PathBuf,
         /// Name of the new game.
-        #[arg(long)]
-        name: String,
+        #[arg(long, required_unless_present = "into", conflicts_with = "into")]
+        name: Option<String>,
+        /// A game already registered (added with only its link, for example): its code folder must
+        /// have no code yet and it must have no world file.
+        #[arg(long, conflicts_with_all = ["env", "slug"])]
+        into: Option<String>,
         #[arg(long)]
         env: Option<String>,
         #[arg(long)]
@@ -664,6 +669,7 @@ fn game_cmd(c: GameCmd, json: bool) -> anyhow::Result<()> {
         GameCmd::ImportPlace {
             file,
             name,
+            into,
             env,
             slug,
             universe,
@@ -679,18 +685,39 @@ fn game_cmd(c: GameCmd, json: bool) -> anyhow::Result<()> {
             };
             let file = absolute(&file)?;
             anyhow::ensure!(file.is_file(), "no file at {}", file.display());
-            let g = games::add(
-                &ctx.db,
-                &ctx.config,
-                games::NewGame {
-                    name,
-                    slug,
-                    environment: env,
-                    universe_id: universe,
-                    place_id: place,
-                    ..Default::default()
-                },
-            )?;
+            // A new game is removed again if the import fails; an existing one is left as it was.
+            let (g, created) = match &into {
+                Some(key) => {
+                    let mut g = games::get(&ctx.db, key)?;
+                    if place.is_some() || universe.is_some() {
+                        g = games::edit(
+                            &ctx.db,
+                            &g.slug,
+                            games::GameEdit {
+                                universe_id: universe.map(Some),
+                                place_id: place.map(Some),
+                                ..Default::default()
+                            },
+                        )?;
+                    }
+                    (g, false)
+                }
+                None => (
+                    games::add(
+                        &ctx.db,
+                        &ctx.config,
+                        games::NewGame {
+                            name: name.unwrap_or_default(),
+                            slug,
+                            environment: env,
+                            universe_id: universe,
+                            place_id: place,
+                            ..Default::default()
+                        },
+                    )?,
+                    true,
+                ),
+            };
             let folders = games::folders(&ctx.config, &g);
             let code = folders
                 .get("code")
@@ -706,7 +733,9 @@ fn game_cmd(c: GameCmd, json: bool) -> anyhow::Result<()> {
             ) {
                 Ok(r) => r,
                 Err(e) => {
-                    games::remove(&ctx.db, &g.slug)?;
+                    if created {
+                        games::remove(&ctx.db, &g.slug)?;
+                    }
                     return Err(e);
                 }
             };

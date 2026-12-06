@@ -1,7 +1,11 @@
 //! Embedded terminals (VTE) in tabs: shells, and agent sessions (`rovibe agent attach`, which runs
 //! `claude attach <id>`). Closing an agent's tab only detaches: the session keeps running.
+//!
+//! Two layouts: tabs (one terminal shown), or tiles (every open terminal side by side in a grid,
+//! Ctrl+Shift+G). Each terminal lives in a pane (a title bar, shown in tiles, and the terminal) that
+//! moves between the two.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk::{gdk, gio, glib, pango};
@@ -10,6 +14,12 @@ use vte::prelude::*;
 #[derive(Clone)]
 pub struct TabInfo {
     pub terminal: vte::Terminal,
+    /// The terminal with its title bar: the notebook page, or a tile.
+    pane: gtk::Box,
+    /// The notebook tab (title, close button).
+    tab: gtk::Box,
+    /// The pane's title bar (tiles only).
+    bar: gtk::Box,
     pub game: Option<String>,
     pub title: String,
     /// The agent whose session this tab shows.
@@ -20,9 +30,31 @@ type Callback = Rc<RefCell<Option<Box<dyn Fn()>>>>;
 
 #[derive(Clone)]
 pub struct Terminals {
-    pub notebook: gtk::Notebook,
+    /// What the window shows: the notebook or the tiles.
+    pub root: gtk::Stack,
+    notebook: gtk::Notebook,
+    grid: gtk::Grid,
     tabs: Rc<RefCell<Vec<TabInfo>>>,
     on_change: Callback,
+    tiled: Rc<Cell<bool>>,
+    /// Panes are being moved between the notebook and the grid: page removals are not closes.
+    moving: Rc<Cell<bool>>,
+    /// The terminal that last had the focus (the current one in tiles).
+    focused: Rc<RefCell<Option<vte::Terminal>>>,
+}
+
+/// Columns × rows for `n` tiles: side by side up to 3, then a grid.
+fn tile_shape(n: usize) -> (usize, usize) {
+    match n {
+        0 | 1 => (1, 1),
+        2 | 3 => (n, 1),
+        4 => (2, 2),
+        5 | 6 => (3, 2),
+        _ => {
+            let cols = (n as f64).sqrt().ceil() as usize;
+            (cols, n.div_ceil(cols))
+        }
+    }
 }
 
 // Dark palette (Tango-like, tuned for contrast on #1e1e1e).
@@ -43,21 +75,112 @@ impl Terminals {
             .vexpand(true)
             .hexpand(true)
             .build();
+        let grid = gtk::Grid::builder()
+            .row_homogeneous(true)
+            .column_homogeneous(true)
+            .row_spacing(4)
+            .column_spacing(4)
+            .vexpand(true)
+            .hexpand(true)
+            .build();
+        grid.add_css_class("rv-tiles");
+        let root = gtk::Stack::new();
+        root.add_named(&notebook, Some("tabs"));
+        root.add_named(&grid, Some("tiles"));
         let t = Terminals {
+            root,
             notebook,
+            grid,
             tabs: Rc::default(),
             on_change: Rc::default(),
+            tiled: Rc::default(),
+            moving: Rc::default(),
+            focused: Rc::default(),
         };
         let me = t.clone();
         t.notebook.connect_page_removed(move |_, child, _| {
+            if me.moving.get() {
+                return;
+            }
             me.tabs
                 .borrow_mut()
-                .retain(|i| i.terminal.upcast_ref::<gtk::Widget>() != child);
+                .retain(|i| i.pane.upcast_ref::<gtk::Widget>() != child);
             me.changed();
         });
         let me = t.clone();
         t.notebook.connect_switch_page(move |_, _, _| me.changed());
         t
+    }
+
+    pub fn is_tiled(&self) -> bool {
+        self.tiled.get()
+    }
+
+    /// Switches between tabs and tiles; the current terminal keeps the focus.
+    pub fn set_tiled(&self, on: bool) {
+        if on == self.tiled.get() {
+            return;
+        }
+        let current = self.current();
+        self.moving.set(true);
+        if on {
+            // Tiles follow the tabs' order (which the user may have changed by dragging).
+            let order: Vec<gtk::Widget> = (0..self.notebook.n_pages())
+                .filter_map(|i| self.notebook.nth_page(Some(i)))
+                .collect();
+            self.tabs.borrow_mut().sort_by_key(|t| {
+                order
+                    .iter()
+                    .position(|w| w == t.pane.upcast_ref::<gtk::Widget>())
+                    .unwrap_or(usize::MAX)
+            });
+            while self.notebook.n_pages() > 0 {
+                self.notebook.remove_page(Some(0));
+            }
+            self.tiled.set(true);
+            self.layout_tiles();
+            self.root.set_visible_child_name("tiles");
+        } else {
+            self.tiled.set(false);
+            for t in self.tabs.borrow().iter() {
+                self.grid.remove(&t.pane);
+                t.bar.set_visible(false);
+                t.pane.remove_css_class("rv-pane-focused");
+                self.notebook.append_page(&t.pane, Some(&t.tab));
+                self.notebook.set_tab_reorderable(&t.pane, true);
+            }
+            self.root.set_visible_child_name("tabs");
+        }
+        self.moving.set(false);
+        if let Some(t) = current {
+            self.select_terminal(&t);
+        }
+        self.changed();
+    }
+
+    /// Puts every pane in the grid again (after a pane came or went).
+    fn layout_tiles(&self) {
+        while let Some(c) = self.grid.first_child() {
+            self.grid.remove(&c);
+        }
+        let tabs = self.tabs.borrow();
+        let (cols, _) = tile_shape(tabs.len());
+        for (i, t) in tabs.iter().enumerate() {
+            t.bar.set_visible(true);
+            self.grid
+                .attach(&t.pane, (i % cols) as i32, (i / cols) as i32, 1, 1);
+        }
+    }
+
+    fn mark_focused(&self, term: &vte::Terminal) {
+        *self.focused.borrow_mut() = Some(term.clone());
+        for t in self.tabs.borrow().iter() {
+            if &t.terminal == term {
+                t.pane.add_css_class("rv-pane-focused");
+            } else {
+                t.pane.remove_css_class("rv-pane-focused");
+            }
+        }
     }
 
     pub fn connect_changed(&self, f: impl Fn() + 'static) {
@@ -79,11 +202,20 @@ impl Terminals {
     }
 
     pub fn current(&self) -> Option<vte::Terminal> {
+        if self.tiled.get() {
+            let tabs = self.tabs.borrow();
+            let f = self.focused.borrow().clone();
+            return f
+                .filter(|f| tabs.iter().any(|t| &t.terminal == f))
+                .or_else(|| tabs.first().map(|t| t.terminal.clone()));
+        }
         let page = self.notebook.current_page()?;
-        self.notebook
-            .nth_page(Some(page))?
-            .downcast::<vte::Terminal>()
-            .ok()
+        let pane = self.notebook.nth_page(Some(page))?;
+        self.tabs
+            .borrow()
+            .iter()
+            .find(|t| t.pane.upcast_ref::<gtk::Widget>() == &pane)
+            .map(|t| t.terminal.clone())
     }
 
     /// Opens a terminal running `argv` (the user's shell by default) in `cwd`.
@@ -123,15 +255,50 @@ impl Terminals {
         let t2 = term.clone();
         close.connect_clicked(move |_| me.close(&t2));
 
+        // The pane: a title bar (shown in tiles) above the terminal.
+        let bar_label = gtk::Label::new(Some(title));
+        bar_label.set_xalign(0.0);
+        bar_label.set_hexpand(true);
+        bar_label.set_ellipsize(pango::EllipsizeMode::End);
+        let bar_close = gtk::Button::from_icon_name("window-close-symbolic");
+        bar_close.add_css_class("flat");
+        bar_close.add_css_class("rv-tab-close");
+        bar_close.set_tooltip_text(Some("Close (Ctrl+Shift+W)"));
+        let me = self.clone();
+        let t2 = term.clone();
+        bar_close.connect_clicked(move |_| me.close(&t2));
+        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        bar.add_css_class("rv-pane-bar");
+        bar.append(&bar_label);
+        bar.append(&bar_close);
+        bar.set_visible(false);
+        let pane = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        pane.add_css_class("rv-pane");
+        pane.append(&bar);
+        pane.append(&term);
+        // Clicking a tile's title bar focuses its terminal.
+        let click = gtk::GestureClick::new();
+        let t2 = term.clone();
+        click.connect_pressed(move |_, _, _, _| {
+            t2.grab_focus();
+        });
+        bar.add_controller(click);
+        let focus = gtk::EventControllerFocus::new();
+        let me = self.clone();
+        let t2 = term.clone();
+        focus.connect_enter(move |_| me.mark_focused(&t2));
+        term.add_controller(focus);
+
         // Window title set by the program (OSC 0/2) becomes the tab title (agent tabs keep their name).
         let me = self.clone();
-        let l2 = label.clone();
+        let (l2, l3) = (label.clone(), bar_label.clone());
         term.connect_window_title_changed(move |t| {
             if agent.is_some() {
                 return;
             }
             if let Some(title) = t.window_title().filter(|s| !s.is_empty()) {
                 l2.set_text(&title);
+                l3.set_text(&title);
                 if let Some(i) = me.tabs.borrow_mut().iter_mut().find(|i| &i.terminal == t) {
                     i.title = title.to_string();
                 }
@@ -165,13 +332,20 @@ impl Terminals {
 
         self.tabs.borrow_mut().push(TabInfo {
             terminal: term.clone(),
+            pane: pane.clone(),
+            tab: tab.clone(),
+            bar,
             game,
             title: title.to_string(),
             agent,
         });
-        let n = self.notebook.append_page(&term, Some(&tab));
-        self.notebook.set_tab_reorderable(&term, true);
-        self.notebook.set_current_page(Some(n));
+        if self.tiled.get() {
+            self.layout_tiles();
+        } else {
+            let n = self.notebook.append_page(&pane, Some(&tab));
+            self.notebook.set_tab_reorderable(&pane, true);
+            self.notebook.set_current_page(Some(n));
+        }
         term.grab_focus();
         self.changed();
     }
@@ -186,12 +360,40 @@ impl Terminals {
     }
 
     pub fn close(&self, term: &vte::Terminal) {
-        if let Some(n) = self.notebook.page_num(term) {
+        let pane = self
+            .tabs
+            .borrow()
+            .iter()
+            .find(|t| &t.terminal == term)
+            .map(|t| t.pane.clone());
+        let Some(pane) = pane else { return };
+        if self.tiled.get() {
+            let idx = self.index_of(term).unwrap_or(0);
+            self.tabs.borrow_mut().retain(|t| &t.terminal != term);
+            self.layout_tiles();
+            // Focus the neighbour; back to tabs when one terminal is left is not needed: a single
+            // tile fills the area.
+            let next = {
+                let tabs = self.tabs.borrow();
+                tabs.get(idx.min(tabs.len().saturating_sub(1)))
+                    .map(|t| t.terminal.clone())
+            };
+            if let Some(t) = next {
+                t.grab_focus();
+            }
+            self.changed();
+            return;
+        }
+        if let Some(n) = self.notebook.page_num(&pane) {
             self.notebook.remove_page(Some(n));
         }
         if let Some(t) = self.current() {
             t.grab_focus();
         }
+    }
+
+    fn index_of(&self, term: &vte::Terminal) -> Option<usize> {
+        self.tabs.borrow().iter().position(|t| &t.terminal == term)
     }
 
     pub fn close_current(&self) {
@@ -200,7 +402,15 @@ impl Terminals {
         }
     }
 
+    /// The `index`th terminal (tab order, or tile order).
     pub fn select(&self, index: usize) {
+        if self.tiled.get() {
+            let t = self.tabs.borrow().get(index).map(|t| t.terminal.clone());
+            if let Some(t) = t {
+                t.grab_focus();
+            }
+            return;
+        }
         if index < self.notebook.n_pages() as usize {
             self.notebook.set_current_page(Some(index as u32));
             if let Some(t) = self.current() {
@@ -210,17 +420,35 @@ impl Terminals {
     }
 
     pub fn select_terminal(&self, term: &vte::Terminal) {
-        if let Some(n) = self.notebook.page_num(term) {
+        if self.tiled.get() {
+            term.grab_focus();
+            return;
+        }
+        let pane = self
+            .tabs
+            .borrow()
+            .iter()
+            .find(|t| &t.terminal == term)
+            .map(|t| t.pane.clone());
+        if let Some(n) = pane.and_then(|p| self.notebook.page_num(&p)) {
             self.select(n as usize);
         }
     }
 
+    /// Index of the current terminal in the tabs (or tiles) order.
+    pub fn current_index(&self) -> Option<usize> {
+        if self.tiled.get() {
+            return self.current().and_then(|t| self.index_of(&t));
+        }
+        self.notebook.current_page().map(|p| p as usize)
+    }
+
     pub fn cycle(&self, delta: i32) {
-        let n = self.notebook.n_pages() as i32;
+        let n = self.count() as i32;
         if n == 0 {
             return;
         }
-        let cur = self.notebook.current_page().unwrap_or(0) as i32;
+        let cur = self.current_index().unwrap_or(0) as i32;
         self.select(((cur + delta).rem_euclid(n)) as usize);
     }
 

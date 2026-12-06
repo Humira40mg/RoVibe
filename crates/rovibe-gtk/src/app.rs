@@ -33,6 +33,8 @@ pub struct App {
     pub window: adw::ApplicationWindow,
     ctx: Shared,
     terminals: Terminals,
+    /// Tabs ↔ tiles (every open session side by side).
+    tile_button: gtk::ToggleButton,
     palette: Palette,
     stack: adw::ViewStack,
     agents_stack: gtk::Stack,
@@ -42,6 +44,9 @@ pub struct App {
     env_drop: gtk::DropDown,
     syncing_env: Cell<bool>,
     rebuilding_sidebar: Cell<bool>,
+    /// A game's menu is open: rebuilding the sidebar now would close it (done when it closes).
+    side_menu_open: Cell<bool>,
+    side_stale: Cell<bool>,
     selected_game: RefCell<Option<String>>,
     status_env: gtk::Label,
     status_studio: gtk::Label,
@@ -130,6 +135,11 @@ impl App {
             .menu_model(&menu)
             .build();
         header.pack_end(&menu_button);
+        let tile_button = gtk::ToggleButton::builder()
+            .icon_name("view-grid-symbolic")
+            .tooltip_text("Show every open session side by side (Ctrl+Shift+G)")
+            .build();
+        header.pack_end(&tile_button);
 
         // Agents page: terminals, or a hint when there is none.
         let terminals = Terminals::new();
@@ -144,7 +154,7 @@ impl App {
             ),
             Some("empty"),
         );
-        agents_stack.add_named(&terminals.notebook, Some("tabs"));
+        agents_stack.add_named(&terminals.root, Some("tabs"));
         // The Studio page's buttons reach the App once it exists.
         let app_cell: Rc<RefCell<std::rc::Weak<App>>> = Rc::new(RefCell::new(std::rc::Weak::new()));
         let cell = app_cell.clone();
@@ -319,6 +329,7 @@ impl App {
             window,
             ctx,
             terminals,
+            tile_button,
             palette,
             stack,
             agents_stack,
@@ -328,6 +339,8 @@ impl App {
             env_drop,
             syncing_env: Cell::new(false),
             rebuilding_sidebar: Cell::new(false),
+            side_menu_open: Cell::new(false),
+            side_stale: Cell::new(false),
             selected_game: RefCell::default(),
             status_env,
             status_studio,
@@ -393,6 +406,12 @@ impl App {
             a.memory.open_note(&n);
         }
         a.stats.maybe_auto_fetch();
+        if std::env::var_os("ROVIBE_TILED").is_some() {
+            a.tile_button.set_active(true);
+        }
+        if let Ok(slug) = std::env::var("ROVIBE_EDIT_GAME") {
+            a.edit_game(slug);
+        }
         if std::env::var_os("ROVIBE_ADD_GAME_DIALOG").is_some() {
             WidgetExt::activate_action(&a.window, "app.add-game", None).unwrap_or_default();
         }
@@ -451,7 +470,27 @@ impl App {
                 } else {
                     "tabs"
                 });
+            me.tile_button
+                .set_sensitive(me.terminals.count() >= 2 || me.terminals.is_tiled());
             me.refresh_sidebar();
+        });
+        let me = self.clone();
+        self.tile_button.connect_toggled(move |b| {
+            me.terminals.set_tiled(b.is_active());
+            b.set_tooltip_text(Some(if b.is_active() {
+                "Back to tabs (Ctrl+Shift+G)"
+            } else {
+                "Show every open session side by side (Ctrl+Shift+G)"
+            }));
+        });
+        self.tile_button.set_sensitive(false);
+        // The tiles button belongs to the Agents page.
+        let me = Rc::downgrade(self);
+        self.stack.connect_visible_child_name_notify(move |st| {
+            if let Some(me) = me.upgrade() {
+                me.tile_button
+                    .set_visible(st.visible_child_name().as_deref() == Some("agents"));
+            }
         });
 
         // Selecting a game row (mouse or keyboard) makes it the target of new terminals.
@@ -602,6 +641,10 @@ impl App {
                 me.refresh();
             });
         });
+        self.action(app, "tile", &["<Ctrl><Shift>g"], |a| {
+            a.stack.set_visible_child_name("agents");
+            a.tile_button.set_active(!a.tile_button.is_active());
+        });
         self.action(app, "new-agent", &["<Ctrl><Shift>a"], |a| a.new_agent());
         self.action(app, "publish", &["<Ctrl><Shift>p"], |a| a.publish());
         let w = self.window.clone();
@@ -673,6 +716,21 @@ impl App {
         });
         app.add_action(&a);
 
+        for (name, f) in [
+            ("game-edit", App::edit_game as fn(&Rc<App>, String)),
+            ("game-open", App::open_game_folder),
+            ("game-remove", App::remove_game),
+        ] {
+            let a = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
+            let me = self.clone();
+            a.connect_activate(move |_, p| {
+                if let Some(slug) = p.and_then(|v| v.get::<String>()) {
+                    f(&me, slug);
+                }
+            });
+            app.add_action(&a);
+        }
+
         let a = gio::SimpleAction::new("terminal-in-game", Some(glib::VariantTy::STRING));
         let me = self.clone();
         a.connect_activate(move |_, p| {
@@ -684,11 +742,73 @@ impl App {
         app.add_action(&a);
     }
 
+    fn edit_game(self: &Rc<Self>, slug: String) {
+        let me = self.clone();
+        crate::game_edit::edit_game(
+            self.window.upcast_ref(),
+            self.ctx.clone(),
+            &slug,
+            Rc::new(move |m: String| {
+                me.toast(&m);
+                me.refresh();
+            }),
+        );
+    }
+
+    fn open_game_folder(self: &Rc<Self>, slug: String) {
+        let dir = {
+            let c = self.ctx.borrow();
+            games::get(&c.db, &slug)
+                .ok()
+                .and_then(|g| games::folders(&c.config, &g).get("game").cloned())
+        };
+        let Some(dir) = dir else { return };
+        if !dir.is_dir() {
+            return self.toast(&format!(
+                "{} does not exist yet",
+                rovibe_core::util::display_path(&dir)
+            ));
+        }
+        let me = self.clone();
+        gtk::FileLauncher::new(Some(&gio::File::for_path(&dir))).launch(
+            Some(&self.window),
+            gio::Cancellable::NONE,
+            move |r| {
+                if let Err(e) = r {
+                    me.toast(&e.to_string());
+                }
+            },
+        );
+    }
+
+    fn remove_game(self: &Rc<Self>, slug: String) {
+        let g = games::get(&self.ctx.borrow().db, &slug);
+        let Ok(g) = g else { return };
+        let me = self.clone();
+        crate::game_edit::confirm_remove(
+            self.window.upcast_ref(),
+            self.ctx.clone(),
+            &g,
+            Rc::new(move |m: String| {
+                if me.selected_game.borrow().as_deref() == Some(slug.as_str()) {
+                    *me.selected_game.borrow_mut() = None;
+                }
+                me.toast(&m);
+                me.refresh();
+            }),
+        );
+    }
+
     fn commands(self: &Rc<Self>) -> Vec<Command> {
         let mut c = vec![
             Command::new("New agent…", "Ctrl+Shift+A", "app.new-agent"),
             Command::new("New shell", "Ctrl+Shift+T", "app.new-terminal"),
             Command::new("Close terminal", "Ctrl+Shift+W", "app.close-terminal"),
+            Command::new(
+                "Sessions side by side / back to tabs",
+                "Ctrl+Shift+G",
+                "app.tile",
+            ),
             Command::new("Next terminal", "Ctrl+PgDn", "app.next-terminal"),
             Command::new("Previous terminal", "Ctrl+PgUp", "app.prev-terminal"),
             Command::new("Add or import a game…", "Ctrl+Shift+N", "app.add-game"),
@@ -870,6 +990,10 @@ impl App {
     }
 
     fn refresh_sidebar(self: &Rc<Self>) {
+        if self.side_menu_open.get() {
+            self.side_stale.set(true);
+            return;
+        }
         self.rebuilding_sidebar.set(true);
         while let Some(row) = self.sidebar.row_at_index(0) {
             self.sidebar.remove(&row);
@@ -921,10 +1045,61 @@ impl App {
             sub.set_xalign(0.0);
             sub.add_css_class("rv-slug");
             b.append(&sub);
+            b.set_hexpand(true);
             b.set_tooltip_text(Some(
-                "Select, then Ctrl+Shift+T to open a terminal in its folder",
+                "Select, then Ctrl+Shift+T to open a terminal in its folder. Right-click: edit, remove…",
             ));
-            self.sidebar.append(&b);
+            // Its menu: the ⋯ button, or a right-click anywhere on the row.
+            let menu = gio::Menu::new();
+            for (label, action) in [
+                ("Edit, link, import its code…", "game-edit"),
+                ("Open its folder", "game-open"),
+                ("New shell in its folder", "terminal-in-game"),
+                ("Remove from RoVibe…", "game-remove"),
+            ] {
+                let item = gio::MenuItem::new(Some(label), None);
+                item.set_action_and_target_value(
+                    Some(&format!("app.{action}")),
+                    Some(&g.slug.to_variant()),
+                );
+                menu.append_item(&item);
+            }
+            let more = gtk::MenuButton::builder()
+                .icon_name("view-more-symbolic")
+                .menu_model(&menu)
+                .valign(gtk::Align::Center)
+                .tooltip_text("Edit, remove…")
+                .build();
+            more.add_css_class("flat");
+            more.add_css_class("rv-game-more");
+            if let Some(pop) = more.popover() {
+                let me = Rc::downgrade(self);
+                pop.connect_show(move |_| {
+                    if let Some(me) = me.upgrade() {
+                        me.side_menu_open.set(true);
+                    }
+                });
+                let me = Rc::downgrade(self);
+                pop.connect_closed(move |_| {
+                    let Some(me) = me.upgrade() else { return };
+                    me.side_menu_open.set(false);
+                    if me.side_stale.replace(false) {
+                        // After the menu's action ran.
+                        glib::idle_add_local_once(move || me.refresh_sidebar());
+                    }
+                });
+            }
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            row.append(&b);
+            row.append(&more);
+            let right = gtk::GestureClick::builder()
+                .button(3)
+                .propagation_phase(gtk::PropagationPhase::Capture)
+                .build();
+            let m2 = more.clone();
+            right.connect_pressed(move |_, _, _, _| m2.popup());
+            row.add_controller(right);
+            self.sidebar.append(&row);
             rows.push(SideRow::Game(g.slug.clone()));
             for a in agents.iter().filter(|a| a.game_id == Some(g.id)) {
                 rows.push(self.agent_row(a));

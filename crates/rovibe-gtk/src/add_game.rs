@@ -33,7 +33,7 @@ fn hint(text: &str) -> gtk::Label {
 }
 
 /// A row with a "Choose…" button: a folder, or a place file.
-fn pick_row(
+pub fn pick_row(
     title: &str,
     subtitle: &str,
     place_file: bool,
@@ -164,7 +164,7 @@ impl Form {
 }
 
 /// What the user typed in the link row: (place, universe), resolved off the UI thread.
-fn with_link(link: String, then: impl FnOnce(Result<Option<(i64, i64)>, String>) + 'static) {
+pub fn with_link(link: String, then: impl FnOnce(Result<Option<(i64, i64)>, String>) + 'static) {
     if link.trim().is_empty() {
         return then(Ok(None));
     }
@@ -176,16 +176,16 @@ fn with_link(link: String, then: impl FnOnce(Result<Option<(i64, i64)>, String>)
     });
 }
 
-/// When a link gives no IDs: the Creator Dashboard link holds both, no lookup needed.
-const LINK_HELP: &str = "Check the link, or paste the game's Creator Dashboard link \
-    (create.roblox.com › Creations › the experience › a place): it holds both IDs";
+/// When a link gives no IDs.
+pub const LINK_HELP: &str = "Paste the game's page (roblox.com/games/…), its Creator Hub page \
+    (create.roblox.com › Creations › the experience), its place ID or its experience (universe) ID";
 
-fn link_row(optional: bool) -> adw::EntryRow {
+pub fn link_row(optional: bool) -> adw::EntryRow {
     adw::EntryRow::builder()
         .title(if optional {
-            "Roblox link or place ID (optional)"
+            "Roblox link, place or experience ID (optional)"
         } else {
-            "Roblox link or place ID"
+            "Roblox link, place or experience ID"
         })
         .build()
 }
@@ -254,7 +254,7 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
     };
     let c_roblox = choice(
         "A game already on Roblox",
-        "Paste its link. Add its place file too to bring its scripts and world in.",
+        "Its link gives its IDs (stats, saved versions). Its code comes from a place file saved in Studio.",
         "web-browser-symbolic",
     );
     let c_file = choice(
@@ -307,6 +307,7 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
                 if name.trim().is_empty() {
                     return f.fail("Give the game a name");
                 }
+                let place_file_none = place_file.is_none() && folder.is_none();
                 if let Some(file) = place_file {
                     let mut args: Vec<String> = vec![
                         "game".into(),
@@ -372,7 +373,14 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
                 match r {
                     Ok(g) => {
                         dialog.close();
-                        done(format!("« {} » added", g.name));
+                        done(if g.place_id.is_some() && place_file_none {
+                            format!(
+                                "« {} » added with its Roblox IDs, without its code: import a place file from its menu (⋯ › Edit…)",
+                                g.name
+                            )
+                        } else {
+                            format!("« {} » added", g.name)
+                        });
                     }
                     Err(e) => f.fail(&format!("{e:#}")),
                 }
@@ -384,17 +392,19 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
     {
         let f = Rc::new(form(
             "A game already on Roblox",
-            "Paste the game's link (its page on roblox.com, or its Creator Dashboard page): RoVibe finds its \
-             place and experience IDs, used for stats and saved versions. To work on its scripts and world, \
-             also give a copy of the place: in Studio, File › Save to File As….",
+            "Paste the game's link (its page on roblox.com or on the Creator Hub) or its ID: RoVibe finds its \
+             place and experience IDs, used for stats and saved versions.\n\n\
+             The link does not bring the game's code: Roblox does not hand out a game's files. For agents to \
+             see every script (server included) and the map, give a copy of the place: open the game in \
+             Studio, then File › Save to File As… (.rbxl). You can also add it later from the game's menu.",
             "Add",
         ));
         let link = link_row(false);
         let name = adw::EntryRow::builder().title("Name in RoVibe").build();
         let n2 = name.clone();
         let (file_row, file) = pick_row(
-            "Place file (optional)",
-            "Without it, the game starts with an empty code folder",
+            "Place file (recommended)",
+            "Without it, agents get no code: the code folder starts empty",
             true,
             move |p| {
                 if n2.text().is_empty() {

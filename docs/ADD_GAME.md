@@ -39,16 +39,32 @@ In the window, **+ Game** (Ctrl+Shift+N), the **Add a game…** button of an emp
 
 Nothing you already have is moved, changed or published: a place file is copied, folders are adopted in place.
 
-Links RoVibe understands: the game's page (`roblox.com/games/<place>/…`), a Creator Dashboard page
-(`create.roblox.com/…/experiences/<universe>/places/<place>/…`, both ids, no lookup), or a bare place id. For a
-page or a place id, the universe is looked up on Roblox's public `universes/v1/places/<place>/universe` endpoint
-(no key). Without a network connection, paste the Creator Dashboard link.
+**A link brings the game's IDs, not its code.** Roblox does not hand out a game's files without a key, so a game
+added from its link alone starts with an empty code folder. For agents to see every script (server included)
+and the map, save a copy from Studio (open the game, then File › Save to File As… `.rbxl`) and import it: when
+adding the game, or later from its menu.
+
+Links and IDs RoVibe understands: the game's page (`roblox.com/games/<place>/…`), a Creator Hub page
+(`create.roblox.com/…/experiences/<universe>/…`, with or without `/places/<place>`), a place ID or an experience
+(universe) ID. What the text does not hold is looked up on Roblox's public endpoints, no key needed:
+`apis.roblox.com/universes/v1/places/<place>/universe` (a place's universe; `{"universeId": null}` when the
+number is no place) and `develop.roblox.com/v1/universes/<universe>` (its `rootPlaceId`, private games too).
+A Creator Hub link with `/places/<place>` holds both IDs and needs no lookup.
+
+### Managing a game
+
+Each game in the sidebar has a menu (**⋯**, or a right-click): **Edit, link, import its code…** (name, Roblox
+link, game folder, and importing a place file into a game that has no code yet), **Open its folder**, **New
+shell in its folder** and **Remove from RoVibe…** (asks first; the game's files are never deleted, and it can be
+added again).
 
 The same from the command line:
 
 ```bash
 rovibe game add "Boat Game" --link https://www.roblox.com/games/7654321/Boat-Game
 rovibe game import-place ~/boat.rbxl --name "Boat Game" --link https://www.roblox.com/games/7654321/Boat-Game
+rovibe game import-place ~/boat.rbxl --into boat-game   # a game added before with its link only
+rovibe game rm boat-game --yes                   # remove from RoVibe (files are kept)
 rovibe game import ~/Roblox                      # every subfolder becomes a game (names starting with _ or . are skipped)
 rovibe game add "Boat Game" --universe 1234567 --place 7654321   # ids instead of a link
 rovibe game add "Old Game" --folder /elsewhere/old-game   # adopt an existing folder outside the root

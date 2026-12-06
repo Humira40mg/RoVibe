@@ -135,10 +135,11 @@ See [`docs/ADD_GAME.md`](docs/ADD_GAME.md), [`docs/STUDIO.md`](docs/STUDIO.md), 
 | Ctrl+Shift+A | new agent on the selected game |
 | Ctrl+Shift+T / Ctrl+Shift+W | open a shell in the selected game's folder / close the tab (an agent keeps running) |
 | Alt+1…9, Ctrl+PgUp / PgDn | switch terminal |
+| Ctrl+Shift+G | every open session side by side (tiles) / back to tabs |
 | Ctrl+1…6 | Agents, Assets, Memory, Stats, Studio & locks, MCP Control |
 | Ctrl+Shift+C / Ctrl+Shift+V | copy / paste in the terminal |
 | Ctrl++ / Ctrl+- / Ctrl+0 | terminal zoom |
-| Ctrl+Shift+N | new game |
+| Ctrl+Shift+N | add or import a game |
 | Ctrl+Shift+Q | quit |
 
 On AZERTY keyboards the digit shortcuts also work without Shift (Alt+&, Alt+é…).

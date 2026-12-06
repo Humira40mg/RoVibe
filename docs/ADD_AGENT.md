@@ -26,7 +26,10 @@ mode. Agents appear under their game in the sidebar:
 | red | failed | API error, or the session did not start |
 | grey | stopped | the process is gone; click it to resume |
 
-Click an agent to open its session in a tab. Closing the tab only detaches. A desktop notification
+Click an agent to open its session in a tab. Closing the tab only detaches. To watch several agents at once,
+**Ctrl+Shift+G** (or the grid button at the top right of the Agents page) shows every open session side by side:
+up to three in a row, then a grid; the focused one is outlined, and Ctrl+PgUp/PgDn, Alt+1…9 and clicks move
+between them. Ctrl+Shift+G again brings the tabs back, in the same order. A desktop notification
 (`notify-send`) tells you when an agent waits for you, finishes or fails (`agents.notify = false` to turn off).
 
 ### Where it runs

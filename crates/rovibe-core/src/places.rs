@@ -220,51 +220,98 @@ pub fn place_id_from(text: &str) -> Option<i64> {
         .or_else(|| digits_after("/games/"))
 }
 
-/// The universe (experience) id in a Creator Dashboard link (`…/experiences/<universe>/…`).
+/// The universe (experience) id in a Creator Dashboard link (`…/experiences/<universe>/…`) or a
+/// `universeId=` parameter.
 pub fn universe_id_from(text: &str) -> Option<i64> {
-    let i = text.find("/experiences/")? + "/experiences/".len();
-    let d: String = text[i..]
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
-    d.parse().ok()
+    ["/experiences/", "universeId=", "universeid="]
+        .iter()
+        .find_map(|marker| {
+            let i = text.find(marker)? + marker.len();
+            let d: String = text[i..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            d.parse().ok()
+        })
 }
 
-/// The universe a place belongs to (public endpoint, no key needed).
-pub fn universe_of(place_id: i64) -> anyhow::Result<i64> {
+/// `https://<host>.roblox.com`, or the test server of `ROVIBE_ROBLOX_API` when set.
+fn web_base(host: &str) -> String {
+    match std::env::var("ROVIBE_ROBLOX_API") {
+        Ok(v) if !v.is_empty() => v.trim_end_matches('/').to_string(),
+        _ => format!("https://{host}.roblox.com"),
+    }
+}
+
+fn public_get(url: &str) -> anyhow::Result<(u16, Value)> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(15)))
         .user_agent(concat!("rovibe/", env!("CARGO_PKG_VERSION")))
         .build()
         .into();
-    let url = format!(
-        "{}/universes/v1/places/{place_id}/universe",
-        crate::stats::api_base()
-    );
-    let mut r = agent.get(&url).call().context("cannot reach Roblox")?;
+    let mut r = agent.get(url).call().context("cannot reach Roblox")?;
     let status = r.status().as_u16();
     let v: Value = serde_json::from_str(&r.body_mut().read_to_string().unwrap_or_default())
         .unwrap_or(Value::Null);
-    if status >= 400 {
-        bail!("Roblox does not know place {place_id} (HTTP {status})");
-    }
-    v["universeId"]
-        .as_i64()
-        .or_else(|| v["UniverseId"].as_i64())
-        .with_context(|| format!("no universe for place {place_id}"))
+    Ok((status, v))
 }
 
-/// Place and universe ids from what the user pasted: a link or ids. The universe is looked up when only
-/// the place is known.
+/// The universe a place belongs to (public endpoint, no key needed). `None` when no place has this
+/// id (Roblox answers `{"universeId": null}`).
+pub fn universe_of(place_id: i64) -> anyhow::Result<Option<i64>> {
+    let (status, v) = public_get(&format!(
+        "{}/universes/v1/places/{place_id}/universe",
+        crate::stats::api_base()
+    ))?;
+    if status >= 400 && status != 404 && status != 400 {
+        bail!("Roblox answered HTTP {status} for place {place_id}");
+    }
+    Ok(v["universeId"]
+        .as_i64()
+        .or_else(|| v["UniverseId"].as_i64()))
+}
+
+/// The start place of a universe (public endpoint, no key needed, private games too). `None` when no
+/// universe has this id.
+pub fn root_place_of(universe_id: i64) -> anyhow::Result<Option<i64>> {
+    let (status, v) = public_get(&format!(
+        "{}/v1/universes/{universe_id}",
+        web_base("develop")
+    ))?;
+    if status >= 500 || status == 429 {
+        bail!("Roblox answered HTTP {status} for experience {universe_id}");
+    }
+    Ok(v["rootPlaceId"].as_i64().filter(|p| *p > 0))
+}
+
+/// Place and universe ids from what the user pasted: a game page link, a Creator Hub link (an
+/// experience or one of its places), a place id or a universe (experience) id. What the text does not
+/// hold is looked up on Roblox.
 pub fn resolve_link(text: &str) -> anyhow::Result<(i64, i64)> {
-    let place =
-        place_id_from(text).with_context(|| format!("no place id in « {} »", text.trim()))?;
-    let universe = match universe_id_from(text) {
-        Some(u) => u,
-        None => universe_of(place)?,
-    };
-    Ok((place, universe))
+    let t = text.trim();
+    let bare = !t.is_empty() && t.chars().all(|c| c.is_ascii_digit());
+    match (place_id_from(t), universe_id_from(t)) {
+        (Some(p), Some(u)) => Ok((p, u)),
+        (None, Some(u)) => {
+            let p = root_place_of(u)?.with_context(|| format!("Roblox knows no experience {u}"))?;
+            Ok((p, u))
+        }
+        (Some(n), None) => {
+            if let Some(u) = universe_of(n)? {
+                return Ok((n, u));
+            }
+            // A bare number that is no place: maybe the experience (universe) id.
+            if bare {
+                if let Some(p) = root_place_of(n)? {
+                    return Ok((p, n));
+                }
+                bail!("Roblox knows no place or experience {n}");
+            }
+            bail!("Roblox knows no place {n}")
+        }
+        (None, None) => bail!("no place or experience id in « {t} »"),
+    }
 }
 
 fn answer(mut r: ureq::http::Response<ureq::Body>, label: &str) -> anyhow::Result<Value> {
@@ -325,6 +372,68 @@ mod tests {
         assert_eq!(place_id_from(dash), Some(7654321098));
         assert_eq!(universe_id_from(dash), Some(1234567890));
         assert_eq!(place_id_from("my game"), None);
+        let hub = "https://create.roblox.com/dashboard/creations/experiences/1234567890/overview";
+        assert_eq!(place_id_from(hub), None);
+        assert_eq!(universe_id_from(hub), Some(1234567890));
+        assert_eq!(universe_id_from("x?universeId=42&y"), Some(42));
+    }
+
+    /// A tiny fake Roblox: answers each request with the body chosen from the path.
+    fn fake_roblox(answer: fn(&str) -> &'static str) -> String {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader, Write};
+            for s in l.incoming().flatten() {
+                let mut line = String::new();
+                let mut r = BufReader::new(&s);
+                r.read_line(&mut line).unwrap();
+                loop {
+                    let mut h = String::new();
+                    if r.read_line(&mut h).unwrap() == 0 || h == "\r\n" {
+                        break;
+                    }
+                }
+                let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+                let body = answer(&path);
+                let mut s = &s;
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn ids_or_links_resolve_both_ids() {
+        let base = fake_roblox(|path| match path {
+            "/universes/v1/places/7654321098/universe" => r#"{"universeId":1234567890}"#,
+            "/universes/v1/places/1234567890/universe" => r#"{"universeId":null}"#,
+            "/v1/universes/1234567890" => r#"{"id":1234567890,"rootPlaceId":7654321098}"#,
+            "/universes/v1/places/5/universe" => r#"{"universeId":null}"#,
+            _ => r#"{"errors":[{"code":0,"message":"NotFound"}]}"#,
+        });
+        // SAFETY: the only test of this crate that reads ROVIBE_ROBLOX_API.
+        unsafe { std::env::set_var("ROVIBE_ROBLOX_API", &base) };
+        let both = Some((7654321098, 1234567890));
+        assert_eq!(resolve_link("7654321098").ok(), both); // place id
+        assert_eq!(resolve_link("1234567890").ok(), both); // universe id
+        assert_eq!(
+            resolve_link("https://www.roblox.com/games/7654321098/My-Game").ok(),
+            both
+        );
+        assert_eq!(
+            resolve_link(
+                "https://create.roblox.com/dashboard/creations/experiences/1234567890/overview"
+            )
+            .ok(),
+            both
+        );
+        assert!(resolve_link("5").is_err());
+        unsafe { std::env::remove_var("ROVIBE_ROBLOX_API") };
     }
 
     #[test]
