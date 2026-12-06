@@ -11,6 +11,7 @@ pub mod instrument;
 pub mod journal;
 pub mod langsetup;
 pub mod locks;
+pub mod mcp_setup;
 pub mod memory;
 pub mod memscan;
 pub mod paths;

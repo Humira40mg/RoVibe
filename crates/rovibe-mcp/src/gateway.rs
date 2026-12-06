@@ -12,8 +12,8 @@
 //! This is separate from any other MCP gateway on the machine: RoVibe never edits other tools' config.
 
 use std::collections::{BTreeSet, HashMap};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 
 use rovibe_core::assets::{self, Class, Imported, NewAsset};
 use rovibe_core::locks::{self, Acquire, Holder, Resource};
+pub use rovibe_core::mcp_setup::gpu_memory;
+use rovibe_core::mcp_setup::{self, tail};
 use rovibe_core::procs::{self, ProcId};
 use rovibe_core::servers::{self, Server};
 use rovibe_core::util::{display_path, expand_tilde, now};
@@ -267,23 +269,17 @@ impl Gw {
 
     // ---------------------------------------------------- tool cache
 
-    fn cache_file(&self, name: &str) -> PathBuf {
-        paths_of(&self.ctx)
-            .state_dir
-            .join("gateway-cache")
-            .join(format!("{}.json", rovibe_core::util::slugify(name)))
-    }
-
     fn read_cache(&self, name: &str) -> Option<Value> {
-        std::fs::read_to_string(self.cache_file(name))
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
+        mcp_setup::read_cache(&paths_of(&self.ctx), name)
     }
 
     fn write_cache(&self, ch: &Child) {
-        let v = json!({ "tools": *ch.tools.lock().unwrap(), "instructions": *ch.instructions.lock().unwrap() });
-        let _ =
-            rovibe_core::util::write_atomic(&self.cache_file(ch.name()), v.to_string().as_bytes());
+        mcp_setup::write_cache(
+            &paths_of(&self.ctx),
+            ch.name(),
+            &ch.tools.lock().unwrap(),
+            ch.instructions.lock().unwrap().as_deref(),
+        );
     }
 
     fn tools_of(&self, name: &str) -> Option<Vec<Value>> {
@@ -470,9 +466,7 @@ impl Gw {
     }
 
     fn log_file(&self, name: &str) -> PathBuf {
-        paths_of(&self.ctx)
-            .logs_dir()
-            .join(format!("{}.log", rovibe_core::util::slugify(name)))
+        mcp_setup::log_file(&paths_of(&self.ctx), name)
     }
 
     fn open_log(&self, name: &str) -> Result<std::fs::File, String> {
@@ -1476,52 +1470,9 @@ fn find_key(v: &Value, key: &str) -> Option<Value> {
     }
 }
 
-fn tail(f: &Path, lines: usize) -> Result<String, String> {
-    let mut file = std::fs::File::open(f).map_err(|_| format!("no log yet ({})", f.display()))?;
-    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-    let _ = file.seek(SeekFrom::Start(len.saturating_sub(64 * 1024)));
-    let mut buf = Vec::new();
-    let _ = file.read_to_end(&mut buf);
-    let text = String::from_utf8_lossy(&buf);
-    let all: Vec<&str> = text.lines().collect();
-    Ok(all[all.len().saturating_sub(lines)..].join("\n"))
-}
-
 fn fmt_clock(t: i64) -> String {
     let (y, m, d, h, mi, s) = rovibe_core::util::civil(t);
     format!("{y:04}-{m:02}-{d:02} {h:02}:{mi:02}:{s:02} UTC")
-}
-
-/// Free and total GPU memory from `nvidia-smi`, when there is one.
-pub fn gpu_memory() -> Value {
-    let Some(smi) = rovibe_core::util::find_program("nvidia-smi") else {
-        return json!("no nvidia-smi");
-    };
-    let out = Command::new(smi)
-        .args([
-            "--query-gpu=memory.total,memory.used",
-            "--format=csv,noheader,nounits",
-        ])
-        .output();
-    match out {
-        Ok(o) if o.status.success() => {
-            let s = String::from_utf8_lossy(&o.stdout);
-            let mut it = s
-                .lines()
-                .next()
-                .unwrap_or("")
-                .split(',')
-                .map(|x| x.trim().parse::<f64>().ok());
-            match (it.next().flatten(), it.next().flatten()) {
-                (Some(total), Some(used)) => json!({
-                    "free_gb": ((total - used) / 102.4).round() / 10.0,
-                    "total_gb": (total / 102.4).round() / 10.0,
-                }),
-                _ => json!("unreadable nvidia-smi output"),
-            }
-        }
-        _ => json!("nvidia-smi failed"),
-    }
 }
 
 /// Runs the gateway on stdin/stdout until the client disconnects.

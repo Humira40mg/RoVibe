@@ -8,6 +8,7 @@ mod app;
 mod assets_page;
 mod dialogs;
 mod live_key;
+mod mcp_page;
 mod memory_page;
 mod palette;
 mod publish;

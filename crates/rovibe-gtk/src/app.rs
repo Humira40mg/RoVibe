@@ -15,6 +15,7 @@ use rovibe_core::{Ctx, games};
 
 use crate::assets_page::AssetsPage;
 use crate::dialogs::{self, Shared};
+use crate::mcp_page::McpPage;
 use crate::memory_page::MemoryPage;
 use crate::palette::{Command, Palette};
 use crate::stats_page::StatsPage;
@@ -51,6 +52,7 @@ pub struct App {
     assets: Rc<AssetsPage>,
     memory: Rc<MemoryPage>,
     stats: Rc<StatsPage>,
+    mcp: Rc<McpPage>,
     /// Library state shown by the Assets page (count, last change), to reload it only when it changed.
     assets_sig: Cell<(i64, i64, i64)>,
     /// A refresh is already scheduled (debounce of database change events, or the minute tick).
@@ -145,13 +147,6 @@ impl App {
             Some("empty"),
         );
         agents_stack.add_named(&terminals.notebook, Some("tabs"));
-        let later = |_: &str| {
-            (
-                "MCP Control",
-                "Phase 7: RoVibe's MCP gateway, servers, logs, free VRAM, add a server from a folder.",
-                "network-server-symbolic",
-            )
-        };
         // The Studio page's buttons reach the App once it exists.
         let app_cell: Rc<RefCell<std::rc::Weak<App>>> = Rc::new(RefCell::new(std::rc::Weak::new()));
         let cell = app_cell.clone();
@@ -187,6 +182,15 @@ impl App {
                 }
             }),
         );
+        let cell = app_cell.clone();
+        let mcp = McpPage::new(
+            ctx.clone(),
+            Rc::new(move |m: &str| {
+                if let Some(app) = cell.borrow().upgrade() {
+                    app.toast(m);
+                }
+            }),
+        );
         for (i, (name, title, icon)) in PAGES.iter().enumerate() {
             let child: gtk::Widget = if i == 0 {
                 agents_stack.clone().upcast()
@@ -199,8 +203,7 @@ impl App {
             } else if *name == "stats" {
                 stats.root.clone()
             } else {
-                let (t, d, ic) = later(name);
-                placeholder(t, d, ic)
+                mcp.root.clone()
             };
             stack.add_titled_with_icon(&child, Some(name), title, icon);
         }
@@ -326,6 +329,7 @@ impl App {
             assets,
             memory,
             stats,
+            mcp,
             assets_sig: Cell::new((-1, -1, -1)),
             refresh_pending: Cell::new(false),
             tick_pending: Cell::new(false),
@@ -371,6 +375,10 @@ impl App {
                 a.stack.set_visible_child_name(&p);
             }
         }
+        if let Ok(f) = std::env::var("ROVIBE_MCP_ADD") {
+            a.stack.set_visible_child_name("mcp");
+            a.mcp.add_dialog(a.window.upcast_ref(), f.into());
+        }
         if let Ok(n) = std::env::var("ROVIBE_MEMORY_NOTE") {
             a.memory.open_note(&n);
         }
@@ -386,6 +394,15 @@ impl App {
     }
 
     fn wire(self: &Rc<Self>, app: &adw::Application) {
+        let me = Rc::downgrade(self);
+        self.stack.connect_visible_child_name_notify(move |st| {
+            if let Some(me) = me.upgrade()
+                && st.visible_child_name().as_deref() == Some("mcp")
+            {
+                me.mcp.reload();
+                me.mcp.refresh_gpu();
+            }
+        });
         let me = self.clone();
         self.terminals.connect_changed(move || {
             me.agents_stack
@@ -1176,6 +1193,9 @@ impl App {
             me.refresh_status();
             me.refresh_assets();
             me.refresh_agents();
+            if me.stack.visible_child_name().as_deref() == Some("mcp") {
+                me.mcp.refresh();
+            }
             me.after_status();
         });
     }

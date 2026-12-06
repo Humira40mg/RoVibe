@@ -353,3 +353,92 @@ fn guard_hook_denies_when_similar_assets_exist() {
     );
     assert!(guard(hook("wooden treasure chest")).contains("deny"));
 }
+
+const TINY_SERVER: &str = r#"
+# A FastMCP-shaped stub: answers initialize and tools/list.
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get("method") == "initialize":
+        r = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "tiny", "version": "1"}}
+    elif m.get("method") == "tools/list":
+        r = {"tools": [{"name": "hello", "description": "Hi.", "inputSchema": {"type": "object"}}]}
+    else:
+        continue
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
+"#;
+
+/// Plan §3.5: a folder without manifest is detected, tested, then its manifest written and registered.
+#[test]
+fn add_server_from_a_folder() {
+    if Command::new("python3").arg("-V").output().is_err() {
+        eprintln!("python3 missing: skipped");
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let work = tempfile::tempdir().unwrap();
+    let srv = work.path().join("Tiny Tools");
+    std::fs::create_dir_all(&srv).unwrap();
+    std::fs::write(
+        srv.join("server.py"),
+        TINY_SERVER.replace("FastMCP-shaped", "FastMCP"),
+    )
+    .unwrap();
+    let folder = srv.to_str().unwrap();
+
+    // Without a manifest, add refuses unless asked to write the detected one.
+    let o = rovibe(h, &["mcp-servers", "add", folder]).output().unwrap();
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("--detect"));
+    assert!(!srv.join("manifest.json").exists());
+
+    let d = run_json(h, &["mcp-servers", "detect", folder]);
+    assert_eq!(d["kind"], "python");
+    assert_eq!(d["manifest"]["name"], "tiny-tools");
+    assert_eq!(d["manifest"]["args"], json!(["server.py"]));
+    assert!(!srv.join("manifest.json").exists(), "detect writes nothing");
+
+    let s = run_json(h, &["mcp-servers", "add", folder, "--detect", "--test"]);
+    assert_eq!(s["name"], "tiny-tools");
+    assert_eq!(s["manifest_written"], true);
+    assert_eq!(s["test"]["tools"][0]["name"], "hello");
+    assert!(srv.join("manifest.json").exists());
+    // The tools are cached: the gateway lists them without starting the server.
+    let cache = h.join("state/gateway-cache/tiny-tools.json");
+    let cached: Value = serde_json::from_str(&std::fs::read_to_string(&cache).unwrap()).unwrap();
+    assert_eq!(cached["tools"][0]["name"], "hello");
+
+    let t = run_json(h, &["mcp-servers", "test", "tiny-tools"]);
+    assert_eq!(t["server"], "tiny 1");
+
+    // A server that dies: the test fails with its stderr, and nothing is registered.
+    let bad = work.path().join("bad");
+    std::fs::create_dir_all(&bad).unwrap();
+    std::fs::write(
+        bad.join("server.py"),
+        "# FastMCP\nimport sys\nprint('weights missing', file=sys.stderr)\nsys.exit(2)\n",
+    )
+    .unwrap();
+    let o = rovibe(
+        h,
+        &[
+            "mcp-servers",
+            "add",
+            bad.to_str().unwrap(),
+            "--detect",
+            "--test",
+        ],
+    )
+    .output()
+    .unwrap();
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("weights missing"));
+    assert!(!bad.join("manifest.json").exists());
+    let list = run_json(h, &["mcp-servers", "list"]);
+    assert_eq!(list.as_array().unwrap().len(), 1);
+
+    // Removing only unregisters.
+    run_json(h, &["mcp-servers", "remove", "tiny-tools"]);
+    assert!(srv.join("manifest.json").exists() && srv.join("server.py").exists());
+}

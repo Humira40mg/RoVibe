@@ -32,6 +32,34 @@ rovibe mcp-servers list
 rovibe mcp-servers remove sfx-gen        # only unregisters; files are never touched
 ```
 
+### From a folder without a manifest
+
+RoVibe recognises the usual MCP project layouts and proposes a manifest; nothing is guessed silently:
+
+| Project | Recognised by | Proposed command |
+|---|---|---|
+| Python | `pyproject.toml` depending on `mcp` (or `fastmcp`) with a `[project.scripts]` entry | `.venv/bin/<script>` |
+| Python | `server.py`, `main.py` or `app.py` using `FastMCP` | `.venv/bin/python <file>` (or `python3`) |
+| Node | `package.json` depending on `@modelcontextprotocol/sdk` | `node <bin or main>` |
+| Rust | `Cargo.toml` depending on `rmcp` | `target/release/<binary>` |
+
+```bash
+rovibe mcp-servers detect ~/mcp/voice-gen              # shows the proposal, writes nothing
+rovibe mcp-servers add ~/mcp/voice-gen --detect --test # writes manifest.json if missing, tests, registers
+rovibe mcp-servers test voice-gen                      # a registered name or a folder
+```
+
+A test starts the server once, sends `initialize` and `tools/list` (30 s at most), shows the tools (or the end of
+its stderr when it fails), then stops it and everything it started. A passing test also fills the tool cache, so
+the gateway lists the tools without starting the server.
+
+In the window, the **MCP Control** page does the same: *Add MCP server…* opens a folder picker, then a form with the
+detected manifest (name, description, command, arguments, environment, VRAM estimate) and the gateway settings
+(mode, generators, kind). *Save and register* is enabled once a test passes with the values shown; after a failed
+test, *Save without a passing test* is offered. The page also lists every server with its state (running since,
+pid), tools, command, and buttons to test it, read its log, stop it, or unregister it; *Free VRAM* stops every
+GPU-heavy server, and the header shows free GPU memory.
+
 In `config.toml`:
 
 ```toml

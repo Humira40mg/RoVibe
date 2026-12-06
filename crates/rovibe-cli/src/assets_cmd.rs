@@ -7,7 +7,7 @@ use anyhow::{Context, bail};
 use clap::{Args, Subcommand};
 use rovibe_core::assets::{self, AssetEdit, Guard, Imported, NewAsset, Query};
 use rovibe_core::util::{display_path, now};
-use rovibe_core::{Ctx, Paths, backup, journal, procs, servers};
+use rovibe_core::{Ctx, Paths, backup, journal, mcp_setup, procs, servers};
 use serde_json::json;
 
 use crate::{absolute, print_json};
@@ -731,7 +731,17 @@ pub enum ServersCmd {
         /// Asset kind the generators produce.
         #[arg(long)]
         kind: Option<String>,
+        /// Without a manifest.json, write the one `detect` proposes.
+        #[arg(long)]
+        detect: bool,
+        /// Start the server once (initialize + tools/list, 30 s) and register it only if that works.
+        #[arg(long)]
+        test: bool,
     },
+    /// Show the manifest a folder has, or the one RoVibe would write for it (nothing is written).
+    Detect { folder: PathBuf },
+    /// Start a server once (initialize + tools/list, 30 s), show its tools, stop it. A registered name or a folder.
+    Test { server: String },
     /// Unregister a server (its files are not touched).
     Remove { name: String },
 }
@@ -780,19 +790,118 @@ pub fn servers_cmd(c: ServersCmd, json: bool) -> anyhow::Result<()> {
             name,
             generators,
             kind,
+            detect,
+            test,
         } => {
-            let s = servers::add(&mut ctx.config, &absolute(&folder)?, &mode, name.as_deref())?;
+            let folder = absolute(&folder)?;
+            let found = mcp_setup::detect(&folder)?;
+            if found.kind != "manifest" && !detect {
+                bail!(
+                    "{} has no manifest.json. `rovibe mcp-servers detect {}` shows the one RoVibe proposes; \
+                     add --detect to write it",
+                    display_path(&folder),
+                    display_path(&folder)
+                );
+            }
+            if found.manifest.command.is_empty() {
+                bail!("no known MCP project here: write a manifest.json (see docs/GATEWAY.md)");
+            }
+            let probe = if test {
+                Some(
+                    mcp_setup::probe(&folder, &found.manifest, mcp_setup::PROBE_TIMEOUT)
+                        .map_err(|e| anyhow::anyhow!("test failed: {e}"))?,
+                )
+            } else {
+                None
+            };
+            if found.kind != "manifest" {
+                mcp_setup::write_manifest(&folder, &found.manifest)?;
+            }
+            let s = servers::add(&mut ctx.config, &folder, &mode, name.as_deref())?;
             if let Some(e) = ctx.config.mcp_servers.last_mut() {
                 e.generators = generators;
                 e.kind = kind;
             }
             ctx.config.validate()?;
             ctx.save_config()?;
+            if let Some(p) = &probe {
+                mcp_setup::write_cache(&ctx.paths, &s.name, &p.tools, p.instructions.as_deref());
+            }
             if json {
-                return print_json(&s);
+                let mut v = json!(s);
+                v["manifest_written"] = json!(found.kind != "manifest");
+                v["test"] = json!(probe);
+                return print_json(&v);
+            }
+            if found.kind != "manifest" {
+                println!("wrote {}", display_path(&folder.join("manifest.json")));
+            }
+            if let Some(p) = &probe {
+                println!(
+                    "test passed: {} tools ({})",
+                    p.tools.len(),
+                    p.tool_names().join(", ")
+                );
             }
             println!("registered « {} » ({})", s.name, display_path(&s.folder));
             Ok(())
+        }
+        ServersCmd::Detect { folder } => {
+            let d = mcp_setup::detect(&absolute(&folder)?)?;
+            if json {
+                return print_json(&d);
+            }
+            println!("{} ({})", d.kind, d.notes.join("; "));
+            println!("{}", serde_json::to_string_pretty(&d.manifest)?);
+            Ok(())
+        }
+        ServersCmd::Test { server } => {
+            let registered = servers::all(&ctx.config)
+                .into_iter()
+                .flatten()
+                .find(|s| s.name == server);
+            let (name, folder, manifest) = match registered {
+                Some(s) => (Some(s.name), s.folder, s.manifest),
+                None => {
+                    let folder = absolute(&PathBuf::from(&server))?;
+                    if !folder.is_dir() {
+                        bail!("« {server} » is neither a registered server nor a folder");
+                    }
+                    let d = mcp_setup::detect(&folder)?;
+                    (None, folder, d.manifest)
+                }
+            };
+            match mcp_setup::probe(&folder, &manifest, mcp_setup::PROBE_TIMEOUT) {
+                Ok(p) => {
+                    if let Some(n) = &name {
+                        mcp_setup::write_cache(&ctx.paths, n, &p.tools, p.instructions.as_deref());
+                    }
+                    if json {
+                        return print_json(&p);
+                    }
+                    println!(
+                        "{} answered in {} ms, {} tools:",
+                        p.server,
+                        p.elapsed_ms,
+                        p.tools.len()
+                    );
+                    for t in &p.tools {
+                        let d = t["description"].as_str().unwrap_or("");
+                        println!(
+                            "  {:<24} {}",
+                            t["name"].as_str().unwrap_or("?"),
+                            d.lines().next().unwrap_or("")
+                        );
+                    }
+                    Ok(())
+                }
+                Err(e) => {
+                    if json {
+                        print_json(&e)?;
+                    }
+                    bail!("test failed: {e}")
+                }
+            }
         }
         ServersCmd::Remove { name } => {
             let e = servers::remove(&mut ctx.config, &name)?;
