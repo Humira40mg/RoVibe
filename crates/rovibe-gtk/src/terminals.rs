@@ -84,6 +84,19 @@ impl Terminals {
             .hexpand(true)
             .build();
         grid.add_css_class("rv-tiles");
+        // Also at the end of the tab bar, where the sessions are.
+        let tiles = gtk::Button::builder()
+            .child(
+                &adw::ButtonContent::builder()
+                    .icon_name("view-grid-symbolic")
+                    .label("Side by side")
+                    .build(),
+            )
+            .action_name("app.tile")
+            .tooltip_text("Show every open session side by side (Ctrl+Shift+G)")
+            .build();
+        tiles.add_css_class("flat");
+        notebook.set_action_widget(&tiles, gtk::PackType::End);
         let root = gtk::Stack::new();
         root.add_named(&notebook, Some("tabs"));
         root.add_named(&grid, Some("tiles"));

@@ -136,7 +136,12 @@ impl App {
             .build();
         header.pack_end(&menu_button);
         let tile_button = gtk::ToggleButton::builder()
-            .icon_name("view-grid-symbolic")
+            .child(
+                &adw::ButtonContent::builder()
+                    .icon_name("view-grid-symbolic")
+                    .label("Side by side")
+                    .build(),
+            )
             .tooltip_text("Show every open session side by side (Ctrl+Shift+G)")
             .build();
         header.pack_end(&tile_button);
@@ -470,8 +475,15 @@ impl App {
                 } else {
                     "tabs"
                 });
-            me.tile_button
-                .set_sensitive(me.terminals.count() >= 2 || me.terminals.is_tiled());
+            let can = me.terminals.count() >= 2 || me.terminals.is_tiled();
+            me.tile_button.set_sensitive(can);
+            if !me.terminals.is_tiled() {
+                me.tile_button.set_tooltip_text(Some(if can {
+                    "Show every open session side by side (Ctrl+Shift+G)"
+                } else {
+                    "Open two sessions or more to see them side by side (Ctrl+Shift+G)"
+                }));
+            }
             me.refresh_sidebar();
         });
         let me = self.clone();

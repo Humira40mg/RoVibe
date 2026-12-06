@@ -75,7 +75,7 @@ impl McpPage {
         let add = gtk::Button::with_label("Add MCP server…");
         add.add_css_class("suggested-action");
         add.set_tooltip_text(Some(
-            "Pick a folder: RoVibe reads or proposes its manifest, tests it, then registers it",
+            "From a folder (a Python, Node or Rust MCP project) or a command (npx, uvx…): RoVibe tests it, then every agent gets its tools",
         ));
         let free = gtk::Button::with_label("Free VRAM");
         free.set_tooltip_text(Some(
@@ -143,7 +143,7 @@ impl McpPage {
             p.refresh_gpu();
         });
         let p = page.clone();
-        add.connect_clicked(move |b| p.pick_folder(b));
+        add.connect_clicked(move |b| p.choose_source(b));
         let p = page.clone();
         free.connect_clicked(move |_| p.free_vram());
         page
@@ -177,14 +177,16 @@ impl McpPage {
         };
         let running = live.len();
         self.summary.set_text(&match (all.len(), running) {
-            (0, _) => "No server registered yet. Add one from its folder.".to_string(),
+            (0, _) => "No server yet. The servers added here are given to every RoVibe agent; the MCP servers \
+                       you added to Claude Code yourself keep working as they are."
+                .to_string(),
             (n, 0) => format!("{n} server(s) registered, none running."),
             (n, r) => format!("{n} server(s) registered, {r} running process(es)."),
         });
         if all.is_empty() {
             let r = adw::ActionRow::builder()
                 .title("No MCP server")
-                .subtitle("“Add MCP server…” takes a folder holding a manifest.json, or a Python, Node or Rust MCP project.")
+                .subtitle("“Add MCP server…”: pick its folder (a Python, Node or Rust MCP project), or paste the command that starts it (npx …, uvx …).")
                 .build();
             self.list.append(&r);
         }
@@ -489,14 +491,136 @@ impl McpPage {
         d.present(Some(&parent_of(b)));
     }
 
-    fn pick_folder(self: &Rc<Self>, b: &gtk::Button) {
+    /// First step of "Add MCP server…": a folder, or a command.
+    fn choose_source(self: &Rc<Self>, b: &gtk::Button) {
+        let parent = parent_of(b);
+        let group = adw::PreferencesGroup::builder()
+            .description(
+                "RoVibe starts it once to check it works and list its tools, then gives it to every agent.",
+            )
+            .build();
+        let row = |title: &str, sub: &str, icon: &str| {
+            let r = adw::ActionRow::builder()
+                .title(title)
+                .subtitle(sub)
+                .activatable(true)
+                .build();
+            r.add_prefix(&gtk::Image::from_icon_name(icon));
+            r.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+            group.add(&r);
+            r
+        };
+        let folder = row(
+            "A folder on this computer",
+            "A Python, Node or Rust MCP project, or a folder with a manifest.json",
+            "folder-symbolic",
+        );
+        let command = row(
+            "A command",
+            "What its README says to run, e.g. npx -y @modelcontextprotocol/server-memory or uvx mcp-server-fetch",
+            "utilities-terminal-symbolic",
+        );
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&adw::HeaderBar::new());
+        view.set_content(Some(
+            &adw::Clamp::builder()
+                .child(&group)
+                .margin_top(12)
+                .margin_bottom(18)
+                .margin_start(12)
+                .margin_end(12)
+                .build(),
+        ));
+        let dialog = adw::Dialog::builder()
+            .title("Add an MCP server")
+            .content_width(520)
+            .child(&view)
+            .build();
+        let (me, d, p) = (self.clone(), dialog.clone(), parent.clone());
+        folder.connect_activated(move |_| {
+            d.close();
+            me.pick_folder_for(&p);
+        });
+        let (me, d, p) = (self.clone(), dialog.clone(), parent.clone());
+        command.connect_activated(move |_| {
+            d.close();
+            me.command_dialog(&p);
+        });
+        dialog.present(Some(&parent));
+    }
+
+    /// A server started by a command: RoVibe keeps its manifest in its own data folder.
+    fn command_dialog(self: &Rc<Self>, parent: &gtk::Widget) {
+        let entry = adw::EntryRow::builder()
+            .title("Command")
+            .activates_default(true)
+            .build();
+        let list = gtk::ListBox::new();
+        list.add_css_class("boxed-list");
+        list.set_selection_mode(gtk::SelectionMode::None);
+        list.append(&entry);
+        let d = adw::AlertDialog::new(
+            Some("Add a server from a command"),
+            Some(
+                "Paste the command its README gives to start it (the part after `claude mcp add <name> --`, if it shows that).",
+            ),
+        );
+        d.set_extra_child(Some(&list));
+        d.add_responses(&[("cancel", "Cancel"), ("next", "Continue")]);
+        d.set_response_appearance("next", adw::ResponseAppearance::Suggested);
+        d.set_default_response(Some("next"));
+        let me = self.clone();
+        let p = parent.clone();
+        let entry2 = entry.clone();
+        d.connect_response(None, move |_, r| {
+            let entry = &entry2;
+            if r != "next" {
+                return;
+            }
+            let words = split_args(entry.text().as_str());
+            let Some((program, args)) = words.split_first() else {
+                return (me.toast)("No command given");
+            };
+            let name = command_name(program, args);
+            let base = me.ctx.borrow().paths.data_dir.join("mcp-servers");
+            let mut folder = base.join(&name);
+            let mut n = 2;
+            while folder.exists() {
+                folder = base.join(format!("{name}-{n}"));
+                n += 1;
+            }
+            if let Err(e) = std::fs::create_dir_all(&folder) {
+                return (me.toast)(&e.to_string());
+            }
+            let found = Detected {
+                kind: "command",
+                manifest: Manifest {
+                    name: name.clone(),
+                    description: String::new(),
+                    command: program.clone(),
+                    args: args.to_vec(),
+                    env: Default::default(),
+                    vram_mb: None,
+                },
+                notes: vec![format!(
+                    "Started with a command; RoVibe keeps its manifest.json in {}",
+                    display_path(&folder)
+                )],
+            };
+            AddDialog::show(me.clone(), &p, folder, found);
+        });
+        d.present(Some(parent));
+        d.set_focus(Some(&entry));
+    }
+
+    fn pick_folder_for(self: &Rc<Self>, parent: &gtk::Widget) {
         let fd = gtk::FileDialog::builder()
             .title("Folder of the MCP server")
             .modal(true)
             .build();
         let me = self.clone();
-        let parent = parent_of(b);
-        let win = parent.clone().downcast::<gtk::Window>().ok();
+        let parent = parent.clone();
+        let win = parent.root().and_downcast::<gtk::Window>();
         fd.select_folder(win.as_ref(), gio::Cancellable::NONE, move |r| {
             if let Ok(f) = r
                 && let Some(p) = f.path()
@@ -571,6 +695,39 @@ fn split_args(s: &str) -> Vec<String> {
     out
 }
 
+/// A server name from its command: `npx -y @scope/server-memory` → `server-memory`.
+fn command_name(program: &str, args: &[String]) -> String {
+    let launchers = [
+        "npx", "uvx", "bunx", "pnpm", "dlx", "uv", "run", "pipx", "node", "python", "python3",
+        "deno",
+    ];
+    let pick = args
+        .iter()
+        .find(|a| !a.starts_with('-') && !launchers.contains(&a.as_str()))
+        .map(String::as_str)
+        .filter(|_| {
+            let p = std::path::Path::new(program);
+            launchers.contains(&p.file_name().and_then(|n| n.to_str()).unwrap_or(""))
+        })
+        .unwrap_or(program);
+    let mut parts = pick.rsplit(['/', '\\']);
+    let mut last = parts.next().unwrap_or(pick);
+    // `…/notes-mcp/server.py` → `notes-mcp`: a generic file name says less than its folder.
+    let generic = ["server", "main", "index", "app", "cli", "__main__", "mcp"];
+    if generic.iter().any(|g| last.split('.').next() == Some(*g))
+        && let Some(dir) = parts.next().filter(|d| !d.is_empty() && *d != "src")
+    {
+        last = dir;
+    }
+    let last = last.split('@').find(|s| !s.is_empty()).unwrap_or(last);
+    let stem = last
+        .strip_suffix(".py")
+        .or_else(|| last.strip_suffix(".js"))
+        .unwrap_or(last);
+    let s = rovibe_core::util::slugify(stem);
+    if s.is_empty() { "mcp-server".into() } else { s }
+}
+
 fn join_args(a: &[String]) -> String {
     a.iter()
         .map(|x| {
@@ -598,6 +755,8 @@ struct AddDialog {
     mode: adw::ComboRow,
     generators: adw::EntryRow,
     kind: adw::EntryRow,
+    advanced: adw::ExpanderRow,
+    saved: std::cell::Cell<bool>,
     result: gtk::Label,
     tools: gtk::Label,
     spinner: gtk::Spinner,
@@ -663,25 +822,33 @@ impl AddDialog {
         notes.set_wrap(true);
         what.append(&where_);
         what.append(&notes);
-        let manifest_group = adw::PreferencesGroup::builder()
-            .title(if found.kind == "manifest" {
-                "manifest.json"
+        // Only the name is needed; the rest is filled in and folded away.
+        let main_group = adw::PreferencesGroup::new();
+        main_group.add(&name);
+        let advanced = adw::ExpanderRow::builder()
+            .title("Advanced settings")
+            .subtitle(if found.kind == "manifest" {
+                "From its manifest.json: command, arguments, environment, GPU, gateway mode"
             } else {
-                "Proposed manifest.json (written on save)"
+                "Proposed by RoVibe (manifest.json written on Add): command, arguments, environment, GPU, gateway mode"
             })
             .build();
-        for r in [&name, &description, &command, &args, &env, &vram] {
-            manifest_group.add(r);
+        for r in [
+            description.upcast_ref::<gtk::Widget>(),
+            command.upcast_ref(),
+            args.upcast_ref(),
+            env.upcast_ref(),
+            vram.upcast_ref(),
+            mode.upcast_ref(),
+            generators.upcast_ref(),
+            kind.upcast_ref(),
+        ] {
+            advanced.add_row(r);
         }
-        let reg = adw::PreferencesGroup::builder()
-            .title("In RoVibe's gateway")
-            .build();
-        reg.add(&mode);
-        reg.add(&generators);
-        reg.add(&kind);
+        main_group.add(&advanced);
 
         let result = gtk::Label::new(Some(
-            "Test it before saving: RoVibe starts it once, asks for its tools, and stops it (30 s at most).",
+            "Testing: RoVibe starts it once and asks for its tools…",
         ));
         result.set_wrap(true);
         result.set_xalign(0.0);
@@ -694,11 +861,11 @@ impl AddDialog {
         tools.add_css_class("caption");
         let spinner = gtk::Spinner::new();
         spinner.set_visible(false);
-        let test = gtk::Button::with_label("Test");
-        let save = gtk::Button::with_label("Save and register");
+        let test = gtk::Button::with_label("Test again");
+        let save = gtk::Button::with_label("Add");
         save.add_css_class("suggested-action");
         save.set_sensitive(false);
-        let save_anyway = gtk::Button::with_label("Save without a passing test");
+        let save_anyway = gtk::Button::with_label("Add anyway");
         save_anyway.add_css_class("flat");
         save_anyway.set_visible(false);
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -713,8 +880,7 @@ impl AddDialog {
         body.append(&what);
         body.append(&actions);
         body.append(&tools);
-        body.append(&manifest_group);
-        body.append(&reg);
+        body.append(&main_group);
 
         let header = adw::HeaderBar::new();
         header.pack_start(&test);
@@ -757,6 +923,8 @@ impl AddDialog {
             mode,
             generators,
             kind,
+            advanced,
+            saved: std::cell::Cell::new(false),
             result,
             tools,
             spinner,
@@ -783,7 +951,18 @@ impl AddDialog {
         save.connect_clicked(move |_| dd.save());
         let dd = d.clone();
         save_anyway.connect_clicked(move |_| dd.save());
+        // A command's folder is RoVibe's own: leave nothing behind when the dialog is cancelled.
+        if found.kind == "command" {
+            let dd = d.clone();
+            dialog.connect_closed(move |_| {
+                if !dd.saved.get() {
+                    let _ = std::fs::remove_file(dd.folder.join("manifest.json"));
+                    let _ = std::fs::remove_dir(&dd.folder);
+                }
+            });
+        }
         dialog.present(Some(parent));
+        d.run_test();
     }
 
     fn manifest(&self) -> Result<Manifest, String> {
@@ -866,7 +1045,7 @@ impl AddDialog {
             match r {
                 Ok(p) => {
                     me.result.set_text(&format!(
-                        "✓ {} answered in {} with {} tools.",
+                        "✓ It works: {} answered in {} with {} tools. Click Add.",
                         p.server,
                         duration(p.elapsed_ms),
                         p.tools.len()
@@ -876,7 +1055,10 @@ impl AddDialog {
                     *me.passed.borrow_mut() = Some((m, p));
                 }
                 Err(e) => {
-                    me.result.set_text(&format!("✗ {e}"));
+                    me.result.set_text(&format!(
+                        "✗ It did not answer: {e}\nCheck the command in Advanced settings, then Test again."
+                    ));
+                    me.advanced.set_expanded(true);
                     me.save_anyway.set_visible(true);
                     *me.passed.borrow_mut() = None;
                 }
@@ -921,7 +1103,11 @@ impl AddDialog {
                 if let Some((_, p)) = &*self.passed.borrow() {
                     mcp_setup::write_cache(&paths, &s.name, &p.tools, p.instructions.as_deref());
                 }
-                (self.page.toast)(&format!("« {} » registered in RoVibe's gateway", s.name));
+                self.saved.set(true);
+                (self.page.toast)(&format!(
+                    "« {} » added: agents started from now on get its tools",
+                    s.name
+                ));
                 self.dialog.close();
                 self.page.refresh();
             }
@@ -941,6 +1127,31 @@ impl AddDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_from_commands() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            command_name("npx", &a(&["-y", "@modelcontextprotocol/server-memory"])),
+            "server-memory"
+        );
+        assert_eq!(
+            command_name("uvx", &a(&["mcp-server-fetch"])),
+            "mcp-server-fetch"
+        );
+        assert_eq!(
+            command_name("/opt/tools/my-mcp", &a(&["--stdio"])),
+            "my-mcp"
+        );
+        assert_eq!(
+            command_name("npx", &a(&["-y", "some-pkg@1.2.0"])),
+            "some-pkg"
+        );
+        assert_eq!(
+            command_name("python3", &a(&["/home/me/mcp/notes-mcp/server.py"])),
+            "notes-mcp"
+        );
+    }
 
     #[test]
     fn args_round_trip() {

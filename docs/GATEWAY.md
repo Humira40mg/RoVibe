@@ -53,10 +53,16 @@ A test starts the server once, sends `initialize` and `tools/list` (30 s at most
 its stderr when it fails), then stops it and everything it started. A passing test also fills the tool cache, so
 the gateway lists the tools without starting the server.
 
-In the window, the **MCP Control** page does the same: *Add MCP server…* opens a folder picker, then a form with the
-detected manifest (name, description, command, arguments, environment, VRAM estimate) and the gateway settings
-(mode, generators, kind). *Save and register* is enabled once a test passes with the values shown; after a failed
-test, *Save without a passing test* is offered. The page also lists every server with its state (running since,
+In the window, the **MCP Control** page does the same, in two steps: *Add MCP server…* asks for **a folder** (a
+Python, Node or Rust MCP project, or a folder with a `manifest.json`) or **a command** (what the server's README
+says to run, such as `npx -y @modelcontextprotocol/server-memory` or `uvx mcp-server-fetch`; RoVibe keeps its
+manifest in `<data dir>/mcp-servers/<name>/`, removed again if you cancel). RoVibe then tests it at once and shows
+whether it works and its tools: give it a name and click *Add*. The detected manifest (description, command,
+arguments, environment, VRAM estimate) and the gateway settings (mode, generators, kind) are folded under
+*Advanced settings*, opened by themselves when the test fails; *Add anyway* is offered then.
+Agents started after that get its tools through `rovibe-gateway`; the MCP servers you added to Claude Code
+yourself keep working as they are.
+The page also lists every server with its state (running since,
 pid), tools, command, and buttons to test it, read its log, stop it, or unregister it; *Free VRAM* stops every
 GPU-heavy server, and the header shows free GPU memory.
 
