@@ -1032,7 +1032,17 @@ pub fn start(
     o: &StartOptions,
     rovibe: &Path,
 ) -> anyhow::Result<Agent> {
-    anyhow::ensure!(!o.task.trim().is_empty(), "give the agent a task");
+    // No task: a short first prompt, so the session starts and waits for the user.
+    let with_task;
+    let o = if o.task.trim().is_empty() {
+        with_task = StartOptions {
+            task: cfg.agents.start_prompt().to_string(),
+            ..o.clone()
+        };
+        &with_task
+    } else {
+        o
+    };
     let backend = o.backend.clone().unwrap_or(cfg.agents.backend.clone());
     anyhow::ensure!(
         crate::config::AGENT_BACKENDS.contains(&backend.as_str()),

@@ -340,3 +340,11 @@ fn setup_hooks_merges_and_removes() {
         );
     }
 }
+
+#[test]
+fn an_agent_without_a_task_gets_the_start_prompt() {
+    let e = Env::new();
+    let a = e.json(&["agent", "start", "--game", "boat-race"]);
+    assert!(a["id"].as_i64().is_some(), "{a}");
+    assert!(e.calls().contains("without a task yet"), "{}", e.calls());
+}

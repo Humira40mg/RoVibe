@@ -669,7 +669,7 @@ fn text_dialog(parent: &gtk::Widget, title: &str, text: &str) {
 }
 
 /// Splits arguments on spaces; double quotes group words.
-fn split_args(s: &str) -> Vec<String> {
+pub(crate) fn split_args(s: &str) -> Vec<String> {
     let mut out = vec![];
     let mut cur = String::new();
     let mut quoted = false;
@@ -728,7 +728,7 @@ fn command_name(program: &str, args: &[String]) -> String {
     if s.is_empty() { "mcp-server".into() } else { s }
 }
 
-fn join_args(a: &[String]) -> String {
+pub(crate) fn join_args(a: &[String]) -> String {
     a.iter()
         .map(|x| {
             if x.is_empty() || x.contains(char::is_whitespace) {

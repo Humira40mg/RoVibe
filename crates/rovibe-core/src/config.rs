@@ -230,6 +230,26 @@ pub struct AgentSettings {
     pub brief: bool,
     /// Offer RoVibe's sub-agents (checker, playtester, 3D artist, audio) to each agent (`--agents`).
     pub subagents: bool,
+    /// "+ Agent" in the window starts an agent on the selected game at once, with these settings and
+    /// no task (`start_prompt`); off: it opens the New agent form.
+    pub quick_start: bool,
+    /// First prompt of an agent started without a task; the default when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_prompt: Option<String>,
+}
+
+/// First prompt of an agent started without a task (`[agents] start_prompt` overrides it).
+pub const DEFAULT_START_PROMPT: &str = "You were started from RoVibe without a task yet. Do not change anything: \
+    say in one short sentence that you are ready, then wait for the user's instructions.";
+
+impl AgentSettings {
+    /// The first prompt of an agent started without a task.
+    pub fn start_prompt(&self) -> &str {
+        self.start_prompt
+            .as_deref()
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or(DEFAULT_START_PROMPT)
+    }
 }
 
 impl Default for AgentSettings {
@@ -246,6 +266,8 @@ impl Default for AgentSettings {
             notify: true,
             brief: true,
             subagents: true,
+            quick_start: true,
+            start_prompt: None,
         }
     }
 }

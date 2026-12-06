@@ -15,8 +15,15 @@ rovibe agent stop laps            # stop it; the conversation is kept, `attach` 
 rovibe agent forget laps          # remove it from RoVibe (Claude Code keeps the conversation)
 ```
 
-In the window: **+ Agent** (Ctrl+Shift+A) asks for the game, the task and optional name, model and permission
-mode. Agents appear under their game in the sidebar:
+`--task` is optional: without it the agent gets a short first message (`[agents] start_prompt`), says it is ready
+and waits for you in its session.
+
+In the window, **+ Agent** (Ctrl+Shift+A, or *New agent on this game* in a game's menu) starts an agent on the
+selected game at once, with the **Agent settings** (the arrow next to + Agent, or menu › Agent settings…): one
+command line such as `claude --model opus --permission-mode acceptEdits` (RoVibe adds its own options), the first
+message, and *Start directly*. Turn *Start directly* off to get the form (game, task, name, model, permission mode)
+each time; the arrow's *New agent with a task…* opens that form anyway. If the game's code folder does not exist
+yet, RoVibe offers to create it. Agents appear under their game in the sidebar:
 
 | Dot | State | Meaning |
 |---|---|---|
@@ -129,6 +136,8 @@ mcp = "auto"                 # auto | always | never
 notify = true
 brief = true
 subagents = true
+quick_start = true           # "+ Agent" starts at once (false: the form each time)
+# start_prompt = "…"         # first message of an agent started without a task
 
 [agents.env]
 SOME_VAR = "value"

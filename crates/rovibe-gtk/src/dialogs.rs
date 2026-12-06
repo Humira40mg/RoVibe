@@ -166,6 +166,7 @@ pub fn import_games(parent: &gtk::Widget, ctx: Shared, toast: impl Fn(String) + 
 }
 
 /// What the "New agent" dialog asks for.
+#[derive(Clone)]
 pub struct AgentRequest {
     pub game: String,
     pub task: String,
@@ -331,4 +332,156 @@ pub fn new_agent(
     });
     dialog.present(Some(parent));
     task.grab_focus();
+}
+
+/// The agent command as one line: `claude [--model m] [--permission-mode p] [extra args]`.
+pub fn agent_command_line(a: &rovibe_core::config::AgentSettings) -> String {
+    let mut words = vec!["claude".to_string()];
+    if let Some(m) = &a.model {
+        words.extend(["--model".into(), m.clone()]);
+    }
+    if let Some(p) = &a.permission_mode {
+        words.extend(["--permission-mode".into(), p.clone()]);
+    }
+    words.extend(a.claude_args.iter().cloned());
+    crate::mcp_page::join_args(&words)
+}
+
+/// Model, permission mode and the other arguments of an agent command line.
+pub type AgentCommand = (Option<String>, Option<String>, Vec<String>);
+
+/// Reads a command line back into (model, permission mode, other arguments).
+pub fn parse_agent_command(line: &str) -> Result<AgentCommand, String> {
+    let words = crate::mcp_page::split_args(line);
+    let Some((first, rest)) = words.split_first() else {
+        return Ok((None, None, vec![]));
+    };
+    if first != "claude" && !first.ends_with("/claude") {
+        return Err(
+            "The command must start with claude (RoVibe adds its own options to it)".into(),
+        );
+    }
+    let (mut model, mut mode, mut extra) = (None, None, vec![]);
+    let mut it = rest.iter();
+    while let Some(w) = it.next() {
+        let take = |flag: &str, it: &mut std::slice::Iter<String>| -> Option<Option<String>> {
+            if w == flag {
+                Some(it.next().cloned())
+            } else {
+                w.strip_prefix(&format!("{flag}="))
+                    .map(|v| Some(v.to_string()))
+            }
+        };
+        if let Some(v) = take("--model", &mut it) {
+            model = Some(v.ok_or("--model needs a value")?);
+        } else if let Some(v) = take("--permission-mode", &mut it) {
+            mode = Some(v.ok_or("--permission-mode needs a value")?);
+        } else {
+            extra.push(w.clone());
+        }
+    }
+    Ok((model, mode, extra))
+}
+
+/// Settings of new agents: start at once or with the form, the command, the first message.
+pub fn agent_settings(parent: &gtk::Widget, ctx: Shared, done: impl Fn(String) + 'static) {
+    let a = ctx.borrow().config.agents.clone();
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    let group = adw::PreferencesGroup::builder()
+        .description(
+            "Set once how agents start. “+ Agent” (Ctrl+Shift+A) then starts one on the selected game right \
+             away; you give it its task in its session.",
+        )
+        .build();
+    let quick = adw::SwitchRow::builder()
+        .title("Start directly")
+        .subtitle("Off: “+ Agent” opens the form (task, model, permissions) each time")
+        .active(a.quick_start)
+        .build();
+    let command = adw::EntryRow::builder()
+        .title("Command")
+        .text(agent_command_line(&a))
+        .build();
+    let prompt = adw::EntryRow::builder()
+        .title("First message to an agent started without a task")
+        .text(a.start_prompt())
+        .build();
+    group.add(&quick);
+    group.add(&command);
+    group.add(&prompt);
+    let hint = gtk::Label::new(Some(
+        "For example claude --model opus --permission-mode acceptEdits. RoVibe adds its own options \
+         (background session, its hooks and MCP servers, the game's brief). Permission modes: manual, \
+         acceptEdits, auto, plan.",
+    ));
+    hint.set_wrap(true);
+    hint.set_xalign(0.0);
+    hint.add_css_class("dim-label");
+    hint.add_css_class("caption");
+    let err = error_label();
+    body.append(&group);
+    body.append(&hint);
+    body.append(&err);
+    let (dialog, ok) = frame("Agent settings", body.upcast_ref(), "Save");
+    let d = dialog.clone();
+    ok.connect_clicked(move |_| {
+        let (model, mode, extra) = match parse_agent_command(command.text().as_str()) {
+            Ok(v) => v,
+            Err(e) => {
+                err.set_text(&e);
+                err.set_visible(true);
+                return;
+            }
+        };
+        let text = prompt.text().trim().to_string();
+        let r = {
+            let mut c = ctx.borrow_mut();
+            let s = &mut c.config.agents;
+            s.quick_start = quick.is_active();
+            s.model = model;
+            s.permission_mode = mode;
+            s.claude_args = extra;
+            s.start_prompt = (!text.is_empty()
+                && text != rovibe_core::config::DEFAULT_START_PROMPT)
+                .then_some(text);
+            c.save_config()
+        };
+        match r {
+            Ok(()) => {
+                d.close();
+                done("Agent settings saved".into());
+            }
+            Err(e) => {
+                err.set_text(&format!("{e:#}"));
+                err.set_visible(true);
+            }
+        }
+    });
+    dialog.present(Some(parent));
+}
+
+#[cfg(test)]
+mod agent_command_tests {
+    use super::*;
+
+    #[test]
+    fn command_line_round_trip() {
+        let (m, p, x) =
+            parse_agent_command("claude --model opus --permission-mode=auto --verbose").unwrap();
+        assert_eq!(m.as_deref(), Some("opus"));
+        assert_eq!(p.as_deref(), Some("auto"));
+        assert_eq!(x, vec!["--verbose"]);
+        let a = rovibe_core::config::AgentSettings {
+            model: m,
+            permission_mode: p,
+            claude_args: x,
+            ..Default::default()
+        };
+        assert_eq!(
+            agent_command_line(&a),
+            "claude --model opus --permission-mode auto --verbose"
+        );
+        assert!(parse_agent_command("bash -c x").is_err());
+        assert_eq!(parse_agent_command("").unwrap(), (None, None, vec![]));
+    }
 }

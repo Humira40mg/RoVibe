@@ -18,8 +18,9 @@ pub enum AgentCmd {
     Start {
         #[arg(long)]
         game: String,
-        /// What the agent should do (its first prompt).
-        #[arg(long)]
+        /// What the agent should do (its first prompt). Without it the agent starts, says it is ready
+        /// and waits (`[agents] start_prompt`).
+        #[arg(long, default_value = "")]
         task: String,
         /// Short name (default: <game>-<n>).
         #[arg(long)]

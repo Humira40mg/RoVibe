@@ -125,6 +125,7 @@ impl App {
         let menu = gio::Menu::new();
         menu.append(Some("Command palette"), Some("app.palette"));
         menu.append(Some("Add or import a game…"), Some("app.add-game"));
+        menu.append(Some("Agent settings…"), Some("app.agent-settings"));
         menu.append(Some("New environment…"), Some("app.add-env"));
         menu.append(Some("API keys…"), Some("app.api-keys"));
         menu.append(Some("Publish to players…"), Some("app.publish"));
@@ -240,9 +241,28 @@ impl App {
                 "app.add-game",
                 "Add a game: new, already on Roblox, a place file or your folders (Ctrl+Shift+N)",
             ),
-            ("+ Agent", "app.new-agent", "Ctrl+Shift+A"),
+            (
+                "+ Agent",
+                "app.new-agent",
+                "Start an agent on the selected game (Ctrl+Shift+A). Arrow: with a task, or Agent settings",
+            ),
             ("+ Shell", "app.new-terminal", "Ctrl+Shift+T"),
         ] {
+            if action == "app.new-agent" {
+                let menu = gio::Menu::new();
+                menu.append(Some("New agent with a task…"), Some("app.new-agent-form"));
+                menu.append(Some("Agent settings…"), Some("app.agent-settings"));
+                let b = adw::SplitButton::builder()
+                    .label(label)
+                    .action_name(action)
+                    .menu_model(&menu)
+                    .tooltip_text(tip)
+                    .hexpand(true)
+                    .build();
+                b.add_css_class("flat");
+                side_buttons.append(&b);
+                continue;
+            }
             let b = gtk::Button::with_label(label);
             b.set_action_name(Some(action));
             b.set_tooltip_text(Some(tip));
@@ -395,7 +415,10 @@ impl App {
             }
         }
         if std::env::var_os("ROVIBE_NEW_AGENT_DIALOG").is_some() {
-            a.new_agent();
+            a.new_agent_form();
+        }
+        if std::env::var_os("ROVIBE_AGENT_SETTINGS").is_some() {
+            a.agent_settings();
         }
         // Same, for screenshots: start on a page (agents, assets, stats, studio, mcp).
         if let Ok(p) = std::env::var("ROVIBE_PAGE") {
@@ -658,6 +681,8 @@ impl App {
             a.tile_button.set_active(!a.tile_button.is_active());
         });
         self.action(app, "new-agent", &["<Ctrl><Shift>a"], |a| a.new_agent());
+        self.action(app, "new-agent-form", &[], |a| a.new_agent_form());
+        self.action(app, "agent-settings", &[], |a| a.agent_settings());
         self.action(app, "publish", &["<Ctrl><Shift>p"], |a| a.publish());
         let w = self.window.clone();
         self.action(app, "quit", &["<Ctrl><Shift>q"], move |_| w.close());
@@ -731,6 +756,7 @@ impl App {
         for (name, f) in [
             ("game-edit", App::edit_game as fn(&Rc<App>, String)),
             ("game-open", App::open_game_folder),
+            ("agent-on-game", App::agent_on_game),
             ("game-remove", App::remove_game),
         ] {
             let a = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
@@ -813,7 +839,13 @@ impl App {
 
     fn commands(self: &Rc<Self>) -> Vec<Command> {
         let mut c = vec![
-            Command::new("New agent…", "Ctrl+Shift+A", "app.new-agent"),
+            Command::new("New agent", "Ctrl+Shift+A", "app.new-agent"),
+            Command::new("New agent with a task…", "", "app.new-agent-form"),
+            Command::new(
+                "Agent settings (command, start directly)…",
+                "",
+                "app.agent-settings",
+            ),
             Command::new("New shell", "Ctrl+Shift+T", "app.new-terminal"),
             Command::new("Close terminal", "Ctrl+Shift+W", "app.close-terminal"),
             Command::new(
@@ -1064,6 +1096,7 @@ impl App {
             // Its menu: the ⋯ button, or a right-click anywhere on the row.
             let menu = gio::Menu::new();
             for (label, action) in [
+                ("New agent on this game", "agent-on-game"),
                 ("Edit, link, import its code…", "game-edit"),
                 ("Open its folder", "game-open"),
                 ("New shell in its folder", "terminal-in-game"),
@@ -1273,34 +1306,111 @@ impl App {
         );
     }
 
+    /// "+ Agent": starts an agent on the selected game at once with the agent settings (no task), or
+    /// opens the form when `[agents] quick_start` is off or no game can be picked.
     fn new_agent(self: &Rc<Self>) {
+        let (quick, game) = {
+            let c = self.ctx.borrow();
+            let env = c.config.default_environment().map(|e| e.name.clone());
+            let list = games::list(&c.db, env.as_deref()).unwrap_or_default();
+            let selected = self
+                .selected_game
+                .borrow()
+                .clone()
+                .filter(|s| list.iter().any(|g| &g.slug == s));
+            let only = (list.len() == 1).then(|| list[0].slug.clone());
+            (c.config.agents.quick_start, selected.or(only))
+        };
+        match (quick, game) {
+            (true, Some(g)) => self.agent_on_game(g),
+            _ => self.new_agent_form(),
+        }
+    }
+
+    fn agent_on_game(self: &Rc<Self>, game: String) {
+        let req = dialogs::AgentRequest {
+            game,
+            task: String::new(),
+            name: None,
+            model: None,
+            permission_mode: None,
+        };
+        self.start_agent(req, Rc::new(|_| {}));
+    }
+
+    fn start_agent(self: &Rc<Self>, req: dialogs::AgentRequest, done: dialogs::StartDone) {
+        let me = self.clone();
+        let game = req.game.clone();
+        let starting = adw::Toast::new(&format!("Starting an agent on {game}…"));
+        starting.set_use_markup(false);
+        me.toasts.add_toast(starting.clone());
+        let args = req.args();
+        let req_retry = Rc::new(req);
+        run_rovibe(args, move |r| match r {
+            Ok(v) => {
+                starting.dismiss();
+                done(Ok(()));
+                me.refresh_sidebar();
+                if let Some(id) = v["id"].as_i64() {
+                    me.open_agent(id);
+                }
+            }
+            Err(e) => {
+                starting.dismiss();
+                if e.contains("accept the trust prompt") {
+                    me.open_trust_terminal(&game);
+                } else if e.contains("has no code or game folder on disk yet") {
+                    me.offer_code_folder(&game, req_retry.clone());
+                } else {
+                    me.toast(&e);
+                }
+                done(Err(e));
+                me.refresh_sidebar();
+            }
+        });
+    }
+
+    /// The game's code folder does not exist yet: offer to create it, then start the agent again.
+    fn offer_code_folder(self: &Rc<Self>, game: &str, retry: Rc<dialogs::AgentRequest>) {
+        let code = {
+            let c = self.ctx.borrow();
+            games::get(&c.db, game)
+                .ok()
+                .and_then(|g| games::folders(&c.config, &g).get("code").cloned())
+        };
+        let Some(code) = code else { return };
+        let t = adw::Toast::builder()
+            .title(format!(
+                "{game} has no folder yet ({})",
+                rovibe_core::util::display_path(&code)
+            ))
+            .button_label("Create it and start")
+            .timeout(10)
+            .build();
+        t.set_use_markup(false);
+        let me = self.clone();
+        t.connect_button_clicked(move |_| match std::fs::create_dir_all(&code) {
+            Ok(()) => me.start_agent((*retry).clone(), Rc::new(|_| {})),
+            Err(e) => me.toast(&e.to_string()),
+        });
+        self.toasts.add_toast(t);
+    }
+
+    fn new_agent_form(self: &Rc<Self>) {
         let me = self.clone();
         dialogs::new_agent(
             self.window.upcast_ref(),
             self.ctx.clone(),
             self.selected_game.borrow().clone(),
-            Rc::new(move |req, done| {
-                let me = me.clone();
-                let game = req.game.clone();
-                me.toast(&format!("Starting an agent on {game}…"));
-                run_rovibe(req.args(), move |r| match r {
-                    Ok(v) => {
-                        done(Ok(()));
-                        me.refresh_sidebar();
-                        if let Some(id) = v["id"].as_i64() {
-                            me.open_agent(id);
-                        }
-                    }
-                    Err(e) => {
-                        if e.contains("accept the trust prompt") {
-                            me.open_trust_terminal(&game);
-                        }
-                        done(Err(e));
-                        me.refresh_sidebar();
-                    }
-                });
-            }),
+            Rc::new(move |req, done| me.start_agent(req, done)),
         );
+    }
+
+    fn agent_settings(self: &Rc<Self>) {
+        let me = self.clone();
+        dialogs::agent_settings(self.window.upcast_ref(), self.ctx.clone(), move |m| {
+            me.toast(&m)
+        });
     }
 
     /// Claude Code refuses to start in a folder it does not trust yet: open `claude` there once.
