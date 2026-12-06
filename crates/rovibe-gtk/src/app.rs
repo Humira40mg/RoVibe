@@ -47,6 +47,7 @@ pub struct App {
     status_studio: gtk::Label,
     status_gpu: gtk::Label,
     status_queue: gtk::Label,
+    status_voice: gtk::Label,
     toasts: adw::ToastOverlay,
     studio: StudioPage,
     assets: Rc<AssetsPage>,
@@ -264,8 +265,15 @@ impl App {
             l.set_xalign(0.0);
             l
         };
-        let (status_env, status_studio, status_gpu, status_queue) = (mk(), mk(), mk(), mk());
-        for l in [&status_env, &status_studio, &status_gpu, &status_queue] {
+        let (status_env, status_studio, status_gpu, status_queue, status_voice) =
+            (mk(), mk(), mk(), mk(), mk());
+        for l in [
+            &status_env,
+            &status_studio,
+            &status_gpu,
+            &status_queue,
+            &status_voice,
+        ] {
             status.append(l);
         }
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -325,6 +333,7 @@ impl App {
             status_studio,
             status_gpu,
             status_queue,
+            status_voice,
             toasts,
             studio,
             assets,
@@ -395,6 +404,33 @@ impl App {
     }
 
     fn wire(self: &Rc<Self>, app: &adw::Application) {
+        {
+            let put = Rc::downgrade(self);
+            let tst = Rc::downgrade(self);
+            crate::ptt::install(
+                &self.window,
+                self.ctx.clone(),
+                self.status_voice.clone(),
+                Rc::new(move |text: &str| {
+                    let Some(me) = put.upgrade() else { return };
+                    match me.terminals.current() {
+                        Some(t) => {
+                            vte::prelude::TerminalExt::feed_child(&t, text.as_bytes());
+                            t.grab_focus();
+                        }
+                        None => {
+                            me.window.clipboard().set_text(text);
+                            me.toast("Dictated text copied (no terminal open)");
+                        }
+                    }
+                }),
+                Rc::new(move |m: &str| {
+                    if let Some(me) = tst.upgrade() {
+                        me.toast(m);
+                    }
+                }),
+            );
+        }
         let me = Rc::downgrade(self);
         self.stack.connect_visible_child_name_notify(move |st| {
             if let Some(me) = me.upgrade()

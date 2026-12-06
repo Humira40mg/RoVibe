@@ -11,6 +11,7 @@ mod live_key;
 mod mcp_page;
 mod memory_page;
 mod palette;
+mod ptt;
 mod publish;
 mod stats_page;
 mod studio_page;

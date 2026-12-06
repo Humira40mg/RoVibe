@@ -64,6 +64,9 @@ enum Cmd {
     /// Back up RoVibe's database, config and game memory (and, optionally, the asset libraries).
     #[command(subcommand)]
     Backup(backup_cmd::BackupCmd),
+    /// Optional local push-to-talk (whisper.cpp): check the setup, record, transcribe.
+    #[command(subcommand)]
+    Voice(VoiceCmd),
     /// Upload the game's world (or --file) to Roblox as a Saved version: stored, openable in Studio, never
     /// given to players. Publishing to players is only done by you, in the window (Ctrl+Shift+P).
     PublishSaved {
@@ -355,6 +358,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::Memory(c) => memory_cmd::memory_cmd(c, json),
         Cmd::Stats(c) => stats_cmd::stats_cmd(c, json),
         Cmd::Backup(c) => backup_cmd::backup_cmd(c, json),
+        Cmd::Voice(c) => voice_cmd(c, json),
         Cmd::McpServers(c) => assets_cmd::servers_cmd(c, json),
         Cmd::Journal { game, since, limit } => {
             let ctx = Ctx::open()?;
@@ -844,6 +848,68 @@ fn parse_duration(s: &str) -> anyhow::Result<i64> {
 pub(crate) fn fmt_time(t: i64) -> String {
     let (y, m, d, h, mi, _) = rovibe_core::util::civil(t);
     format!("{y:04}-{m:02}-{d:02} {h:02}:{mi:02}")
+}
+
+#[derive(Subcommand)]
+enum VoiceCmd {
+    /// What push-to-talk needs and what is missing.
+    Check,
+    /// Record the microphone for a few seconds into a WAV file (to test the recorder).
+    Record {
+        #[arg(long, default_value_t = 5)]
+        seconds: u64,
+        out: PathBuf,
+    },
+    /// Transcribe a WAV file (16 kHz mono) with whisper.cpp.
+    Transcribe { file: PathBuf },
+}
+
+fn voice_cmd(c: VoiceCmd, json: bool) -> anyhow::Result<()> {
+    use rovibe_core::voice;
+    let ctx = Ctx::open()?;
+    let v = &ctx.config.voice;
+    match c {
+        VoiceCmd::Check => {
+            let r = voice::check(v);
+            if json {
+                return print_json(&r);
+            }
+            let show = |o: &Option<String>| o.clone().unwrap_or_else(|| "missing".into());
+            println!("push-to-talk {}", if r.enabled { "on" } else { "off" });
+            println!("key          {}", r.key);
+            println!("recorder     {}", show(&r.recorder));
+            println!("whisper.cpp  {}", show(&r.whisper));
+            println!("model        {}", show(&r.model));
+            println!("language     {}", r.language);
+            for m in &r.missing {
+                println!("- {m}");
+            }
+            Ok(())
+        }
+        VoiceCmd::Record { seconds, out } => {
+            let out = absolute(&out)?;
+            let child = voice::start(v, &out)?;
+            if !json {
+                println!("recording {seconds} s…");
+            }
+            std::thread::sleep(std::time::Duration::from_secs(seconds.clamp(1, 60)));
+            voice::stop(child);
+            let bytes = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+            if json {
+                return print_json(&serde_json::json!({ "file": out, "bytes": bytes }));
+            }
+            println!("{} ({bytes} bytes)", display_path(&out));
+            Ok(())
+        }
+        VoiceCmd::Transcribe { file } => {
+            let text = voice::transcribe(v, &absolute(&file)?)?;
+            if json {
+                return print_json(&serde_json::json!({ "text": text }));
+            }
+            println!("{text}");
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]

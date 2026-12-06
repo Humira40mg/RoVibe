@@ -24,6 +24,7 @@ pub mod servers;
 pub mod stats;
 pub mod timers;
 pub mod util;
+pub mod voice;
 pub mod worlds;
 
 pub use config::Config;

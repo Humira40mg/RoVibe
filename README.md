@@ -59,7 +59,9 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 - MCP Control: the gateway's servers, their state, tools and logs, stop and free VRAM, and adding a server from a
   folder (project detection, a test run, manifest written on save);
 - backups: `rovibe backup now` (database, config, game memory, optionally the asset libraries), a daily timer,
-  pruning, and a restore that first saves what it replaces ([`docs/BACKUP.md`](docs/BACKUP.md)).
+  pruning, and a restore that first saves what it replaces ([`docs/BACKUP.md`](docs/BACKUP.md));
+- voice: Claude Code's `/voice` in agent sessions, and an optional local push-to-talk with whisper.cpp
+  ([`docs/VOICE.md`](docs/VOICE.md)).
 
 The roadmap is in [`docs/PLAN.md`](docs/PLAN.md); measurements are in [`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md).
 

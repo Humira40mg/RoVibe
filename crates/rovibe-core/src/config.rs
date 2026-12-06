@@ -41,6 +41,9 @@ pub struct Config {
     #[serde(default)]
     pub backup: BackupSettings,
 
+    #[serde(default)]
+    pub voice: VoiceSettings,
+
     #[serde(default, rename = "mcp_server", skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<McpServerEntry>,
 }
@@ -537,6 +540,36 @@ impl Default for BackupSettings {
             dir: String::new(),
             keep: 14,
             libraries: false,
+        }
+    }
+}
+
+/// Optional local push-to-talk with whisper.cpp (docs/VOICE.md). Off by default.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct VoiceSettings {
+    pub push_to_talk: bool,
+    /// Key held to record in the window (GTK accelerator syntax).
+    pub key: String,
+    /// whisper.cpp program; empty: `whisper-cli` on the PATH.
+    pub whisper: String,
+    /// ggml model file (e.g. `~/models/ggml-base.bin`).
+    pub model: String,
+    /// Spoken language (`fr`, `en`…) or `auto`.
+    pub language: String,
+    /// `arecord`, `pw-record` or `rec`; empty: the first found.
+    pub recorder: String,
+}
+
+impl Default for VoiceSettings {
+    fn default() -> Self {
+        VoiceSettings {
+            push_to_talk: false,
+            key: "<Ctrl>space".into(),
+            whisper: String::new(),
+            model: String::new(),
+            language: "auto".into(),
+            recorder: String::new(),
         }
     }
 }
