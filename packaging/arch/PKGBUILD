@@ -23,7 +23,7 @@ provides=('rovibe')
 conflicts=('rovibe')
 source=("$_pkgname::git+$url.git")
 sha256sums=('SKIP')
-# makepkg's LTO flags make the C part (bundled SQLite) and the final link much heavier on memory.
+# makepkg's -flto turns the C objects of aws-lc-sys (TLS) into GCC bitcode that rust-lld cannot link.
 options=('!lto' '!debug')
 
 pkgver() {
