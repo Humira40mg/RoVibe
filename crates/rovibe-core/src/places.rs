@@ -275,6 +275,14 @@ pub fn universe_of(place_id: i64) -> anyhow::Result<Option<i64>> {
 /// The start place of a universe (public endpoint, no key needed, private games too). `None` when no
 /// universe has this id.
 pub fn root_place_of(universe_id: i64) -> anyhow::Result<Option<i64>> {
+    Ok(universe_info(universe_id)?["rootPlaceId"]
+        .as_i64()
+        .filter(|p| *p > 0))
+}
+
+/// What Roblox's public developer API says of an experience (`rootPlaceId`, `creatorType` User|Group,
+/// `creatorTargetId`, `name`…); private experiences included. Null fields when it does not know it.
+pub fn universe_info(universe_id: i64) -> anyhow::Result<Value> {
     let (status, v) = public_get(&format!(
         "{}/v1/universes/{universe_id}",
         web_base("develop")
@@ -282,7 +290,7 @@ pub fn root_place_of(universe_id: i64) -> anyhow::Result<Option<i64>> {
     if status >= 500 || status == 429 {
         bail!("Roblox answered HTTP {status} for experience {universe_id}");
     }
-    Ok(v["rootPlaceId"].as_i64().filter(|p| *p > 0))
+    Ok(v)
 }
 
 /// Place and universe ids from what the user pasted: a game page link, a Creator Hub link (an

@@ -1024,7 +1024,7 @@ impl StatsPage {
             Store::File => "saved in a private file",
         };
         // (key, title, without it, how to create it)
-        let specs: [(&str, &str, &str, &str); 3] = [
+        let specs: [(&str, &str, &str, &str); 4] = [
             (
                 "analytics",
                 "Stats (analytics)",
@@ -1035,8 +1035,15 @@ impl StatsPage {
                 "agent-save",
                 "Saved versions (agents)",
                 "Not set: agents cannot upload Saved versions (players never see those)",
-                "API system universe-places, operation write, on your experiences. Never add the publish \
-                 operation to this key: that is what makes Roblox refuse a publish attempted with it.",
+                "API system universe-places, operation write, on your experiences. The Publish dialog \
+                 (Ctrl+Shift+P) uses it too, after you confirm.",
+            ),
+            (
+                "agent-cloud",
+                "Cloud actions for agents (optional)",
+                "Not set: agents cannot run Luau tests in the cloud or manage events and thumbnails",
+                "API systems luau-execution-sessions (write), game events (universe.event: read, write) and \
+                 assets (asset: read, write), on your experiences. Agents then ask you before each call.",
             ),
             (
                 "datastore",

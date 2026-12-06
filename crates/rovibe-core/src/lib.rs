@@ -5,6 +5,7 @@ pub mod agents;
 pub mod assets;
 pub mod backup;
 pub mod claude_mcp;
+pub mod cloud;
 pub mod config;
 pub mod db;
 pub mod games;

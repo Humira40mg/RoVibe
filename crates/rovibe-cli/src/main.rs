@@ -13,6 +13,7 @@ use rovibe_core::{Ctx, Paths, games, journal};
 mod agent_cmd;
 mod assets_cmd;
 mod backup_cmd;
+mod cloud_cmd;
 mod daily_timer;
 mod locks_cmd;
 mod memory_cmd;
@@ -61,6 +62,10 @@ enum Cmd {
     /// Roblox analytics of your games: fetch, dashboard, annotations, instrumentation, API keys.
     #[command(subcommand)]
     Stats(stats_cmd::StatsCmd),
+    /// Open Cloud actions with the optional agent-cloud key: Luau tests in the cloud, game events,
+    /// icon and thumbnails.
+    #[command(subcommand)]
+    Cloud(cloud_cmd::CloudCmd),
     /// Back up RoVibe's database, config and game memory (and, optionally, the asset libraries).
     #[command(subcommand)]
     Backup(backup_cmd::BackupCmd),
@@ -372,6 +377,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::Assets(c) => assets_cmd::assets_cmd(c, json),
         Cmd::Memory(c) => memory_cmd::memory_cmd(c, json),
         Cmd::Stats(c) => stats_cmd::stats_cmd(c, json),
+        Cmd::Cloud(c) => cloud_cmd::cloud_cmd(c, json),
         Cmd::Backup(c) => backup_cmd::backup_cmd(c, json),
         Cmd::Voice(c) => voice_cmd(c, json),
         Cmd::McpServers(c) => assets_cmd::servers_cmd(c, json),

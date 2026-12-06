@@ -14,7 +14,7 @@ use anyhow::{Context, bail};
 use crate::paths::Paths;
 
 /// Purposes a key can serve (one key per purpose, with only the permissions it needs).
-pub const KEYS: [(&str, &str); 3] = [
+pub const KEYS: [(&str, &str); 4] = [
     (
         "analytics",
         "universe.analytics:read — read the games' analytics",
@@ -25,7 +25,12 @@ pub const KEYS: [(&str, &str); 3] = [
     ),
     (
         "agent-save",
-        "universe-places:write — upload Saved versions (phase 7)",
+        "universe-places:write — upload Saved versions; the Publish dialog uses it too",
+    ),
+    (
+        "agent-cloud",
+        "luau-execution, game events, assets — agents run Luau tests in the cloud and manage events and \
+         thumbnails, asking you each time (optional)",
     ),
 ];
 

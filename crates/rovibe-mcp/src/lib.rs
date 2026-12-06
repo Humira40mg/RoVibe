@@ -37,7 +37,9 @@ finish something worth knowing, record what you built, where and why (memory_wri
 log new events through the game's RoVibe Stats module (rovibe-stats skill). When RoVibe started you as an \
 agent, report with agent_status when you need the user. To put your work on Roblox, publish_saved uploads a \
 Saved version of the game's world (players do not get it); you can never publish to players: tell the user it \
-is ready and they publish from RoVibe.";
+is ready and they publish from RoVibe. When the user added an `agent-cloud` key, cloud_luau_run tests server code \
+on the real place in the cloud, cloud_event_* manage the game's events and cloud_thumbnail*/cloud_icon_set its \
+page images; each such call is approved by the user.";
 
 #[derive(Clone)]
 pub struct RovibeServer {
@@ -180,6 +182,92 @@ pub struct PublishSavedArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct CloudGameArgs {
+    /// Game slug; defaults to the game you were started for.
+    pub game: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CloudLuauArgs {
+    /// Game slug; defaults to the game you were started for.
+    pub game: Option<String>,
+    /// Luau code to run (no need to wrap it in a function); what it returns comes back as `results`.
+    pub script: String,
+    /// Place version to run on (e.g. the one publish_saved returned); default: the place as Roblox has it.
+    pub place_version: Option<i64>,
+    /// Seconds before Roblox stops the script (1 to 300, default 60).
+    pub timeout_seconds: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CloudEventsListArgs {
+    /// Game slug; defaults to the game you were started for.
+    pub game: Option<String>,
+    /// Also list events that have ended (default: only current and upcoming ones).
+    pub include_past: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CloudEventArgs {
+    /// Game slug; defaults to the game you were started for (ignored when changing an event).
+    pub game: Option<String>,
+    /// The event to change (from cloud_events_list); leave out to create one.
+    pub event_id: Option<String>,
+    pub title: Option<String>,
+    pub subtitle: Option<String>,
+    pub description: Option<String>,
+    /// RFC 3339 time, e.g. 2026-12-24T18:00:00Z.
+    pub start_time: Option<String>,
+    /// RFC 3339 time, after start_time.
+    pub end_time: Option<String>,
+    /// `private` (default for a new event) or `public`.
+    pub visibility: Option<String>,
+    /// Up to a few of: contentUpdate, locationUpdate, systemUpdate, activity, newContent, itemDrop, newSeason,
+    /// newLocation, newMap, moreLevels, newFeature, earlyAccess, expansion, challenge, quest, festival.
+    pub categories: Option<Vec<String>>,
+    pub tagline: Option<String>,
+    /// Place players join (default: the experience's root place).
+    pub place_id: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CloudEventIdArgs {
+    /// Game slug; defaults to the game you were started for.
+    pub game: Option<String>,
+    pub event_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CloudThumbnailAddArgs {
+    /// Game slug; defaults to the game you were started for.
+    pub game: Option<String>,
+    /// Absolute path of a .png or .jpg image (16:9, e.g. 1920x1080).
+    pub file: String,
+    /// Short description for players who cannot see it.
+    pub alt_text: Option<String>,
+    /// 0 = first thumbnail; default: last.
+    pub position: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CloudThumbnailsSetArgs {
+    /// Game slug; defaults to the game you were started for.
+    pub game: Option<String>,
+    /// Image asset ids (or `assets/<id>`) in the order wanted; thumbnails left out are removed from the page.
+    pub assets: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CloudIconArgs {
+    /// Game slug; defaults to the game you were started for.
+    pub game: Option<String>,
+    /// A square .png or .jpg image (e.g. 512x512) to upload as the icon.
+    pub file: Option<String>,
+    /// Or an image asset id already on Roblox.
+    pub asset: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct StatsSummaryArgs {
     /// Game slug; defaults to the game you were started for.
     pub game: Option<String>,
@@ -284,6 +372,67 @@ fn err(e: anyhow::Error) -> String {
 
 fn to_text<T: serde::Serialize>(v: &T) -> Result<String, String> {
     serde_json::to_string_pretty(v).map_err(|e| e.to_string())
+}
+
+fn event_input(a: &CloudEventArgs) -> rovibe_core::cloud::EventInput {
+    rovibe_core::cloud::EventInput {
+        title: a.title.clone(),
+        subtitle: a.subtitle.clone(),
+        description: a.description.clone(),
+        start_time: a.start_time.clone(),
+        end_time: a.end_time.clone(),
+        visibility: a.visibility.clone(),
+        categories: a.categories.clone(),
+        tagline: a.tagline.clone(),
+        place_id: a.place_id,
+    }
+}
+
+/// What an Open Cloud call needs: the key, the game and its ids.
+struct CloudCall {
+    api: rovibe_core::cloud::Api,
+    game: games::Game,
+    universe: i64,
+    place: i64,
+}
+
+impl RovibeServer {
+    fn cloud(&self, game: Option<String>) -> Result<CloudCall, String> {
+        let (paths, g) = {
+            let ctx = self
+                .ctx
+                .lock()
+                .map_err(|_| "internal lock poisoned".to_string())?;
+            let game = game
+                .or_else(own_game)
+                .ok_or("give a game (slug): this session was not started for one")?;
+            (ctx.paths.clone(), games::get(&ctx.db, &game).map_err(err)?)
+        };
+        let key = rovibe_core::cloud::key(&paths).map_err(err)?;
+        let (universe, place) = rovibe_core::cloud::ids(&g).map_err(err)?;
+        Ok(CloudCall {
+            api: rovibe_core::cloud::Api::new(key),
+            game: g,
+            universe,
+            place,
+        })
+    }
+
+    /// Writes an Open Cloud change to the journal.
+    fn journal_cloud(&self, game: Option<i64>, action: &str, detail: serde_json::Value) {
+        if let Ok(ctx) = self.ctx.lock() {
+            let _ = journal::log(&ctx.db, &holder().label, game, action, &detail);
+        }
+    }
+}
+
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)
 }
 
 #[tool_router]
@@ -801,6 +950,224 @@ version number."
                 Err(err(e))
             }
         }
+    }
+
+    #[tool(
+        description = "Run Luau on the game's place in a headless Roblox server in the cloud (Open Cloud Luau \
+Execution) and get what it returns and prints: use it to test server code against the real place, e.g. require a \
+module and check its results. No physics; changes to the place are not kept, but DataStore and other cloud calls \
+the script makes are real, so read only unless the user asked. Runs on the place as Roblox has it, or on \
+`place_version` (save first with publish_saved). Needs the user's optional `agent-cloud` key; the user approves \
+each call."
+    )]
+    async fn cloud_luau_run(
+        &self,
+        Parameters(a): Parameters<CloudLuauArgs>,
+    ) -> Result<String, String> {
+        let c = self.cloud(a.game)?;
+        let (u, p, v, t) = (
+            c.universe,
+            c.place,
+            a.place_version,
+            a.timeout_seconds.unwrap_or(60),
+        );
+        let api = c.api;
+        let script = a.script.clone();
+        let r = blocking(move || rovibe_core::cloud::luau_run(&api, u, p, v, &script, t)).await?;
+        self.journal_cloud(
+            Some(c.game.id),
+            "cloud.luau",
+            serde_json::json!({ "state": r.state, "task": r.task, "error": r.error }),
+        );
+        to_text(&r)
+    }
+
+    #[tool(
+        description = "List the game's events on Roblox (title, times, visibility, categories, id). Needs the \
+`agent-cloud` key."
+    )]
+    async fn cloud_events_list(
+        &self,
+        Parameters(a): Parameters<CloudEventsListArgs>,
+    ) -> Result<String, String> {
+        let c = self.cloud(a.game)?;
+        let (api, u, all) = (c.api, c.universe, a.include_past.unwrap_or(false));
+        let l = blocking(move || rovibe_core::cloud::events_list(&api, u, all)).await?;
+        to_text(&l)
+    }
+
+    #[tool(
+        description = "Create a game event on Roblox (without event_id: needs title, subtitle, start_time, \
+end_time; private unless visibility is public) or change an existing one (with event_id: only the fields given). \
+Show the user the text and times first; make an event public only when they say so. Needs the `agent-cloud` key; \
+the user approves each call."
+    )]
+    async fn cloud_event_save(
+        &self,
+        Parameters(a): Parameters<CloudEventArgs>,
+    ) -> Result<String, String> {
+        let input = event_input(&a);
+        if let Some(id) = a.event_id.clone() {
+            let c = self.cloud(a.game)?;
+            let (api, gid) = (c.api, c.game.id);
+            let id2 = id.clone();
+            let v = blocking(move || rovibe_core::cloud::event_update(&api, &id2, &input)).await?;
+            self.journal_cloud(
+                Some(gid),
+                "cloud.event_updated",
+                serde_json::json!({ "id": id, "event": v }),
+            );
+            return to_text(&v);
+        }
+        let c = self.cloud(a.game)?;
+        let (api, u, gid) = (c.api, c.universe, c.game.id);
+        let v = blocking(move || {
+            let group = rovibe_core::cloud::owner(u)?.group();
+            rovibe_core::cloud::event_create(&api, u, &input, group)
+        })
+        .await?;
+        self.journal_cloud(
+            Some(gid),
+            "cloud.event_created",
+            serde_json::json!({ "event": v }),
+        );
+        to_text(&v)
+    }
+
+    #[tool(
+        description = "Delete a game event on Roblox. Needs the `agent-cloud` key; the user approves each call."
+    )]
+    async fn cloud_event_delete(
+        &self,
+        Parameters(a): Parameters<CloudEventIdArgs>,
+    ) -> Result<String, String> {
+        let c = self.cloud(a.game)?;
+        let (api, gid, id) = (c.api, c.game.id, a.event_id.clone());
+        blocking(move || rovibe_core::cloud::event_delete(&api, &id)).await?;
+        self.journal_cloud(
+            Some(gid),
+            "cloud.event_deleted",
+            serde_json::json!({ "id": a.event_id }),
+        );
+        Ok(format!("event {} deleted", a.event_id))
+    }
+
+    #[tool(
+        description = "The thumbnails on the game's Roblox page, in order (image asset paths and alt texts). Needs \
+the `agent-cloud` key."
+    )]
+    async fn cloud_thumbnails_list(
+        &self,
+        Parameters(a): Parameters<CloudGameArgs>,
+    ) -> Result<String, String> {
+        let c = self.cloud(a.game)?;
+        let (api, p) = (c.api, c.place);
+        let l = blocking(move || rovibe_core::cloud::previews_get(&api, p)).await?;
+        to_text(&l)
+    }
+
+    #[tool(
+        description = "Upload an image and add it to the thumbnails of the game's Roblox page (players see it at \
+once). Show the image to the user first. Needs the `agent-cloud` key; the user approves each call."
+    )]
+    async fn cloud_thumbnail_add(
+        &self,
+        Parameters(a): Parameters<CloudThumbnailAddArgs>,
+    ) -> Result<String, String> {
+        let c = self.cloud(a.game)?;
+        let (api, u, p, gid) = (c.api, c.universe, c.place, c.game.id);
+        let file = rovibe_core::util::expand_tilde(&a.file);
+        let f2 = file.clone();
+        let l = blocking(move || {
+            rovibe_core::cloud::thumbnail_add(&api, u, p, &f2, a.alt_text, a.position)
+        })
+        .await?;
+        self.journal_cloud(
+            Some(gid),
+            "cloud.thumbnail_added",
+            serde_json::json!({ "file": file, "thumbnails": l }),
+        );
+        to_text(&l)
+    }
+
+    #[tool(
+        description = "Reorder the thumbnails of the game's Roblox page, or remove some: give every image to keep, \
+in order. Needs the `agent-cloud` key; the user approves each call."
+    )]
+    async fn cloud_thumbnails_set(
+        &self,
+        Parameters(a): Parameters<CloudThumbnailsSetArgs>,
+    ) -> Result<String, String> {
+        let c = self.cloud(a.game)?;
+        let (api, p, gid) = (c.api, c.place, c.game.id);
+        let wanted = a
+            .assets
+            .iter()
+            .map(|s| rovibe_core::cloud::asset_path(s))
+            .collect::<anyhow::Result<Vec<_>>>()
+            .map_err(err)?;
+        let l = blocking(move || {
+            let current = rovibe_core::cloud::previews_get(&api, p)?;
+            let list: Vec<rovibe_core::cloud::Preview> = wanted
+                .into_iter()
+                .map(|asset| {
+                    current
+                        .iter()
+                        .find(|c| c.asset == asset)
+                        .cloned()
+                        .unwrap_or(rovibe_core::cloud::Preview {
+                            asset,
+                            alt_text: None,
+                        })
+                })
+                .collect();
+            rovibe_core::cloud::previews_set(&api, p, &list)?;
+            Ok(list)
+        })
+        .await?;
+        self.journal_cloud(
+            Some(gid),
+            "cloud.thumbnails_set",
+            serde_json::json!({ "thumbnails": l }),
+        );
+        to_text(&l)
+    }
+
+    #[tool(
+        description = "Set the game's icon on Roblox from a square image file (uploaded first) or an image asset \
+id. Players see it at once: show it to the user first. Needs the `agent-cloud` key; the user approves each call."
+    )]
+    async fn cloud_icon_set(
+        &self,
+        Parameters(a): Parameters<CloudIconArgs>,
+    ) -> Result<String, String> {
+        let c = self.cloud(a.game)?;
+        let (api, u, p, gid) = (c.api, c.universe, c.place, c.game.id);
+        let file = a.file.as_deref().map(rovibe_core::util::expand_tilde);
+        let asset = a.asset.clone();
+        let f2 = file.clone();
+        let path = blocking(move || {
+            let path = match (f2, asset) {
+                (Some(f), _) => {
+                    let owner = rovibe_core::cloud::owner(u)?;
+                    format!(
+                        "assets/{}",
+                        rovibe_core::cloud::image_upload(&api, &f, "icon", owner)?
+                    )
+                }
+                (None, Some(a)) => rovibe_core::cloud::asset_path(&a)?,
+                (None, None) => anyhow::bail!("give file or asset"),
+            };
+            rovibe_core::cloud::icon_set(&api, p, &path)?;
+            Ok(path)
+        })
+        .await?;
+        self.journal_cloud(
+            Some(gid),
+            "cloud.icon_set",
+            serde_json::json!({ "icon": path, "file": file }),
+        );
+        Ok(format!("icon set to {path}"))
     }
 
     #[tool(
