@@ -35,8 +35,13 @@ yet, RoVibe offers to create it. Agents appear under their game in the sidebar:
 
 Click an agent to open its session in a tab. Closing the tab only detaches. To watch several agents at once,
 **Side by side** (the button at the end of the tab bar and in the header, or **Ctrl+Shift+G**) shows every open
-session side by side:
-up to three in a row, then a grid; the focused one is outlined, and Ctrl+PgUp/PgDn, Alt+1…9 and clicks move
+session side by side. The default layout is a balanced grid: two sessions are two columns, a third splits the
+left column (one above the other, the third on the right), a fourth makes four corners, and so on. The arrow next
+to the button switches to **Columns** or **Rows** (`agents.tile_layout = "grid" | "columns" | "rows"`). Drag the gap
+between two tiles to resize them; the shares follow when the window is resized. Each tile's border and title bar
+wear its game's colour (also a dot on its tab and a stripe on the game in the sidebar): RoVibe gives each game one,
+and you can pick another in the game's **Edit…** dialog or with `rovibe game edit <game> --color '#e66100'`
+(`--clear color` for the automatic one). The focused tile is outlined, and Ctrl+PgUp/PgDn, Alt+1…9 and clicks move
 between them. Ctrl+Shift+G again brings the tabs back, in the same order. A desktop notification
 (`notify-send`) tells you when an agent waits for you, finishes or fails (`agents.notify = false` to turn off).
 

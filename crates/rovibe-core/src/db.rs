@@ -264,6 +264,10 @@ CREATE TABLE stat_fetch (
 ALTER TABLE lock ADD COLUMN last_used_at INTEGER;
 ALTER TABLE lock ADD COLUMN idle_s INTEGER NOT NULL DEFAULT 0;
 "#,
+    // 9 — a colour per game (#rrggbb; NULL: picked from the slug), shown on its tiles and in the sidebar.
+    r#"
+ALTER TABLE game ADD COLUMN color TEXT;
+"#,
 ];
 
 /// Opens the database, sets the connection pragmas and runs pending migrations.

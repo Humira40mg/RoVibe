@@ -248,6 +248,9 @@ pub struct AgentSettings {
     /// Your own agent CLI profiles (or changes to the built-in `codex` and `opencode` ones).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub clis: BTreeMap<String, CliProfile>,
+    /// How "Side by side" lays sessions out: `grid` (balanced: 2 columns, then the left one splits, then
+    /// 4 corners…), `columns` or `rows`. Tiles can then be resized by dragging between them.
+    pub tile_layout: String,
 }
 
 /// How RoVibe starts an agent CLI other than Claude Code.
@@ -347,9 +350,13 @@ impl Default for AgentSettings {
             cli: "claude".into(),
             cli_args: vec![],
             clis: BTreeMap::new(),
+            tile_layout: "grid".into(),
         }
     }
 }
+
+/// Layouts of "Side by side" (`agents.tile_layout`).
+pub const TILE_LAYOUTS: [&str; 3] = ["grid", "columns", "rows"];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -764,6 +771,13 @@ impl Config {
             bail!(
                 "blender.engine « {} » is not one of eevee, workbench, cycles",
                 self.blender.engine
+            );
+        }
+        if !TILE_LAYOUTS.contains(&self.agents.tile_layout.as_str()) {
+            bail!(
+                "agents.tile_layout « {} » is not one of {}",
+                self.agents.tile_layout,
+                TILE_LAYOUTS.join(", ")
             );
         }
         if self.agents.cli != "claude" && self.agents.profile(&self.agents.cli).is_none() {

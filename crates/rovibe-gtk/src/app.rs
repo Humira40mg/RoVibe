@@ -148,7 +148,25 @@ impl App {
             )
             .tooltip_text("Show every open session side by side (Ctrl+Shift+G)")
             .build();
-        header.pack_end(&tile_button);
+        let layout_menu = gio::Menu::new();
+        for (label, target) in [
+            ("Grid (balanced)", "grid"),
+            ("Columns", "columns"),
+            ("Rows", "rows"),
+        ] {
+            let item = gio::MenuItem::new(Some(label), None);
+            item.set_action_and_target_value(Some("app.tile-layout"), Some(&target.to_variant()));
+            layout_menu.append_item(&item);
+        }
+        let layout_button = gtk::MenuButton::builder()
+            .menu_model(&layout_menu)
+            .tooltip_text("Layout of the tiles (drag between tiles to resize them)")
+            .build();
+        let tile_group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        tile_group.add_css_class("linked");
+        tile_group.append(&tile_button);
+        tile_group.append(&layout_button);
+        header.pack_end(&tile_group);
 
         // Agents page: terminals, or a hint when there is none.
         let terminals = Terminals::new();
@@ -436,12 +454,15 @@ impl App {
         a.wire(app);
         a.refresh();
         // Measurement hook (scripts/measure.sh without xdotool): open N terminals at start.
-        let n: usize = std::env::var("ROVIBE_OPEN_TERMINALS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0);
-        for _ in 0..n.min(9) {
-            a.new_terminal(None);
+        // A count, or game slugs (comma-separated): one shell each.
+        if let Ok(v) = std::env::var("ROVIBE_OPEN_TERMINALS") {
+            match v.parse::<usize>() {
+                Ok(n) => (0..n.min(9)).for_each(|_| a.new_terminal(None)),
+                Err(_) => v
+                    .split(',')
+                    .take(9)
+                    .for_each(|g| a.new_terminal(Some(g.trim().to_string()))),
+            }
         }
         // Same: open agents' sessions at start (comma-separated ids), and the New agent dialog.
         if let Ok(ids) = std::env::var("ROVIBE_OPEN_AGENTS") {
@@ -567,8 +588,9 @@ impl App {
         let me = Rc::downgrade(self);
         self.stack.connect_visible_child_name_notify(move |st| {
             if let Some(me) = me.upgrade() {
-                me.tile_button
-                    .set_visible(st.visible_child_name().as_deref() == Some("agents"));
+                if let Some(group) = me.tile_button.parent() {
+                    group.set_visible(st.visible_child_name().as_deref() == Some("agents"));
+                }
             }
         });
 
@@ -720,6 +742,35 @@ impl App {
                 me.refresh();
             });
         });
+        // Layout of the tiles, kept in the config.
+        let current = self.ctx.borrow().config.agents.tile_layout.clone();
+        self.terminals.set_layout(&current);
+        let a = gio::SimpleAction::new_stateful(
+            "tile-layout",
+            Some(glib::VariantTy::STRING),
+            &current.to_variant(),
+        );
+        let me = self.clone();
+        a.connect_activate(move |a, p| {
+            let Some(layout) = p.and_then(|v| v.get::<String>()) else {
+                return;
+            };
+            a.set_state(&layout.to_variant());
+            me.terminals.set_layout(&layout);
+            me.stack.set_visible_child_name("agents");
+            if !me.tile_button.is_active() && me.terminals.count() >= 2 {
+                me.tile_button.set_active(true);
+            }
+            let mut c = me.ctx.borrow_mut();
+            if c.config.agents.tile_layout != layout {
+                c.config.agents.tile_layout = layout;
+                if let Err(e) = c.save_config() {
+                    drop(c);
+                    me.toast(&format!("Could not save the layout: {e:#}"));
+                }
+            }
+        });
+        app.add_action(&a);
         self.action(app, "tile", &["<Ctrl><Shift>g"], |a| {
             a.stack.set_visible_child_name("agents");
             a.tile_button.set_active(!a.tile_button.is_active());
@@ -1091,6 +1142,14 @@ impl App {
         let env = ctx.config.default_environment().map(|e| e.name.clone());
         let list = games::list(&ctx.db, env.as_deref()).unwrap_or_default();
         let tabs = self.terminals.tabs();
+        // Every game's colour (tabs may show games of other environments).
+        self.terminals.set_game_colors(
+            &games::list(&ctx.db, None)
+                .unwrap_or_default()
+                .iter()
+                .map(|g| (g.slug.clone(), g.color()))
+                .collect::<Vec<_>>(),
+        );
         let mut agents = rovibe_core::agents::list(&ctx.db, false, None).unwrap_or_default();
         agents.reverse(); // oldest first under each game
         self.agents_sig.set(rovibe_core::agents::signature(&ctx.db));
@@ -1179,6 +1238,11 @@ impl App {
                 });
             }
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            let stripe = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            stripe.add_css_class("rv-gbar");
+            stripe.add_css_class(&crate::terminals::game_class(&g.slug));
+            stripe.set_tooltip_text(Some("Its colour on tiles and tabs (Edit… to change it)"));
+            row.append(&stripe);
             row.append(&b);
             row.append(&more);
             let right = gtk::GestureClick::builder()

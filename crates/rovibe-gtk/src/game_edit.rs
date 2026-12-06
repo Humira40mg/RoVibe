@@ -1,6 +1,7 @@
 //! A game's own dialog, from its menu in the sidebar: rename it, give its Roblox link, move its folder,
 //! bring its scripts and world in from a place file, or remove it from RoVibe (files are kept).
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -85,10 +86,63 @@ pub fn edit_game(parent: &gtk::Widget, ctx: Shared, slug: &str, done: Done) {
         });
     }
     folder_row.add_suffix(&open);
+
+    // Its colour: on its tiles, tabs and sidebar row. `Some(None)`: back to automatic.
+    let chosen_color: Rc<RefCell<Option<Option<String>>>> = Rc::default();
+    let color_row = adw::ActionRow::builder()
+        .title("Colour")
+        .subtitle(if g.color.is_some() {
+            "Its tiles, tabs and sidebar row wear it"
+        } else {
+            "Automatic. Its tiles, tabs and sidebar row wear it"
+        })
+        .build();
+    let color_btn = gtk::ColorDialogButton::new(Some(
+        gtk::ColorDialog::builder()
+            .title("Colour of the game")
+            .with_alpha(false)
+            .build(),
+    ));
+    color_btn.set_valign(gtk::Align::Center);
+    color_btn.set_rgba(&gtk::gdk::RGBA::parse(g.color()).unwrap_or(gtk::gdk::RGBA::BLUE));
+    let auto = gtk::Button::with_label("Automatic");
+    auto.add_css_class("flat");
+    auto.set_valign(gtk::Align::Center);
+    auto.set_tooltip_text(Some("RoVibe's colour for this game"));
+    {
+        let (chosen, row) = (chosen_color.clone(), color_row.clone());
+        color_btn.connect_rgba_notify(move |b| {
+            let c = b.rgba();
+            let hex = format!(
+                "#{:02x}{:02x}{:02x}",
+                (c.red() * 255.0).round() as u8,
+                (c.green() * 255.0).round() as u8,
+                (c.blue() * 255.0).round() as u8
+            );
+            *chosen.borrow_mut() = Some(Some(hex));
+            row.set_subtitle("Its tiles, tabs and sidebar row wear it");
+        });
+        let (chosen, row, btn, id) = (
+            chosen_color.clone(),
+            color_row.clone(),
+            color_btn.clone(),
+            g.id,
+        );
+        auto.connect_clicked(move |_| {
+            btn.set_rgba(
+                &gtk::gdk::RGBA::parse(games::auto_color(id)).unwrap_or(gtk::gdk::RGBA::BLUE),
+            );
+            *chosen.borrow_mut() = Some(None);
+            row.set_subtitle("Automatic. Its tiles, tabs and sidebar row wear it");
+        });
+    }
+    color_row.add_suffix(&auto);
+    color_row.add_suffix(&color_btn);
     about.add(&name);
     about.add(&ids);
     about.add(&link);
     about.add(&folder_row);
+    about.add(&color_row);
     body.append(&about);
 
     // ------------------------------------------------------------ scripts and world
@@ -219,6 +273,7 @@ pub fn edit_game(parent: &gtk::Widget, ctx: Shared, slug: &str, done: Done) {
             );
             let new_name = name.text().to_string();
             let new_folder = folder.borrow().clone();
+            let new_color = chosen_color.borrow().clone();
             with_link(link.text().to_string(), move |r| {
                 let ids = match r {
                     Ok(ids) => ids,
@@ -226,6 +281,7 @@ pub fn edit_game(parent: &gtk::Widget, ctx: Shared, slug: &str, done: Done) {
                 };
                 let mut e = games::GameEdit {
                     name: Some(new_name),
+                    color: new_color,
                     ..Default::default()
                 };
                 if let Some((p, u)) = ids {

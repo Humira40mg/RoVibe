@@ -248,10 +248,13 @@ struct GameEditArgs {
     world: Option<PathBuf>,
     #[arg(long)]
     notes: Option<String>,
+    /// Its colour on tiles and in the sidebar, like #e66100 (clear it with --clear color: automatic).
+    #[arg(long)]
+    color: Option<String>,
     /// Override one of the game's folders: --folder code=/path/to/repo (repeatable).
     #[arg(long = "folder", value_name = "KEY=PATH")]
     folders: Vec<String>,
-    /// Clear fields: repo, universe, place, world, notes, or a folder override like folder:code (repeatable).
+    /// Clear fields: repo, universe, place, world, notes, color, or a folder override like folder:code (repeatable).
     #[arg(long, value_name = "FIELD")]
     clear: Vec<String>,
 }
@@ -653,6 +656,7 @@ fn game_cmd(c: GameCmd, json: bool) -> anyhow::Result<()> {
                     .map(|p| Some(p.display().to_string())),
                 notes: a.notes.map(Some),
                 folder_overrides: vec![],
+                color: a.color.map(Some),
             };
             for f in a.folders {
                 let (k, v) = f.split_once('=').context("--folder expects KEY=PATH")?;
@@ -668,6 +672,7 @@ fn game_cmd(c: GameCmd, json: bool) -> anyhow::Result<()> {
                     "place" => e.place_id = Some(None),
                     "world" => e.world_path = Some(None),
                     "notes" => e.notes = Some(None),
+                    "color" => e.color = Some(None),
                     other => match other.strip_prefix("folder:") {
                         Some(k) => e.folder_overrides.push((k.to_string(), None)),
                         None => bail!("cannot clear « {other} »"),
@@ -876,6 +881,15 @@ fn show_game(ctx: &Ctx, g: &games::Game, json: bool) -> anyhow::Result<()> {
     println!("  place        {}", opt(g.place_id));
     println!("  world        {}", g.world_path.as_deref().unwrap_or("—"));
     println!("  language     {}", g.language.as_deref().unwrap_or("—"));
+    println!(
+        "  color        {}{}",
+        g.color(),
+        if g.color.is_none() {
+            " (automatic)"
+        } else {
+            ""
+        }
+    );
     for (k, p) in &folders {
         let exists = if p.exists() { "" } else { "  (missing)" };
         println!("  {:<12} {}{exists}", k, display_path(p));

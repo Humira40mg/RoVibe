@@ -1,9 +1,10 @@
 //! Embedded terminals (VTE) in tabs: shells, and agent sessions (`rovibe agent attach`, which runs
 //! `claude attach <id>`). Closing an agent's tab only detaches: the session keeps running.
 //!
-//! Two layouts: tabs (one terminal shown), or tiles (every open terminal side by side in a grid,
-//! Ctrl+Shift+G). Each terminal lives in a pane (a title bar, shown in tiles, and the terminal) that
-//! moves between the two.
+//! Two layouts: tabs (one terminal shown), or tiles (every open terminal side by side, Ctrl+Shift+G).
+//! Each terminal lives in a pane (a title bar, shown in tiles, and the terminal) that moves between the
+//! two. Tiles are nested `gtk::Paned`s, so dragging between two tiles resizes them; their arrangement
+//! is `[agents] tile_layout` (a balanced grid by default). Panes of a game wear its colour.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -33,7 +34,12 @@ pub struct Terminals {
     /// What the window shows: the notebook or the tiles.
     pub root: gtk::Stack,
     notebook: gtk::Notebook,
-    grid: gtk::Grid,
+    /// Holds the tree of `Paned`s of the tiles.
+    tiles: gtk::Box,
+    /// `grid`, `columns` or `rows`.
+    layout: Rc<RefCell<String>>,
+    /// Game colours (`.rv-g-<slug>` classes), rebuilt when games change.
+    colors: gtk::CssProvider,
     tabs: Rc<RefCell<Vec<TabInfo>>>,
     on_change: Callback,
     tiled: Rc<Cell<bool>>,
@@ -43,16 +49,95 @@ pub struct Terminals {
     focused: Rc<RefCell<Option<vte::Terminal>>>,
 }
 
-/// Columns × rows for `n` tiles: side by side up to 3, then a grid.
-fn tile_shape(n: usize) -> (usize, usize) {
-    match n {
-        0 | 1 => (1, 1),
-        2 | 3 => (n, 1),
-        4 => (2, 2),
-        5 | 6 => (3, 2),
-        _ => {
-            let cols = (n as f64).sqrt().ceil() as usize;
-            (cols, n.div_ceil(cols))
+/// The tiles of each column, by index, for `n` tiles.
+///
+/// `grid`: as many columns as the square root (rounded up), tiles dealt in turn, so 2 tiles are two
+/// columns, a third splits the left column, a fourth makes four corners, and so on. `columns`: one each.
+/// `rows`: one column.
+fn tile_columns(n: usize, layout: &str) -> Vec<Vec<usize>> {
+    if n == 0 {
+        return vec![];
+    }
+    let cols = match layout {
+        "columns" => n,
+        "rows" => 1,
+        _ => (n as f64).sqrt().ceil() as usize,
+    };
+    let mut out = vec![vec![]; cols];
+    for i in 0..n {
+        out[i % cols].push(i);
+    }
+    out
+}
+
+/// CSS class of a game's colour.
+pub fn game_class(slug: &str) -> String {
+    let s: String = slug
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    format!("rv-g-{s}")
+}
+
+/// `widgets` one after the other in nested `Paned`s, each first sized to an equal share; dragging a
+/// handle resizes the two sides, and the shares follow when the window is resized.
+fn chain(orientation: gtk::Orientation, mut widgets: Vec<gtk::Widget>) -> Option<gtk::Widget> {
+    let first = if widgets.is_empty() {
+        return None;
+    } else {
+        widgets.remove(0)
+    };
+    if widgets.is_empty() {
+        return Some(first);
+    }
+    let share = 1.0 / (widgets.len() + 1) as f64;
+    let rest = chain(orientation, widgets)?;
+    let p = gtk::Paned::builder()
+        .orientation(orientation)
+        .start_child(&first)
+        .end_child(&rest)
+        .resize_start_child(true)
+        .resize_end_child(true)
+        // Shrinkable, so `max-position` is the whole length and shares are exact.
+        .shrink_start_child(true)
+        .shrink_end_child(true)
+        .wide_handle(true)
+        .build();
+    p.add_css_class("rv-tile-split");
+    // `ratio`: the start side's share. Applied whenever the space changes (`max-position`); only a move
+    // at the same size (a drag) changes it, not GTK's own moves while resizing.
+    let ratio = Rc::new(Cell::new(share));
+    let sized = Rc::new(Cell::new(0));
+    let setting = Rc::new(Cell::new(false));
+    let (r, sz, st) = (ratio.clone(), sized.clone(), setting.clone());
+    p.connect_max_position_notify(move |p| {
+        let max = p.max_position();
+        if max <= 0 {
+            return;
+        }
+        sz.set(max);
+        st.set(true);
+        p.set_position((r.get() * max as f64).round() as i32);
+        st.set(false);
+    });
+    p.connect_position_notify(move |p| {
+        let max = p.max_position();
+        if setting.get() || max <= 0 || max != sized.get() {
+            return;
+        }
+        ratio.set((p.position() as f64 / max as f64).clamp(0.05, 0.95));
+    });
+    Some(p.upcast())
+}
+
+/// Empties a tree of `Paned`s so its panes can be put elsewhere.
+fn dismantle(w: &gtk::Widget) {
+    if let Some(p) = w.downcast_ref::<gtk::Paned>() {
+        let (a, b) = (p.start_child(), p.end_child());
+        p.set_start_child(gtk::Widget::NONE);
+        p.set_end_child(gtk::Widget::NONE);
+        for c in [a, b].into_iter().flatten() {
+            dismantle(&c);
         }
     }
 }
@@ -75,15 +160,16 @@ impl Terminals {
             .vexpand(true)
             .hexpand(true)
             .build();
-        let grid = gtk::Grid::builder()
-            .row_homogeneous(true)
-            .column_homogeneous(true)
-            .row_spacing(4)
-            .column_spacing(4)
-            .vexpand(true)
-            .hexpand(true)
-            .build();
-        grid.add_css_class("rv-tiles");
+        let tiles_box = gtk::Box::builder().vexpand(true).hexpand(true).build();
+        tiles_box.add_css_class("rv-tiles");
+        let colors = gtk::CssProvider::new();
+        if let Some(display) = gdk::Display::default() {
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &colors,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+            );
+        }
         // Also at the end of the tab bar, where the sessions are.
         let tiles = gtk::Button::builder()
             .child(
@@ -99,11 +185,13 @@ impl Terminals {
         notebook.set_action_widget(&tiles, gtk::PackType::End);
         let root = gtk::Stack::new();
         root.add_named(&notebook, Some("tabs"));
-        root.add_named(&grid, Some("tiles"));
+        root.add_named(&tiles_box, Some("tiles"));
         let t = Terminals {
             root,
             notebook,
-            grid,
+            tiles: tiles_box,
+            layout: Rc::new(RefCell::new("grid".into())),
+            colors,
             tabs: Rc::default(),
             on_change: Rc::default(),
             tiled: Rc::default(),
@@ -155,8 +243,8 @@ impl Terminals {
             self.root.set_visible_child_name("tiles");
         } else {
             self.tiled.set(false);
+            self.clear_tiles();
             for t in self.tabs.borrow().iter() {
-                self.grid.remove(&t.pane);
                 t.bar.set_visible(false);
                 t.pane.remove_css_class("rv-pane-focused");
                 self.notebook.append_page(&t.pane, Some(&t.tab));
@@ -171,18 +259,66 @@ impl Terminals {
         self.changed();
     }
 
-    /// Puts every pane in the grid again (after a pane came or went).
+    fn clear_tiles(&self) {
+        while let Some(c) = self.tiles.first_child() {
+            dismantle(&c);
+            self.tiles.remove(&c);
+        }
+    }
+
+    /// Lays every pane out again (after a pane came or went, or the layout changed): equal shares.
     fn layout_tiles(&self) {
-        while let Some(c) = self.grid.first_child() {
-            self.grid.remove(&c);
-        }
+        self.clear_tiles();
         let tabs = self.tabs.borrow();
-        let (cols, _) = tile_shape(tabs.len());
-        for (i, t) in tabs.iter().enumerate() {
+        for t in tabs.iter() {
             t.bar.set_visible(true);
-            self.grid
-                .attach(&t.pane, (i % cols) as i32, (i / cols) as i32, 1, 1);
         }
+        let columns: Vec<gtk::Widget> = tile_columns(tabs.len(), &self.layout.borrow())
+            .into_iter()
+            .filter_map(|col| {
+                chain(
+                    gtk::Orientation::Vertical,
+                    col.iter().map(|&i| tabs[i].pane.clone().upcast()).collect(),
+                )
+            })
+            .collect();
+        if let Some(root) = chain(gtk::Orientation::Horizontal, columns) {
+            root.set_hexpand(true);
+            root.set_vexpand(true);
+            self.tiles.append(&root);
+        }
+    }
+
+    /// `grid`, `columns` or `rows` (see `tile_columns`).
+    pub fn set_layout(&self, layout: &str) {
+        if *self.layout.borrow() == layout {
+            return;
+        }
+        *self.layout.borrow_mut() = layout.to_string();
+        if self.tiled.get() {
+            let current = self.current();
+            self.layout_tiles();
+            if let Some(t) = current {
+                t.grab_focus();
+            }
+        }
+    }
+
+    /// Colours of the games (slug, `#rrggbb`): the border and title bar of their tiles, a dot on their tabs.
+    pub fn set_game_colors(&self, colors: &[(String, String)]) {
+        let mut css = String::new();
+        for (slug, c) in colors {
+            let k = game_class(slug);
+            css.push_str(&format!(
+                ".rv-pane.{k} {{ border: 2px solid alpha({c}, 0.6); }}\n\
+                 .rv-pane.{k} > .rv-pane-bar {{ background: alpha({c}, 0.22); }}\n\
+                 .rv-pane.{k}.rv-pane-focused {{ border-color: {c}; }}\n\
+                 .rv-pane.{k}.rv-pane-focused > .rv-pane-bar {{ background: alpha({c}, 0.55); }}\n\
+                 .rv-dot.{k} {{ color: {c}; }}\n\
+                 .rv-gbar.{k} {{ background: {c}; }}\n"
+            ));
+        }
+        self.colors.load_from_string(&css);
     }
 
     fn mark_focused(&self, term: &vte::Terminal) {
@@ -261,6 +397,13 @@ impl Terminals {
         close.add_css_class("rv-tab-close");
         close.set_tooltip_text(Some("Close (Ctrl+Shift+W)"));
         let tab = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        if let Some(g) = &game {
+            let dot = gtk::Label::new(Some("●"));
+            dot.add_css_class("rv-dot");
+            dot.add_css_class(&game_class(g));
+            dot.set_tooltip_text(Some(g));
+            tab.append(&dot);
+        }
         tab.append(&label);
         tab.append(&close);
 
@@ -287,6 +430,9 @@ impl Terminals {
         bar.set_visible(false);
         let pane = gtk::Box::new(gtk::Orientation::Vertical, 0);
         pane.add_css_class("rv-pane");
+        if let Some(g) = &game {
+            pane.add_css_class(&game_class(g));
+        }
         pane.append(&bar);
         pane.append(&term);
         // Clicking a tile's title bar focuses its terminal.
@@ -487,5 +633,25 @@ impl Terminals {
             };
             i.terminal.set_font_scale(s);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_layout() {
+        let g = |n| tile_columns(n, "grid");
+        assert_eq!(g(1), vec![vec![0]]);
+        assert_eq!(g(2), vec![vec![0], vec![1]]);
+        // A third splits the left column; the right one stays whole.
+        assert_eq!(g(3), vec![vec![0, 2], vec![1]]);
+        assert_eq!(g(4), vec![vec![0, 2], vec![1, 3]]);
+        assert_eq!(g(5), vec![vec![0, 3], vec![1, 4], vec![2]]);
+        assert_eq!(g(7).iter().map(Vec::len).collect::<Vec<_>>(), [3, 2, 2]);
+        assert_eq!(tile_columns(3, "columns").len(), 3);
+        assert_eq!(tile_columns(3, "rows"), vec![vec![0, 1, 2]]);
+        assert_eq!(game_class("boat race_2"), "rv-g-boat-race-2");
     }
 }

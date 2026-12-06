@@ -27,6 +27,8 @@ pub struct Game {
     pub notes: Option<String>,
     /// `luau` or `roblox-ts`; `None` until chosen (plan §6.5).
     pub language: Option<String>,
+    /// Chosen colour (`#rrggbb`); `None`: automatic (see `Game::color`).
+    pub color: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -57,10 +59,44 @@ pub struct GameEdit {
     pub world_path: Option<Option<String>>,
     pub notes: Option<Option<String>>,
     pub folder_overrides: Vec<(String, Option<String>)>,
+    /// `Some(None)`: back to the automatic colour.
+    pub color: Option<Option<String>>,
+}
+
+/// Colours given to games that have none chosen: distinct hues that read on a dark background.
+pub const GAME_COLORS: [&str; 10] = [
+    "#3584e4", "#e66100", "#2ec27e", "#c061cb", "#f5c211", "#e01b24", "#1ab0c7", "#a5794a",
+    "#8ff0a4", "#ff7eb6",
+];
+
+impl Game {
+    /// Its colour: the chosen one, else the palette's, in the order games were added (the first ten
+    /// games all differ, and a game keeps its colour when others are removed).
+    pub fn color(&self) -> String {
+        self.color.clone().unwrap_or_else(|| auto_color(self.id))
+    }
+}
+
+pub fn auto_color(game_id: i64) -> String {
+    GAME_COLORS[(game_id - 1).rem_euclid(GAME_COLORS.len() as i64) as usize].to_string()
+}
+
+/// `#rgb` or `#rrggbb` (any case) as `#rrggbb`.
+pub fn parse_color(s: &str) -> anyhow::Result<String> {
+    let h = s.trim().trim_start_matches('#').to_ascii_lowercase();
+    let full = match h.len() {
+        3 => h.chars().flat_map(|c| [c, c]).collect(),
+        6 => h,
+        _ => bail!("« {s} » is not a colour: use #rrggbb"),
+    };
+    if !full.chars().all(|c| c.is_ascii_hexdigit()) {
+        bail!("« {s} » is not a colour: use #rrggbb");
+    }
+    Ok(format!("#{full}"))
 }
 
 const COLS: &str = "id, slug, name, environment, folder_name, folders, repo_path, universe_id, place_id, \
-                    world_path, notes, created_at, updated_at, language";
+                    world_path, notes, created_at, updated_at, language, color";
 
 fn from_row(r: &Row) -> rusqlite::Result<Game> {
     let folders: Option<String> = r.get(5)?;
@@ -81,6 +117,7 @@ fn from_row(r: &Row) -> rusqlite::Result<Game> {
         created_at: r.get(11)?,
         updated_at: r.get(12)?,
         language: r.get(13)?,
+        color: r.get(14)?,
     })
 }
 
@@ -230,6 +267,9 @@ pub fn edit(conn: &Connection, key: &str, e: GameEdit) -> anyhow::Result<Game> {
     if let Some(v) = e.notes {
         g.notes = v;
     }
+    if let Some(c) = e.color {
+        g.color = c.map(|c| parse_color(&c)).transpose()?;
+    }
     for (k, v) in e.folder_overrides {
         if !FOLDER_KEYS.contains(&k.as_str())
             || crate::config::SHARED_FOLDER_KEYS.contains(&k.as_str())
@@ -245,7 +285,7 @@ pub fn edit(conn: &Connection, key: &str, e: GameEdit) -> anyhow::Result<Game> {
     }
     conn.execute(
         "UPDATE game SET name=?2, repo_path=?3, universe_id=?4, place_id=?5, world_path=?6, notes=?7, folders=?8,
-                         updated_at=?9 WHERE id=?1",
+                         updated_at=?9, color=?10 WHERE id=?1",
         params![
             g.id,
             g.name,
@@ -255,7 +295,8 @@ pub fn edit(conn: &Connection, key: &str, e: GameEdit) -> anyhow::Result<Game> {
             g.world_path,
             g.notes,
             overrides_json(&g.folder_overrides),
-            now()
+            now(),
+            g.color
         ],
     )?;
     crate::journal::log(
@@ -350,6 +391,16 @@ pub fn world_file(cfg: &Config, g: &Game) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn colours() {
+        assert_eq!(parse_color("#E61").unwrap(), "#ee6611");
+        assert_eq!(parse_color("3584e4").unwrap(), "#3584e4");
+        assert!(parse_color("#zz0000").is_err() && parse_color("red").is_err());
+        assert_eq!(auto_color(1), GAME_COLORS[0]);
+        assert_eq!(auto_color(11), GAME_COLORS[0]);
+        assert_ne!(auto_color(1), auto_color(2));
+    }
     use super::*;
     use crate::config::Environment;
 
