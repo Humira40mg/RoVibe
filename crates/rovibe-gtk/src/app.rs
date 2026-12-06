@@ -906,6 +906,7 @@ impl App {
             ("game-open", App::open_game_folder),
             ("agent-on-game", App::agent_on_game),
             ("game-remove", App::remove_game),
+            ("game-publish", App::publish_game),
         ] {
             let a = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
             let me = self.clone();
@@ -1284,6 +1285,7 @@ impl App {
                 ("New agent on this game", "agent-on-game"),
                 ("Edit, link, import its code…", "game-edit"),
                 ("Open its folder", "game-open"),
+                ("Publish to players…", "game-publish"),
                 ("New shell in its folder", "terminal-in-game"),
                 ("Remove from RoVibe…", "game-remove"),
             ] {
@@ -1484,6 +1486,11 @@ impl App {
         let Some(slug) = self.selected_game.borrow().clone() else {
             return self.toast("Select a game in the sidebar first");
         };
+        self.publish_game(slug);
+    }
+
+    /// The Publish dialog of one game (its sidebar menu).
+    fn publish_game(self: &Rc<Self>, slug: String) {
         let Some(g) = crate::publish::game(&self.ctx, &slug) else {
             return self.toast("Unknown game");
         };
