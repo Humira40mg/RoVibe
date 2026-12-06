@@ -341,7 +341,9 @@ def handle(conn):
             ans = {"error": "unknown op %r" % op}
         else:
             s = get_scene(req.get("scene"), create=op not in ("ping", "drop"))
-            if s is None:
+            if s is None and op == "ping":
+                ans = fn(None, req)
+            elif s is None:
                 ans = {"error": "no scene %r" % req.get("scene")}
             else:
                 ans = fn(s, req)
