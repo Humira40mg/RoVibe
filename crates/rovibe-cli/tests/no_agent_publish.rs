@@ -137,8 +137,11 @@ fn no_cli_command_publishes() {
     }
 }
 
-/// Answers like `apis.roblox.com/assets/v1`: records each request (method, path, key, body).
-fn fake_assets() -> (String, Arc<Mutex<Vec<(String, String, String, Vec<u8>)>>>) {
+/// One request seen by the fake server: method, path, API key, body.
+type Seen = Arc<Mutex<Vec<(String, String, String, Vec<u8>)>>>;
+
+/// Answers like `apis.roblox.com/assets/v1`: records each request.
+fn fake_assets() -> (String, Seen) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", l.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(vec![]));
