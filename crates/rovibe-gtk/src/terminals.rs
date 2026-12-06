@@ -47,6 +47,71 @@ pub struct Terminals {
     moving: Rc<Cell<bool>>,
     /// The terminal that last had the focus (the current one in tiles).
     focused: Rc<RefCell<Option<vte::Terminal>>>,
+    /// Names panes (`rv-tile-<n>`) so a drag can say which tile it carries.
+    next_id: Rc<Cell<u64>>,
+}
+
+/// A direction between tiles (keyboard).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Dir {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl Dir {
+    pub fn parse(s: &str) -> Option<Dir> {
+        Some(match s {
+            "left" => Dir::Left,
+            "right" => Dir::Right,
+            "up" => Dir::Up,
+            "down" => Dir::Down,
+            _ => return None,
+        })
+    }
+}
+
+/// Rectangle of a tile: x, y, width, height.
+type Rect = (f32, f32, f32, f32);
+
+/// The tile nearest to `from` in direction `d` (index into `rects`), if any.
+fn neighbour(rects: &[Rect], from: usize, d: Dir) -> Option<usize> {
+    let (x, y, w, h) = rects[from];
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    rects
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| i != from)
+        .filter_map(|(i, &(rx, ry, rw, rh))| {
+            let (rcx, rcy) = (rx + rw / 2.0, ry + rh / 2.0);
+            // Beyond the edge on that side; distance along the axis, then off the axis.
+            let (along, across) = match d {
+                Dir::Right if rx >= x + w - 2.0 => (rx - (x + w), (rcy - cy).abs()),
+                Dir::Left if rx + rw <= x + 2.0 => (x - (rx + rw), (rcy - cy).abs()),
+                Dir::Down if ry >= y + h - 2.0 => (ry - (y + h), (rcx - cx).abs()),
+                Dir::Up if ry + rh <= y + 2.0 => (y - (ry + rh), (rcx - cx).abs()),
+                _ => return None,
+            };
+            Some((i, along + across))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
+}
+
+/// Which side of its `Paned` a widget is on.
+fn slot_of(w: &gtk::Widget) -> Option<(gtk::Paned, bool)> {
+    let p = w.parent()?.downcast::<gtk::Paned>().ok()?;
+    let start = p.start_child().as_ref() == Some(w);
+    Some((p, start))
+}
+
+fn put(p: &gtk::Paned, start: bool, w: Option<&gtk::Widget>) {
+    if start {
+        p.set_start_child(w);
+    } else {
+        p.set_end_child(w);
+    }
 }
 
 /// The tiles of each column, by index, for `n` tiles.
@@ -197,6 +262,7 @@ impl Terminals {
             tiled: Rc::default(),
             moving: Rc::default(),
             focused: Rc::default(),
+            next_id: Rc::default(),
         };
         let me = t.clone();
         t.notebook.connect_page_removed(move |_, child, _| {
@@ -295,6 +361,111 @@ impl Terminals {
             return;
         }
         *self.layout.borrow_mut() = layout.to_string();
+        if self.tiled.get() {
+            let current = self.current();
+            self.layout_tiles();
+            if let Some(t) = current {
+                t.grab_focus();
+            }
+        }
+    }
+
+    /// Swaps two tiles where they are, keeping every size; the order is kept for later layouts.
+    pub fn swap_tiles(&self, a: &gtk::Widget, b: &gtk::Widget) {
+        if a == b || !self.tiled.get() {
+            return;
+        }
+        let (Some((pa, sa)), Some((pb, sb))) = (slot_of(a), slot_of(b)) else {
+            return;
+        };
+        let current = self.current();
+        put(&pa, sa, None);
+        put(&pb, sb, None);
+        put(&pa, sa, Some(b));
+        put(&pb, sb, Some(a));
+        {
+            let mut tabs = self.tabs.borrow_mut();
+            let ia = tabs
+                .iter()
+                .position(|t| t.pane.upcast_ref::<gtk::Widget>() == a);
+            let ib = tabs
+                .iter()
+                .position(|t| t.pane.upcast_ref::<gtk::Widget>() == b);
+            if let (Some(ia), Some(ib)) = (ia, ib) {
+                tabs.swap(ia, ib);
+            }
+        }
+        if let Some(t) = current {
+            t.grab_focus();
+        }
+        self.changed();
+    }
+
+    /// Tiles and their rectangles in the tiles area.
+    fn tile_rects(&self) -> Vec<(TabInfo, Rect)> {
+        self.tabs
+            .borrow()
+            .iter()
+            .filter_map(|t| {
+                let b = t.pane.compute_bounds(&self.tiles)?;
+                Some((t.clone(), (b.x(), b.y(), b.width(), b.height())))
+            })
+            .collect()
+    }
+
+    /// The tile next to the current one in direction `d`.
+    fn tile_towards(&self, d: Dir) -> Option<(TabInfo, TabInfo)> {
+        let cur = self.current()?;
+        let tiles = self.tile_rects();
+        let from = tiles.iter().position(|(t, _)| t.terminal == cur)?;
+        let rects: Vec<Rect> = tiles.iter().map(|(_, r)| *r).collect();
+        let to = neighbour(&rects, from, d)?;
+        Some((tiles[from].0.clone(), tiles[to].0.clone()))
+    }
+
+    /// Focus the neighbouring tile (tabs: left/right switch tabs).
+    pub fn focus_towards(&self, d: Dir) {
+        if !self.tiled.get() {
+            match d {
+                Dir::Left => self.cycle(-1),
+                Dir::Right => self.cycle(1),
+                _ => {}
+            }
+            return;
+        }
+        if let Some((_, to)) = self.tile_towards(d) {
+            to.terminal.grab_focus();
+        }
+    }
+
+    /// Swap the current tile with its neighbour (tabs: move the tab left/right).
+    pub fn move_towards(&self, d: Dir) {
+        if !self.tiled.get() {
+            let Some(cur) = self.current_index() else {
+                return;
+            };
+            let n = self.notebook.n_pages() as i32;
+            let to = match d {
+                Dir::Left => cur as i32 - 1,
+                Dir::Right => cur as i32 + 1,
+                _ => return,
+            };
+            if to < 0 || to >= n {
+                return;
+            }
+            if let Some(page) = self.notebook.nth_page(Some(cur as u32)) {
+                self.notebook.reorder_child(&page, Some(to as u32));
+            }
+            return;
+        }
+        if let Some((from, to)) = self.tile_towards(d) {
+            self.swap_tiles(from.pane.upcast_ref(), to.pane.upcast_ref());
+            from.terminal.grab_focus();
+        }
+    }
+
+    /// Equal shares again (after resizing by hand).
+    pub fn equalize(&self) {
         if self.tiled.get() {
             let current = self.current();
             self.layout_tiles();
@@ -447,6 +618,78 @@ impl Terminals {
         let t2 = term.clone();
         focus.connect_enter(move |_| me.mark_focused(&t2));
         term.add_controller(focus);
+
+        // Swapping tiles: drag one by its title bar, or Ctrl+drag anywhere on it, onto another.
+        let id = self.next_id.get() + 1;
+        self.next_id.set(id);
+        pane.set_widget_name(&format!("rv-tile-{id}"));
+        for (w, needs_ctrl) in [
+            (bar.clone().upcast::<gtk::Widget>(), false),
+            (pane.clone().upcast(), true),
+        ] {
+            // Ctrl asks for a copy in drag and drop: offer both, a drop is always a swap.
+            let src = gtk::DragSource::builder()
+                .actions(gdk::DragAction::MOVE | gdk::DragAction::COPY)
+                .propagation_phase(gtk::PropagationPhase::Capture)
+                .build();
+            let (me, p2) = (self.clone(), pane.clone());
+            src.connect_prepare(move |src, _, _| {
+                let ctrl = src
+                    .current_event_state()
+                    .contains(gdk::ModifierType::CONTROL_MASK);
+                if !me.tiled.get() || (needs_ctrl && !ctrl) || me.count() < 2 {
+                    return None;
+                }
+                Some(gdk::ContentProvider::for_value(
+                    &p2.widget_name().to_value(),
+                ))
+            });
+            let b2 = bar.clone();
+            src.connect_drag_begin(move |src, _| {
+                src.set_icon(Some(&gtk::WidgetPaintable::new(Some(&b2))), 0, 0);
+            });
+            w.add_controller(src);
+        }
+        let drop = gtk::DropTarget::new(
+            glib::types::Type::STRING,
+            gdk::DragAction::MOVE | gdk::DragAction::COPY,
+        );
+        let p2 = pane.clone();
+        drop.connect_enter(move |t, _, _| {
+            p2.add_css_class("rv-pane-drop");
+            let wanted = t
+                .current_drop()
+                .map(|d| d.actions())
+                .unwrap_or(gdk::DragAction::MOVE);
+            if wanted.contains(gdk::DragAction::MOVE) {
+                gdk::DragAction::MOVE
+            } else {
+                gdk::DragAction::COPY
+            }
+        });
+        let p2 = pane.clone();
+        drop.connect_leave(move |_| p2.remove_css_class("rv-pane-drop"));
+        let (me, p2) = (self.clone(), pane.clone());
+        drop.connect_drop(move |_, v, _, _| {
+            p2.remove_css_class("rv-pane-drop");
+            let Ok(name) = v.get::<String>() else {
+                return false;
+            };
+            let src = me
+                .tabs
+                .borrow()
+                .iter()
+                .find(|t| t.pane.widget_name() == name.as_str())
+                .map(|t| t.pane.clone());
+            match src {
+                Some(src) if src != p2 => {
+                    me.swap_tiles(src.upcast_ref(), p2.upcast_ref());
+                    true
+                }
+                _ => false,
+            }
+        });
+        pane.add_controller(drop);
 
         // Window title set by the program (OSC 0/2) becomes the tab title (agent tabs keep their name).
         let me = self.clone();
@@ -653,5 +896,22 @@ mod tests {
         assert_eq!(tile_columns(3, "columns").len(), 3);
         assert_eq!(tile_columns(3, "rows"), vec![vec![0, 1, 2]]);
         assert_eq!(game_class("boat race_2"), "rv-g-boat-race-2");
+    }
+
+    #[test]
+    fn neighbours() {
+        // 3 tiles: two on the left (top, bottom), one on the right, full height.
+        let r = [
+            (0.0, 0.0, 100.0, 100.0),
+            (104.0, 0.0, 100.0, 204.0),
+            (0.0, 104.0, 100.0, 100.0),
+        ];
+        assert_eq!(neighbour(&r, 0, Dir::Right), Some(1));
+        assert_eq!(neighbour(&r, 2, Dir::Right), Some(1));
+        assert_eq!(neighbour(&r, 0, Dir::Down), Some(2));
+        assert_eq!(neighbour(&r, 2, Dir::Up), Some(0));
+        assert_eq!(neighbour(&r, 1, Dir::Left), Some(0));
+        assert_eq!(neighbour(&r, 1, Dir::Right), None);
+        assert_eq!(neighbour(&r, 0, Dir::Up), None);
     }
 }

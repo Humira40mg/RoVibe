@@ -41,8 +41,10 @@ to the button switches to **Columns** or **Rows** (`agents.tile_layout = "grid" 
 between two tiles to resize them; the shares follow when the window is resized. Each tile's border and title bar
 wear its game's colour (also a dot on its tab and a stripe on the game in the sidebar): RoVibe gives each game one,
 and you can pick another in the game's **Edit…** dialog or with `rovibe game edit <game> --color '#e66100'`
-(`--clear color` for the automatic one). The focused tile is outlined, and Ctrl+PgUp/PgDn, Alt+1…9 and clicks move
-between them. Ctrl+Shift+G again brings the tabs back, in the same order. A desktop notification
+(`--clear color` for the automatic one). To reorder tiles, drag one by its title bar, or Ctrl+drag it from
+anywhere, onto another: the two swap places and keep their sizes. From the keyboard, Ctrl+Shift+arrows go to the
+neighbouring tile, Alt+Shift+arrows swap the current tile with that neighbour, and Ctrl+Shift+E gives every tile an
+equal share again. The focused tile is outlined, and Ctrl+PgUp/PgDn, Alt+1…9 and clicks move between them. Ctrl+Shift+G again brings the tabs back, in the same order. A desktop notification
 (`notify-send`) tells you when an agent waits for you, finishes or fails (`agents.notify = false` to turn off).
 
 ### Where it runs

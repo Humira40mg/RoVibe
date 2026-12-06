@@ -703,6 +703,59 @@ impl App {
         self.action(app, "prev-terminal", &["<Ctrl>Page_Up"], |a| {
             a.terminals.cycle(-1)
         });
+        // Moving between tiles and swapping them (tabs: left/right switch and move tabs). Only on the
+        // Agents page: elsewhere these keys select text in fields.
+        let mut tile_actions = vec![];
+        for (name, mods) in [
+            ("tile-focus", "<Ctrl><Shift>"),
+            ("tile-move", "<Alt><Shift>"),
+        ] {
+            let act = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
+            let me = self.clone();
+            let moving = name == "tile-move";
+            act.connect_activate(move |_, p| {
+                let Some(d) = p
+                    .and_then(|v| v.get::<String>())
+                    .and_then(|d| crate::terminals::Dir::parse(&d))
+                else {
+                    return;
+                };
+                if moving {
+                    me.terminals.move_towards(d);
+                } else {
+                    me.terminals.focus_towards(d);
+                }
+            });
+            app.add_action(&act);
+            for (dir, key) in [
+                ("left", "Left"),
+                ("right", "Right"),
+                ("up", "Up"),
+                ("down", "Down"),
+            ] {
+                app.set_accels_for_action(
+                    &format!("app.{name}('{dir}')"),
+                    &[&format!("{mods}{key}")],
+                );
+            }
+            tile_actions.push(act);
+        }
+        let equal = gio::SimpleAction::new("tile-equal", None);
+        let me = self.clone();
+        equal.connect_activate(move |_, _| me.terminals.equalize());
+        app.add_action(&equal);
+        app.set_accels_for_action("app.tile-equal", &["<Ctrl><Shift>e"]);
+        tile_actions.push(equal);
+        let on = self.stack.visible_child_name().as_deref() == Some("agents");
+        for a in &tile_actions {
+            a.set_enabled(on);
+        }
+        self.stack.connect_visible_child_name_notify(move |st| {
+            let on = st.visible_child_name().as_deref() == Some("agents");
+            for a in &tile_actions {
+                a.set_enabled(on);
+            }
+        });
         self.action(app, "copy", &["<Ctrl><Shift>c"], |a| a.terminals.copy());
         self.action(app, "paste", &["<Ctrl><Shift>v"], |a| a.terminals.paste());
         self.action(
@@ -948,6 +1001,35 @@ impl App {
                 "Ctrl+Shift+G",
                 "app.tile",
             ),
+            Command::new(
+                "Equal sizes for the tiles",
+                "Ctrl+Shift+E",
+                "app.tile-equal",
+            ),
+            Command::new(
+                "Swap the tile with the one on its left",
+                "Alt+Shift+←",
+                "app.tile-move",
+            )
+            .with_target("left".to_string()),
+            Command::new(
+                "Swap the tile with the one on its right",
+                "Alt+Shift+→",
+                "app.tile-move",
+            )
+            .with_target("right".to_string()),
+            Command::new(
+                "Swap the tile with the one above",
+                "Alt+Shift+↑",
+                "app.tile-move",
+            )
+            .with_target("up".to_string()),
+            Command::new(
+                "Swap the tile with the one below",
+                "Alt+Shift+↓",
+                "app.tile-move",
+            )
+            .with_target("down".to_string()),
             Command::new("Next terminal", "Ctrl+PgDn", "app.next-terminal"),
             Command::new("Previous terminal", "Ctrl+PgUp", "app.prev-terminal"),
             Command::new("Add or import a game…", "Ctrl+Shift+N", "app.add-game"),

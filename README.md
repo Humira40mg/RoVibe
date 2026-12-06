@@ -143,7 +143,10 @@ See [`docs/ADD_GAME.md`](docs/ADD_GAME.md), [`docs/STUDIO.md`](docs/STUDIO.md), 
 | Ctrl+Shift+T / Ctrl+Shift+W | open a shell in the selected game's folder / close the tab (an agent keeps running) |
 | Alt+1…9, Ctrl+PgUp / PgDn | switch terminal |
 | Ctrl+Shift+G | every open session side by side (tiles in a resizable grid, in each game's colour) / back to tabs |
-| Ctrl+1…6 | Agents, Assets, Memory, Stats, Studio & locks, MCP Control |
+| Ctrl+Shift+←↑→↓ | go to the neighbouring tile (tabs: previous / next tab) |
+| Alt+Shift+←↑→↓ | swap the tile with its neighbour (tabs: move the tab); or drag a tile by its title bar, or Ctrl+drag it, onto another |
+| Ctrl+Shift+E | equal sizes for the tiles again |
+| Ctrl+1…7 | Agents, Assets, Memory, Stats, Studio & locks, MCP Control, Blender |
 | Ctrl+Shift+C / Ctrl+Shift+V | copy / paste in the terminal |
 | Ctrl++ / Ctrl+- / Ctrl+0 | terminal zoom |
 | Ctrl+Shift+N | add or import a game |
