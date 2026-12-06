@@ -59,6 +59,15 @@ enum Cmd {
     /// Roblox analytics of your games: fetch, dashboard, annotations, instrumentation, API keys.
     #[command(subcommand)]
     Stats(stats_cmd::StatsCmd),
+    /// Upload the game's world (or --file) to Roblox as a Saved version: stored, openable in Studio, never
+    /// given to players. Publishing to players is only done by you, in the window (Ctrl+Shift+P).
+    PublishSaved {
+        #[arg(long)]
+        game: String,
+        /// A .rbxl or .rbxlx file (default: the game's world file).
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
     /// MCP servers served by `rovibe gateway`.
     #[command(subcommand, name = "mcp-servers")]
     McpServers(assets_cmd::ServersCmd),
@@ -277,6 +286,45 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 );
             }
             Ok(())
+        }
+        Cmd::PublishSaved { game, file } => {
+            let ctx = Ctx::open()?;
+            let g = games::get(&ctx.db, &game)?;
+            let r =
+                rovibe_core::places::publish_saved(&ctx.paths, &ctx.config, &g, file.as_deref());
+            let actor = assets_cmd::actor();
+            match r {
+                Ok(u) => {
+                    journal::log(
+                        &ctx.db,
+                        &actor,
+                        Some(g.id),
+                        "place.saved",
+                        &serde_json::to_value(&u)?,
+                    )?;
+                    if json {
+                        return print_json(&u);
+                    }
+                    println!(
+                        "{} → place {}: saved version {} ({:.1} MB), not published",
+                        u.file.display(),
+                        u.place_id,
+                        u.version.as_deref().unwrap_or("?"),
+                        u.size_bytes as f64 / 1048576.0
+                    );
+                    Ok(())
+                }
+                Err(e) => {
+                    journal::log(
+                        &ctx.db,
+                        &actor,
+                        Some(g.id),
+                        "place.saved_failed",
+                        &serde_json::json!({ "error": format!("{e:#}") }),
+                    )?;
+                    Err(e)
+                }
+            }
         }
         Cmd::Paths => {
             let p = Paths::from_env();

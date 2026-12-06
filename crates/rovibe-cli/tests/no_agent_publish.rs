@@ -1,0 +1,291 @@
+//! Only the human publishes (plan §8). Agents reach RoVibe through the `rovibe` binary (CLI, `rovibe mcp`,
+//! `rovibe gateway`): none of it may be able to give a version to players.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+
+const KEY: &str = "save-key-0123456789abcdef";
+
+fn root() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+/// Every Rust source of the crates linked into `rovibe`.
+fn agent_sources() -> Vec<(String, String)> {
+    let mut out = vec![];
+    for c in ["rovibe-core", "rovibe-cli", "rovibe-mcp"] {
+        let mut stack = vec![root().join(c).join("src")];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push((
+                        p.display().to_string(),
+                        std::fs::read_to_string(&p).unwrap(),
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn rovibe_does_not_depend_on_the_window() {
+    for c in ["rovibe-core", "rovibe-cli", "rovibe-mcp"] {
+        let toml = std::fs::read_to_string(root().join(c).join("Cargo.toml")).unwrap();
+        assert!(
+            !toml.contains("rovibe-gtk"),
+            "{c} depends on rovibe-gtk, which holds the live publish code"
+        );
+    }
+    // The resolved graph too (catches a path through another crate).
+    let out = Command::new(env!("CARGO"))
+        .args([
+            "tree",
+            "-p",
+            "rovibe-cli",
+            "-e",
+            "normal",
+            "--prefix",
+            "none",
+            "--offline",
+        ])
+        .current_dir(root())
+        .output()
+        .unwrap();
+    if out.status.success() {
+        let tree = String::from_utf8_lossy(&out.stdout);
+        assert!(!tree.contains("rovibe-gtk"), "{tree}");
+    }
+}
+
+#[test]
+fn only_saved_versions_exist_in_agent_code() {
+    for (file, src) in agent_sources() {
+        for (i, line) in src.lines().enumerate() {
+            let l = line.trim();
+            if l.starts_with("//") {
+                continue;
+            }
+            if l.starts_with("impl") && l.contains("VersionKind for") {
+                assert!(
+                    l.contains("VersionKind for Saved"),
+                    "{file}:{}: a version kind other than Saved: {l}",
+                    i + 1
+                );
+            }
+            assert!(
+                !l.contains("PUBLISHED: bool = true"),
+                "{file}:{}: {l}",
+                i + 1
+            );
+            for bad in [
+                "versionType=Published",
+                "\"published\": true",
+                "\"published\":true",
+            ] {
+                assert!(!l.contains(bad), "{file}:{}: {l}", i + 1);
+            }
+        }
+    }
+    let bin = std::fs::read(env!("CARGO_BIN_EXE_rovibe")).unwrap();
+    for bad in [&b"\"published\":true"[..], b"versionType=Published"] {
+        assert!(
+            !bin.windows(bad.len()).any(|w| w == bad),
+            "the rovibe binary contains {}",
+            String::from_utf8_lossy(bad)
+        );
+    }
+}
+
+#[test]
+fn no_cli_command_publishes() {
+    let out = Command::new(env!("CARGO_BIN_EXE_rovibe"))
+        .arg("--help")
+        .output()
+        .unwrap();
+    let help = String::from_utf8_lossy(&out.stdout);
+    let cmds: Vec<&str> = help
+        .lines()
+        .skip_while(|l| !l.starts_with("Commands:"))
+        .skip(1)
+        .take_while(|l| l.starts_with("  "))
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    assert!(cmds.contains(&"publish-saved"), "{cmds:?}");
+    for c in &cmds {
+        assert!(
+            !c.contains("publish") || *c == "publish-saved",
+            "command {c}"
+        );
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_rovibe"))
+        .args(["publish-saved", "--help"])
+        .output()
+        .unwrap();
+    let help = String::from_utf8_lossy(&out.stdout).to_lowercase();
+    for bad in ["--published", "--version-type", "--live"] {
+        assert!(!help.contains(bad), "{help}");
+    }
+}
+
+/// Answers like `apis.roblox.com/assets/v1`: records each request (method, path, key, body).
+fn fake_assets() -> (String, Arc<Mutex<Vec<(String, String, String, Vec<u8>)>>>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(vec![]));
+    let s = seen.clone();
+    std::thread::spawn(move || {
+        for stream in l.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut r = BufReader::new(stream.try_clone().unwrap());
+            let mut first = String::new();
+            r.read_line(&mut first).unwrap();
+            let (mut len, mut key) = (0usize, String::new());
+            loop {
+                let mut h = String::new();
+                r.read_line(&mut h).unwrap();
+                let h = h.trim_end();
+                if h.is_empty() {
+                    break;
+                }
+                let (k, v) = h.split_once(':').unwrap_or((h, ""));
+                match k.to_ascii_lowercase().as_str() {
+                    "content-length" => len = v.trim().parse().unwrap(),
+                    "x-api-key" => key = v.trim().to_string(),
+                    _ => {}
+                }
+            }
+            let mut body = vec![0; len];
+            r.read_exact(&mut body).unwrap();
+            let mut parts = first.split_whitespace();
+            let method = parts.next().unwrap_or("").to_string();
+            let path = parts.next().unwrap_or("").to_string();
+            s.lock()
+                .unwrap()
+                .push((method.clone(), path.clone(), key.clone(), body));
+            let (code, answer) = if key != KEY {
+                (401, r#"{"message":"Invalid API Key"}"#.to_string())
+            } else if method == "PATCH" && path == "/assets/v1/assets/777" {
+                (
+                    200,
+                    r#"{"path":"operations/op-1","done":false}"#.to_string(),
+                )
+            } else if method == "GET" && path == "/assets/v1/operations/op-1" {
+                (
+                    200,
+                    r#"{"path":"operations/op-1","done":true,"response":{"path":"assets/777","revisionId":"12","isPublished":false}}"#
+                        .to_string(),
+                )
+            } else {
+                (404, r#"{"message":"not found"}"#.to_string())
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            );
+        }
+    });
+    (base, seen)
+}
+
+#[test]
+fn publish_saved_sends_a_saved_version() {
+    let (base, seen) = fake_assets();
+    let home = tempfile::tempdir().unwrap();
+    let root_dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root_dir.path().join("Boat Race")).unwrap();
+    let world = root_dir.path().join("world.rbxl");
+    std::fs::write(&world, b"<roblox!binary place>").unwrap();
+    let run = |args: &[&str], key: Option<&str>| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_rovibe"));
+        c.env("ROVIBE_HOME", home.path())
+            .env("ROVIBE_NO_TIMERS", "1")
+            .env("ROVIBE_ROBLOX_API", &base)
+            .env_remove("ROVIBE_KEY_AGENT_SAVE")
+            .env_remove("ROVIBE_AGENT_LABEL");
+        for v in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+        ] {
+            c.env_remove(v);
+        }
+        if let Some(k) = key {
+            c.env("ROVIBE_KEY_AGENT_SAVE", k);
+        }
+        let out = c.args(args).stdin(Stdio::null()).output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        )
+    };
+    let r = root_dir.path().to_str().unwrap();
+    assert!(run(&["env", "add", "main", r], None).0);
+    assert!(run(&["game", "import", r], None).0);
+    let w = world.to_str().unwrap();
+    assert!(
+        run(
+            &["game", "edit", "boat-race", "--place", "777", "--world", w],
+            None
+        )
+        .0
+    );
+
+    // No key: a clear message, nothing sent.
+    let (ok, _, err) = run(&["publish-saved", "--game", "boat-race"], None);
+    assert!(!ok && err.contains("agent-save"), "{err}");
+    assert!(seen.lock().unwrap().is_empty());
+
+    let (ok, out, err) = run(
+        &["publish-saved", "--game", "boat-race", "--json"],
+        Some(KEY),
+    );
+    assert!(ok, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["version"], "12");
+    assert_eq!(v["published"], false);
+    let reqs = seen.lock().unwrap().clone();
+    assert_eq!(reqs[0].0, "PATCH");
+    assert_eq!(reqs[0].1, "/assets/v1/assets/777");
+    let body = String::from_utf8_lossy(&reqs[0].3);
+    assert!(body.contains(r#""published":false"#), "{body}");
+    assert!(!body.contains(r#""published":true"#));
+    assert!(body.contains(r#""assetType":"Place""#) && body.contains("<roblox!binary place>"));
+    assert!(body.contains("application/octet-stream"));
+    assert_eq!(reqs[1].1, "/assets/v1/operations/op-1");
+
+    // Recorded in the journal, never as a publish.
+    let (_, j, _) = run(&["journal", "--game", "boat-race", "--json"], None);
+    assert!(j.contains("place.saved"), "{j}");
+
+    // Not a place file: refused before anything is sent.
+    let txt = root_dir.path().join("notes.txt");
+    std::fs::write(&txt, "x").unwrap();
+    let n = seen.lock().unwrap().len();
+    let (ok, _, err) = run(
+        &[
+            "publish-saved",
+            "--game",
+            "boat-race",
+            "--file",
+            txt.to_str().unwrap(),
+        ],
+        Some(KEY),
+    );
+    assert!(!ok && err.contains("not a place file"), "{err}");
+    assert_eq!(seen.lock().unwrap().len(), n);
+}

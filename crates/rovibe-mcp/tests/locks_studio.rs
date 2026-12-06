@@ -72,12 +72,20 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
     });
     let client = ().serve(cli_io).await?;
 
-    let mut names: Vec<String> = client
-        .list_all_tools()
-        .await?
-        .into_iter()
-        .map(|t| t.name.to_string())
-        .collect();
+    let tools = client.list_all_tools().await?;
+    // Only the human publishes (plan §8): no tool takes a version type or a "published" flag.
+    for t in &tools {
+        let schema = serde_json::to_string(&t.input_schema)?.to_lowercase();
+        for bad in ["\"published\"", "versiontype", "version_type", "\"live\""] {
+            assert!(!schema.contains(bad), "{} takes {bad}: {schema}", t.name);
+        }
+        assert!(
+            !t.name.contains("publish") || t.name == "publish_saved",
+            "{}",
+            t.name
+        );
+    }
+    let mut names: Vec<String> = tools.into_iter().map(|t| t.name.to_string()).collect();
     names.sort();
     assert_eq!(
         names,
@@ -99,6 +107,7 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
             "memory_related",
             "memory_search",
             "memory_write",
+            "publish_saved",
             "stats_summary",
             "studio_switch"
         ]

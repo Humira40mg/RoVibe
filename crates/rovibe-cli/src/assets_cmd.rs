@@ -193,7 +193,7 @@ impl Meta {
     }
 }
 
-fn actor() -> String {
+pub(crate) fn actor() -> String {
     std::env::var("ROVIBE_AGENT_LABEL")
         .ok()
         .filter(|s| !s.is_empty())
