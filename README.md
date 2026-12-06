@@ -94,7 +94,7 @@ Either way RoVibe appears in application launchers (Rofi `drun`, desktop menus) 
 ```bash
 rovibe env add roblox ~/Roblox       # where code, assets and worlds are saved
 rovibe game import ~/Roblox          # every subfolder becomes a game
-rovibe game edit my-game --universe 123 --place 456
+rovibe game edit my-game --link https://www.roblox.com/games/456/My-Game   # its place + universe ids
 rovibe                               # open the window
 claude mcp add --scope user rovibe -- "$(command -v rovibe)" mcp   # give agents the RoVibe tools
 

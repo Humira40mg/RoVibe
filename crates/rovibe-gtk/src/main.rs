@@ -4,6 +4,7 @@
 //! never redraw; data is reloaded on events (focus, user actions, inotify on the database), not by polling.
 //! The only periodic wake-up is a 30 s tick while a lock is held, to update the time left.
 
+mod add_game;
 mod app;
 mod assets_page;
 mod dialogs;

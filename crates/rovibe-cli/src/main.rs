@@ -169,6 +169,9 @@ enum GameCmd {
         universe: Option<i64>,
         #[arg(long)]
         place: Option<i64>,
+        /// The game's Roblox link or place id (fills --place and --universe).
+        #[arg(long, conflicts_with_all = ["universe", "place"])]
+        link: Option<String>,
     },
     /// Choose the language of a game's code (luau or roblox-ts): installs the matching skill and
     /// agent notes in its code folder and switches TypeScript tooling off for Luau games.
@@ -202,6 +205,10 @@ struct GameAdd {
     universe: Option<i64>,
     #[arg(long)]
     place: Option<i64>,
+    /// A game already on Roblox: its link (roblox.com/games/… or a Creator Dashboard link) or place id.
+    /// Fills --place and --universe.
+    #[arg(long, conflicts_with_all = ["universe", "place"])]
+    link: Option<String>,
     /// Persistent world file (`world.rbxl`).
     #[arg(long)]
     world: Option<PathBuf>,
@@ -220,6 +227,9 @@ struct GameEditArgs {
     universe: Option<i64>,
     #[arg(long)]
     place: Option<i64>,
+    /// The game's Roblox link or place id (fills --place and --universe).
+    #[arg(long, conflicts_with_all = ["universe", "place"])]
+    link: Option<String>,
     #[arg(long)]
     world: Option<PathBuf>,
     #[arg(long)]
@@ -506,6 +516,13 @@ fn game_cmd(c: GameCmd, json: bool) -> anyhow::Result<()> {
     let ctx = Ctx::open()?;
     match c {
         GameCmd::Add(a) => {
+            let (place, universe) = match &a.link {
+                Some(l) => {
+                    let (p, u) = rovibe_core::places::resolve_link(l)?;
+                    (Some(p), Some(u))
+                }
+                None => (a.place, a.universe),
+            };
             let g = games::add(
                 &ctx.db,
                 &ctx.config,
@@ -519,8 +536,8 @@ fn game_cmd(c: GameCmd, json: bool) -> anyhow::Result<()> {
                         .map(|p| absolute(&p))
                         .transpose()?
                         .map(|p| p.display().to_string()),
-                    universe_id: a.universe,
-                    place_id: a.place,
+                    universe_id: universe,
+                    place_id: place,
                     world_path: a
                         .world
                         .map(|p| absolute(&p))
@@ -597,6 +614,13 @@ fn game_cmd(c: GameCmd, json: bool) -> anyhow::Result<()> {
         }
         GameCmd::Show { game } => show_game(&ctx, &games::get(&ctx.db, &game)?, json),
         GameCmd::Edit(a) => {
+            let (place, universe) = match &a.link {
+                Some(l) => {
+                    let (p, u) = rovibe_core::places::resolve_link(l)?;
+                    (Some(p), Some(u))
+                }
+                None => (a.place, a.universe),
+            };
             let mut e = games::GameEdit {
                 name: a.name,
                 repo_path: a
@@ -604,8 +628,8 @@ fn game_cmd(c: GameCmd, json: bool) -> anyhow::Result<()> {
                     .map(|p| absolute(&p))
                     .transpose()?
                     .map(|p| Some(p.display().to_string())),
-                universe_id: a.universe.map(Some),
-                place_id: a.place.map(Some),
+                universe_id: universe.map(Some),
+                place_id: place.map(Some),
                 world_path: a
                     .world
                     .map(|p| absolute(&p))
@@ -644,7 +668,15 @@ fn game_cmd(c: GameCmd, json: bool) -> anyhow::Result<()> {
             slug,
             universe,
             place,
+            link,
         } => {
+            let (place, universe) = match &link {
+                Some(l) => {
+                    let (p, u) = rovibe_core::places::resolve_link(l)?;
+                    (Some(p), Some(u))
+                }
+                None => (place, universe),
+            };
             let file = absolute(&file)?;
             anyhow::ensure!(file.is_file(), "no file at {}", file.display());
             let g = games::add(

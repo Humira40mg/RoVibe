@@ -203,6 +203,70 @@ pub fn publish_saved(
     upload::<Saved>(cfg, g, file, &key)
 }
 
+/// The place id in a Roblox link (`https://www.roblox.com/games/123/Name`, `…/games/start?placeId=123`,
+/// a Creator Dashboard link `…/experiences/<universe>/places/123/…`) or a bare number.
+pub fn place_id_from(text: &str) -> Option<i64> {
+    let t = text.trim();
+    if !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()) {
+        return t.parse().ok();
+    }
+    let digits_after = |marker: &str| -> Option<i64> {
+        let i = t.find(marker)? + marker.len();
+        let d: String = t[i..].chars().take_while(|c| c.is_ascii_digit()).collect();
+        d.parse().ok()
+    };
+    digits_after("placeId=")
+        .or_else(|| digits_after("/places/"))
+        .or_else(|| digits_after("/games/"))
+}
+
+/// The universe (experience) id in a Creator Dashboard link (`…/experiences/<universe>/…`).
+pub fn universe_id_from(text: &str) -> Option<i64> {
+    let i = text.find("/experiences/")? + "/experiences/".len();
+    let d: String = text[i..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    d.parse().ok()
+}
+
+/// The universe a place belongs to (public endpoint, no key needed).
+pub fn universe_of(place_id: i64) -> anyhow::Result<i64> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(15)))
+        .user_agent(concat!("rovibe/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .into();
+    let url = format!(
+        "{}/universes/v1/places/{place_id}/universe",
+        crate::stats::api_base()
+    );
+    let mut r = agent.get(&url).call().context("cannot reach Roblox")?;
+    let status = r.status().as_u16();
+    let v: Value = serde_json::from_str(&r.body_mut().read_to_string().unwrap_or_default())
+        .unwrap_or(Value::Null);
+    if status >= 400 {
+        bail!("Roblox does not know place {place_id} (HTTP {status})");
+    }
+    v["universeId"]
+        .as_i64()
+        .or_else(|| v["UniverseId"].as_i64())
+        .with_context(|| format!("no universe for place {place_id}"))
+}
+
+/// Place and universe ids from what the user pasted: a link or ids. The universe is looked up when only
+/// the place is known.
+pub fn resolve_link(text: &str) -> anyhow::Result<(i64, i64)> {
+    let place =
+        place_id_from(text).with_context(|| format!("no place id in « {} »", text.trim()))?;
+    let universe = match universe_id_from(text) {
+        Some(u) => u,
+        None => universe_of(place)?,
+    };
+    Ok((place, universe))
+}
+
 fn answer(mut r: ureq::http::Response<ureq::Body>, label: &str) -> anyhow::Result<Value> {
     let status = r.status().as_u16();
     let text = r.body_mut().read_to_string().unwrap_or_default();
@@ -245,6 +309,23 @@ fn rand_u64() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_give_place_ids() {
+        assert_eq!(place_id_from(" 7654321098 "), Some(7654321098));
+        assert_eq!(
+            place_id_from("https://www.roblox.com/games/920587237/My-Game"),
+            Some(920587237)
+        );
+        assert_eq!(
+            place_id_from("https://www.roblox.com/games/start?placeId=1818&launchData=x"),
+            Some(1818)
+        );
+        let dash = "https://create.roblox.com/dashboard/creations/experiences/1234567890/places/7654321098/configure";
+        assert_eq!(place_id_from(dash), Some(7654321098));
+        assert_eq!(universe_id_from(dash), Some(1234567890));
+        assert_eq!(place_id_from("my game"), None);
+    }
 
     #[test]
     fn saved_request_is_never_published() {

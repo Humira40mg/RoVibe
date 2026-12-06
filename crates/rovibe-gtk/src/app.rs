@@ -119,11 +119,7 @@ impl App {
         header.pack_start(&env_drop);
         let menu = gio::Menu::new();
         menu.append(Some("Command palette"), Some("app.palette"));
-        menu.append(Some("New game…"), Some("app.add-game"));
-        menu.append(
-            Some("Import games from a folder…"),
-            Some("app.import-games"),
-        );
+        menu.append(Some("Add or import a game…"), Some("app.add-game"));
         menu.append(Some("New environment…"), Some("app.add-env"));
         menu.append(Some("API keys…"), Some("app.api-keys"));
         menu.append(Some("Publish to players…"), Some("app.publish"));
@@ -224,7 +220,11 @@ impl App {
         side_buttons.set_margin_end(6);
         side_buttons.set_margin_bottom(6);
         for (label, action, tip) in [
-            ("+ Game", "app.add-game", "Ctrl+Shift+N"),
+            (
+                "+ Game",
+                "app.add-game",
+                "Add a game: new, already on Roblox, a place file or your folders (Ctrl+Shift+N)",
+            ),
             ("+ Agent", "app.new-agent", "Ctrl+Shift+A"),
             ("+ Shell", "app.new-terminal", "Ctrl+Shift+T"),
         ] {
@@ -393,6 +393,9 @@ impl App {
             a.memory.open_note(&n);
         }
         a.stats.maybe_auto_fetch();
+        if std::env::var_os("ROVIBE_ADD_GAME_DIALOG").is_some() {
+            WidgetExt::activate_action(&a.window, "app.add-game", None).unwrap_or_default();
+        }
         if std::env::var_os("ROVIBE_PUBLISH_DIALOG").is_some() {
             a.publish();
         }
@@ -579,10 +582,13 @@ impl App {
         });
         self.action(app, "add-game", &["<Ctrl><Shift>n"], |a| {
             let me = a.clone();
-            dialogs::add_game(
+            crate::add_game::add_game(
                 a.window.upcast_ref(),
                 a.ctx.clone(),
-                Rc::new(move || me.refresh()),
+                Rc::new(move |msg: String| {
+                    me.toast(&msg);
+                    me.refresh();
+                }),
             );
         });
         self.action(app, "add-env", &[], |a| {
@@ -685,7 +691,7 @@ impl App {
             Command::new("Close terminal", "Ctrl+Shift+W", "app.close-terminal"),
             Command::new("Next terminal", "Ctrl+PgDn", "app.next-terminal"),
             Command::new("Previous terminal", "Ctrl+PgUp", "app.prev-terminal"),
-            Command::new("New game…", "Ctrl+Shift+N", "app.add-game"),
+            Command::new("Add or import a game…", "Ctrl+Shift+N", "app.add-game"),
             Command::new("Import games from a folder…", "", "app.import-games"),
             Command::new("New environment…", "", "app.add-env"),
             Command::new("API keys…", "", "app.api-keys"),
@@ -877,13 +883,32 @@ impl App {
         agents.reverse(); // oldest first under each game
         self.agents_sig.set(rovibe_core::agents::signature(&ctx.db));
 
-        if env.is_none() {
-            let l = gtk::Label::new(Some(
-                "Create an environment to start:\nmenu ≡ › New environment…",
-            ));
+        if list.is_empty() {
+            // Empty sidebar: say how games get here, with the button right there.
+            let b = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            b.set_margin_top(12);
+            b.set_margin_bottom(12);
+            let l = gtk::Label::new(Some(if env.is_none() {
+                "No game yet. RoVibe first asks where to save your work (an environment), then adds \
+                 your game: a new one, one already on Roblox, a place file or folders you have."
+            } else {
+                "No game yet. Add a new one, or import one already on Roblox, a place file \
+                 (.rbxl) or folders you have."
+            }));
             l.set_wrap(true);
+            l.set_xalign(0.0);
             l.add_css_class("dim-label");
-            self.sidebar.append(&l);
+            b.append(&l);
+            let add = gtk::Button::with_label("Add a game…");
+            add.set_action_name(Some("app.add-game"));
+            add.add_css_class("suggested-action");
+            add.add_css_class("pill");
+            b.append(&add);
+            self.sidebar.append(&b);
+            if let Some(row) = b.parent().and_downcast::<gtk::ListBoxRow>() {
+                row.set_selectable(false);
+                row.set_activatable(false);
+            }
             rows.push(SideRow::Game(String::new()));
         }
         for g in &list {

@@ -25,18 +25,37 @@ rovibe env use roblox
 
 In the window: menu › **New environment…** (folder picker), and the environment selector at the top left.
 
-## 2. Register games
+## 2. Add a game
+
+In the window, **+ Game** (Ctrl+Shift+N), the **Add a game…** button of an empty sidebar, or menu ›
+**Add or import a game…** asks where the game is today:
+
+| Path | What you give | What RoVibe does |
+|---|---|---|
+| **A game already on Roblox** | its link, optionally a place file | reads the place and universe ids from the link; with a place file, imports it as below |
+| **A place file (.rbxl / .rbxlx)** | a place saved from Studio (File › Save to File As…), optionally the link | `game import-place`: scripts → a Luau/Rojo project in the code folder, the rest → the world file |
+| **Folders I already have** | a game's folder, or a folder holding several games | adopts the folder (creates only what is missing); several games → one game per subfolder |
+| **A new game** | a name | creates the game's folders |
+
+Nothing you already have is moved, changed or published: a place file is copied, folders are adopted in place.
+
+Links RoVibe understands: the game's page (`roblox.com/games/<place>/…`), a Creator Dashboard page
+(`create.roblox.com/…/experiences/<universe>/places/<place>/…`, both ids, no lookup), or a bare place id. For a
+page or a place id, the universe is looked up on Roblox's public `universes/v1/places/<place>/universe` endpoint
+(no key). Without a network connection, paste the Creator Dashboard link.
+
+The same from the command line:
 
 ```bash
+rovibe game add "Boat Game" --link https://www.roblox.com/games/7654321/Boat-Game
+rovibe game import-place ~/boat.rbxl --name "Boat Game" --link https://www.roblox.com/games/7654321/Boat-Game
 rovibe game import ~/Roblox                      # every subfolder becomes a game (names starting with _ or . are skipped)
-rovibe game add "Boat Game" --universe 1234567 --place 7654321
+rovibe game add "Boat Game" --universe 1234567 --place 7654321   # ids instead of a link
 rovibe game add "Old Game" --folder /elsewhere/old-game   # adopt an existing folder outside the root
 rovibe game edit boat-game --repo ~/code/boat-game --folder captures=/mnt/captures/boat
 rovibe game show boat-game
 rovibe game list --json
 ```
-
-In the window: **+ Game** (Ctrl+Shift+N) or menu › **Import games from a folder…**.
 
 The **universe id** (the experience id shown on create.roblox.com, not the place id) is what the Stats page reads
 analytics for ([STATS.md](STATS.md)); `studio switch --cloud` needs both ids. A game imported from a
