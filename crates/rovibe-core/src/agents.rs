@@ -1741,9 +1741,13 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        assert_eq!(
-            s["hooks"]["Stop"][0]["hooks"][0]["command"],
-            format!("/usr/bin/rovibe agent hook --agent {}", a.id)
+        // With ROVIBE_HOME set (a test home), the hook carries it in front.
+        let hook = s["hooks"]["Stop"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        assert!(
+            hook.ends_with(&format!("/usr/bin/rovibe agent hook --agent {}", a.id)),
+            "{hook}"
         );
         assert_eq!(s["env"]["ROVIBE_AGENT_ID"], a.id.to_string());
         assert_eq!(s["env"]["ROVIBE_GAME"], "boat-race");
@@ -1758,7 +1762,7 @@ mod tests {
             .as_str()
             .unwrap();
         assert!(
-            guard.starts_with(&format!(
+            guard.contains(&format!(
                 "ROVIBE_AGENT_ID={} ROVIBE_AGENT_LABEL=agent:",
                 a.id
             )),

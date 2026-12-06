@@ -169,6 +169,21 @@ fn node(folder: &Path, notes: &mut Vec<String>) -> Option<Manifest> {
     })
 }
 
+/// The `target` folder of a crate: the workspace root's when the crate is a workspace member.
+fn cargo_target(folder: &Path) -> PathBuf {
+    let mut dir = folder.parent();
+    while let Some(d) = dir {
+        if let Some(t) =
+            read(&d.join("Cargo.toml")).and_then(|t| toml::from_str::<toml::Value>(&t).ok())
+            && t.get("workspace").is_some()
+        {
+            return d.join("target");
+        }
+        dir = d.parent();
+    }
+    folder.join("target")
+}
+
 fn rust(folder: &Path, notes: &mut Vec<String>) -> Option<Manifest> {
     let t: toml::Value = toml::from_str(&read(&folder.join("Cargo.toml"))?).ok()?;
     t.get("dependencies").and_then(|d| d.get("rmcp"))?;
@@ -177,24 +192,41 @@ fn rust(folder: &Path, notes: &mut Vec<String>) -> Option<Manifest> {
         .and_then(|p| p.get("name"))
         .and_then(|n| n.as_str())
         .unwrap_or_default();
+    // The binary: the first [[bin]], or the package itself when it has src/main.rs. A library has none.
     let bin = t
         .get("bin")
         .and_then(|b| b.as_array())
         .and_then(|a| a.first())
         .and_then(|b| b.get("name"))
         .and_then(|n| n.as_str())
-        .unwrap_or(pname);
-    if bin.is_empty() {
+        .or_else(|| folder.join("src/main.rs").is_file().then_some(pname))
+        .filter(|b| !b.is_empty());
+    let Some(bin) = bin else {
+        notes.push(
+            "Rust crate using rmcp, but it builds no binary (a library): fill in the command"
+                .into(),
+        );
         return None;
-    }
-    let cmd = format!("target/release/{bin}");
+    };
+    let target = cargo_target(folder);
+    let cmd = if target == folder.join("target") {
+        format!("target/release/{bin}")
+    } else {
+        target.join("release").join(bin).display().to_string()
+    };
     notes.push(format!("Rust project using rmcp; binary « {bin} »"));
-    exists_note(
-        folder,
-        &cmd,
-        "build it first (cargo build --release)",
-        notes,
-    );
+    if !Path::new(&cmd).is_absolute() {
+        exists_note(
+            folder,
+            &cmd,
+            "build it first (cargo build --release)",
+            notes,
+        );
+    } else if !Path::new(&cmd).exists() {
+        notes.push(format!(
+            "{cmd} does not exist yet: build it first (cargo build --release)"
+        ));
+    }
     Some(Manifest {
         name: slugify(pname),
         description: package
@@ -255,11 +287,14 @@ pub fn detect(folder: &Path) -> anyhow::Result<Detected> {
                 env: Default::default(),
                 vram_mb: None,
             },
-            notes: vec![
-                "No manifest.json and no known MCP project (Python with mcp, Node with \
-                 @modelcontextprotocol/sdk, Rust with rmcp): fill in the command."
-                    .into(),
-            ],
+            notes: {
+                notes.push(
+                    "No manifest.json and no known MCP project (Python with mcp, Node with \
+                     @modelcontextprotocol/sdk, Rust with rmcp): fill in the command."
+                        .into(),
+                );
+                notes
+            },
         },
     })
 }
@@ -651,10 +686,33 @@ mod tests {
             "[package]\nname = \"mesh-gen\"\n[dependencies]\nrmcp = \"0.8\"\n",
         )
         .unwrap();
+        // A library: no binary to run.
+        assert_eq!(detect(&c).unwrap().kind, "unknown");
+        std::fs::create_dir_all(c.join("src")).unwrap();
+        std::fs::write(c.join("src/main.rs"), "fn main() {}\n").unwrap();
         let r = detect(&c).unwrap();
         assert_eq!(
             (r.kind, r.manifest.command.as_str()),
             ("rust", "target/release/mesh-gen")
+        );
+        // A workspace member builds into the workspace's target folder.
+        let ws = d.path().join("ws");
+        let member = ws.join("crates/tool");
+        std::fs::create_dir_all(member.join("src")).unwrap();
+        std::fs::write(
+            ws.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/tool\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            member.join("Cargo.toml"),
+            "[package]\nname = \"tool\"\n[dependencies]\nrmcp = \"0.8\"\n[[bin]]\nname = \"tool-mcp\"\npath = \"src/main.rs\"\n",
+        )
+        .unwrap();
+        let r = detect(&member).unwrap();
+        assert_eq!(
+            r.manifest.command,
+            ws.join("target/release/tool-mcp").display().to_string()
         );
 
         let u = d.path().join("Other Thing");

@@ -146,3 +146,16 @@ Timings: `stats fetch --days 365` 10 s for 16 series (3,821 values; the filter-o
 with `dimension-values`); a refused key is explained after one extra call (key introspection). The generated project
 builds with Rojo 7.7 (`RoVibe/Stats` ModuleScript and `RoVibe/StatsAuto` Script in ServerScriptService); a second
 `stats instrument` writes nothing.
+
+## Phase 7 — target laptop (2026-12-06)
+
+Release build (2 min 04 s); `cargo test --all` passes. Temporary RoVibe home, nothing published (the Roblox API
+base pointed at a closed local port).
+
+| | RSS | PSS |
+|---|---|---|
+| Window on the MCP Control page, 2 servers registered | 149 MB | 104 MB |
+
+Timings: `mcp-servers test` on RoVibe's own MCP server (20 tools) 5 ms, on a small Python server 14 ms;
+`backup now` 8 ms, `backup restore` 21 ms (including the safety archive) for a small home. Free GPU memory is read
+from `nvidia-smi` (8 GB card).
