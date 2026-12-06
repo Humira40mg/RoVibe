@@ -33,8 +33,8 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 
 ## Status
 
-**Phase 7 of 7 (finishing) is in progress**; phases 1 (foundation), 2 (locks and Studio), 3 (assets and gateway),
-4 (agents), 5 (game memory) and 6 (stats) are done, and phase 7 has started:
+**All seven phases of the plan are done**: 1 (foundation), 2 (locks and Studio), 3 (assets and gateway), 4 (agents),
+5 (game memory), 6 (stats) and 7 (finishing):
 - environments, game registry, SQLite with migrations, the `rovibe` CLI (`--json` everywhere), the window with its
   layout, command palette and embedded terminals;
 - Studio and GPU locks shared by agents (FIFO queue, expiry, hard cap, freed when the agent's session ends),

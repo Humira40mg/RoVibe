@@ -650,7 +650,7 @@ Each phase ends with passing tests, a short demo of the commands, RSS measuremen
    Obsidian links, `SessionStart` briefing (§6.6).
 6. **Stats** — Open Cloud client, daily timer, history, tiles, charts with annotations and status styling,
    overview, `stats_summary`.
-7. **Finishing** — `publish-saved` and the protected live publish dialog + `no_agent_publish` tests; MCP Control
+7. **Finishing** (done 2026-12-06) — `publish-saved` and the protected live publish dialog + `no_agent_publish` tests; MCP Control
    screen for the RoVibe gateway (servers, start/stop, logs, free VRAM, **add a server from a folder** §3.5); backups; documentation; voice (document
    Claude Code `/voice` on Linux; optional push-to-talk with local `whisper.cpp`, off by default).
 
