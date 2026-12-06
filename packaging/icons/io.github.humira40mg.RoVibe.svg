@@ -1,29 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- RoVibe: a lowercase "r" whose arm runs into a "v", red-to-orange gradient on a dark tile -->
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#7c5cff"/>
-      <stop offset="1" stop-color="#2a1f66"/>
+      <stop offset="0" stop-color="#1d1a1c"/>
+      <stop offset="1" stop-color="#0e0c0d"/>
     </linearGradient>
-    <linearGradient id="core" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffd166"/>
-      <stop offset="1" stop-color="#ff9f1c"/>
+    <linearGradient id="rv" gradientUnits="userSpaceOnUse" x1="24" y1="0" x2="104" y2="0">
+      <stop offset="0" stop-color="#e0102f"/>
+      <stop offset="1" stop-color="#ff8a3d"/>
     </linearGradient>
   </defs>
-  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bg)"/>
-  <!-- links between the agents and the hub -->
-  <g stroke="#ffffff" stroke-opacity="0.55" stroke-width="5" stroke-linecap="round">
-    <line x1="64" y1="66" x2="64" y2="32"/>
-    <line x1="64" y1="66" x2="34" y2="86"/>
-    <line x1="64" y1="66" x2="94" y2="86"/>
-  </g>
-  <!-- agents -->
-  <g fill="#ffffff">
-    <circle cx="64" cy="30" r="11"/>
-    <circle cx="32" cy="88" r="11"/>
-    <circle cx="96" cy="88" r="11"/>
-  </g>
-  <!-- the game: a brick in the middle -->
-  <rect x="49" y="51" width="30" height="30" rx="7" fill="url(#core)" stroke="#2a1f66" stroke-width="3"/>
-  <circle cx="58" cy="60" r="3" fill="#2a1f66" fill-opacity="0.35"/>
-  <circle cx="70" cy="60" r="3" fill="#2a1f66" fill-opacity="0.35"/>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#bg)"/>
+  <path d="M29 87 V43 M29 59 C29 48 38 41 51 41 H57 L77 87 L99 41"
+        fill="none" stroke="url(#rv)" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>
