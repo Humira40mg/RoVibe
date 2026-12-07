@@ -603,13 +603,29 @@ async fn studio_switch_inner(
     };
 
     let m = studio_mcp(ctx).await?;
-    let wanted = |s: &StudioInstance| match (&file, target) {
-        (Some(f), _) => s.has_file(f),
-        (None, _) => s.place_id.is_some() && s.place_id == g.place_id,
-    };
-    // Already open: reuse it.
     let running = !studio_pids(ctx).is_empty();
     let open = list_settled(&m, running).await?;
+    // Studio (under TuxBlox) reports only the file name of a local place, and every game's world is
+    // `world.rbxl`: a name match is the wanted file only if RoVibe itself opened that file in that Studio
+    // instance (its last `studio_session`). Otherwise another game's world could be taken for this one.
+    let opened_by_us: std::collections::HashMap<String, Option<String>> = {
+        let c = lock_ctx(ctx)?;
+        open.iter()
+            .map(|s| (s.id.clone(), recorded_file(&c.db, &s.id)))
+            .collect()
+    };
+    let wanted_path = file.as_ref().map(|f| f.to_string_lossy().to_string());
+    let reusable = |s: &StudioInstance| match &file {
+        Some(f) => {
+            s.same_path(f)
+                || (s.has_file(f)
+                    && opened_by_us
+                        .get(&s.id)
+                        .is_some_and(|r| r.is_some() && *r == wanted_path))
+        }
+        None => s.place_id.is_some() && s.place_id == g.place_id,
+    };
+    // Already open: reuse it.
     if open.is_empty() && running {
         m.close().await;
         bail!(
@@ -617,7 +633,7 @@ async fn studio_switch_inner(
              Nothing was closed; ask the user to close Studio or finish what it shows."
         );
     }
-    if let Some(s) = open.iter().find(|s| wanted(s)) {
+    if let Some(s) = open.iter().find(|s| reusable(s)) {
         let s = s.clone();
         m.close().await;
         record_session(ctx, &g, target, file.as_deref(), &s.id)?;
@@ -646,6 +662,20 @@ async fn studio_switch_inner(
     m.close().await;
     end_session_with(ctx, "switched", Some(saves)).await.ok();
     close_studio(ctx).await;
+    // After launching: the new instance. If an earlier Studio survived the close, its places are not
+    // taken for this file unless RoVibe knows it opened this file there.
+    let old_gone = studio_pids(ctx).is_empty();
+    let launched = |s: &StudioInstance| match &file {
+        Some(f) => {
+            s.same_path(f)
+                || (s.has_file(f)
+                    && (old_gone
+                        || opened_by_us
+                            .get(&s.id)
+                            .is_none_or(|r| r.is_some() && *r == wanted_path)))
+        }
+        None => s.place_id.is_some() && s.place_id == g.place_id,
+    };
 
     // Launch the target, detached from this process.
     let argv = {
@@ -676,7 +706,7 @@ async fn studio_switch_inner(
         if let Ok(m) = studio_mcp(ctx).await {
             let list = m.list().await.unwrap_or_default();
             m.close().await;
-            if let Some(s) = list.iter().find(|s| wanted(s)) {
+            if let Some(s) = list.iter().find(|s| launched(s)) {
                 record_session(ctx, &g, target, file.as_deref(), &s.id)?;
                 return Ok(Switched {
                     studio_id: s.id.clone(),
@@ -708,6 +738,18 @@ async fn studio_switch_inner(
         }
         pause = (pause + Duration::from_secs(1)).min(Duration::from_secs(5));
     }
+}
+
+/// The file RoVibe last opened in the Studio instance `studio_id` (None: not opened by RoVibe, or a
+/// cloud place).
+fn recorded_file(db: &rusqlite::Connection, studio_id: &str) -> Option<String> {
+    db.query_row(
+        "SELECT file_path FROM studio_session WHERE studio_id = ?1 ORDER BY id DESC LIMIT 1",
+        [studio_id],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .ok()
+    .flatten()
 }
 
 fn record_session(

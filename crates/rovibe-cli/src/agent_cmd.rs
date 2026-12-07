@@ -331,6 +331,33 @@ fn hook(agent: Option<i64>) -> anyhow::Result<()> {
     std::io::stdin().read_to_string(&mut input)?;
     let v: serde_json::Value = serde_json::from_str(&input).context("hook input is not JSON")?;
     let ctx = Ctx::open()?;
+    let denial = if ctx.config.locks.studio_enforce {
+        agents::studio_denial(&ctx.db, &v, agent, now())?
+    } else {
+        None
+    };
+    if let Some(reason) = &denial {
+        let who = agent
+            .and_then(|id| agents::get(&ctx.db, id).ok())
+            .map(|a| (a.label(), a.game_id));
+        let _ = rovibe_core::journal::log(
+            &ctx.db,
+            who.as_ref().map_or("agent", |w| w.0.as_str()),
+            who.as_ref().and_then(|w| w.1),
+            "lock.studio_denied",
+            &json!({ "tool": v["tool_name"], "agent": agent }),
+        );
+        println!(
+            "{}",
+            json!({ "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason,
+            } })
+        );
+        // A refused call is no use of Studio: it must not keep a released lock alive.
+        return Ok(());
+    }
     let effect = agents::apply_hook(&ctx.db, &v, agent, now())?;
     if v["hook_event_name"] == "SessionStart" {
         session_briefing(&ctx, &v, agent, effect.as_ref().map(|e| &e.agent));

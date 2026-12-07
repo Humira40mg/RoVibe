@@ -109,7 +109,11 @@ impl Env {
             .unwrap();
         let out = c.wait_with_output().unwrap();
         assert!(out.status.success(), "a hook must never fail");
-        if input["hook_event_name"] != "SessionStart" {
+        let studio_call = input["hook_event_name"] == "PreToolUse"
+            && input["tool_name"]
+                .as_str()
+                .is_some_and(|t| t.contains("studio") && !t.starts_with("mcp__rovibe__"));
+        if input["hook_event_name"] != "SessionStart" && !studio_call {
             assert!(out.stdout.is_empty(), "status hooks print nothing");
         }
         String::from_utf8_lossy(&out.stdout).into()
@@ -220,6 +224,31 @@ fn start_hooks_sync_stop_forget() {
     assert_eq!(
         e.json(&["agent", "show", "boat-race-1"])["session_id"],
         sid.as_str()
+    );
+    // Studio tools need the studio lock: refused (and journaled) without it; the hook is synchronous.
+    let gate = s["hooks"]["PreToolUse"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["matcher"] == "^mcp__.*[sS]tudio")
+        .unwrap();
+    assert!(gate["hooks"][0].get("async").is_none(), "{gate}");
+    let out = e.hook(
+        Some(id),
+        serde_json::json!({"hook_event_name":"PreToolUse","session_id":sid,"tool_name":"mcp__roblox-studio__run_code"}),
+    );
+    let v: serde_json::Value = serde_json::from_str(&out).expect("a refusal is JSON");
+    assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert!(
+        v["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap()
+            .contains("lock_acquire studio")
+    );
+    assert!(
+        e.json(&["journal"])
+            .to_string()
+            .contains("lock.studio_denied")
     );
     e.hook(
         Some(id),

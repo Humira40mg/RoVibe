@@ -90,6 +90,7 @@ and never fails the agent's turn. Informational events run asynchronously.
 | `UserPromptSubmit` | working |
 | `PermissionRequest` | waiting · `permission: <tool>` |
 | `PostToolUse`, `PostToolUseFailure` | working, if it was waiting |
+| `PreToolUse` of a Studio tool (synchronous) | refused when the agent does not hold the studio lock ([STUDIO.md](STUDIO.md)) |
 | `Notification` (`permission_prompt`, `idle_prompt`, `agent_needs_input`, `elicitation_dialog`, `elicitation_url_dialog`) | waiting · the notification text |
 | `Stop` | done · first line of `last_assistant_message` |
 | `StopFailure` | failed · the error |

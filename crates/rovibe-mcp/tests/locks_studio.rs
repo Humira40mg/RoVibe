@@ -61,6 +61,19 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
     let world = games::world_file(&ctx.config, &g).unwrap();
     std::fs::create_dir_all(world.parent().unwrap())?;
     std::fs::write(&world, b"world v1")?;
+    // A second game whose world has the same file name (Studio under TuxBlox reports only that name).
+    let g2 = games::add(
+        &ctx.db,
+        &ctx.config,
+        games::NewGame {
+            name: "Space Game".into(),
+            ..Default::default()
+        },
+    )?;
+    let world2 = games::world_file(&ctx.config, &g2).unwrap();
+    assert_eq!(world2.file_name(), world.file_name());
+    std::fs::create_dir_all(world2.parent().unwrap())?;
+    std::fs::write(&world2, b"space world")?;
     // SAFETY: as above.
     unsafe { std::env::set_var("FAKE_STUDIO_DIR", &fake) };
 
@@ -178,6 +191,23 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
     .await;
     assert!(t.contains("\"reused\": true"), "{t}");
 
+    // Another game's world, same file name: never taken for the open one. Saved, closed, launched.
+    for (slug, w) in [("space-game", &world2), ("boat-game", &world)] {
+        let (ok, t) = call(
+            &client,
+            "studio_switch",
+            serde_json::json!({ "game": slug }),
+        )
+        .await;
+        assert!(ok, "{t}");
+        let v: serde_json::Value = serde_json::from_str(&t)?;
+        assert_eq!(v["reused"], false, "{slug}: {t}");
+        assert_eq!(
+            std::fs::read_to_string(&opened)?.trim(),
+            w.to_str().unwrap()
+        );
+    }
+
     // Scratch: the open world is saved first, then a copy is opened.
     let (ok, t) = call(
         &client,
@@ -190,7 +220,7 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
     let scratch = v["file"].as_str().unwrap().to_string();
     assert!(scratch.contains("/worlds/scratch/boat-game-"), "{scratch}");
     assert_eq!(std::fs::read(&scratch)?, b"world v1");
-    assert_eq!(std::fs::read_to_string(fake.join("saves"))?.trim(), "1");
+    assert_eq!(std::fs::read_to_string(fake.join("saves"))?.trim(), "3");
 
     // A save that needs the user stops the switch and closes nothing.
     std::fs::write(fake.join("needs_user"), "")?;

@@ -22,9 +22,17 @@ RoVibe's `studio_*` tools; a call that is still running counts as use), so this 
 locks taken by other agent CLIs or by you only expire. `rovibe lock status` and the Studio page show when an unused
 lock will be freed.
 
+**No Studio without the lock.** For Claude Code agents RoVibe started, a Studio tool call (same rule: an MCP server
+whose name contains "studio") is refused while the agent does not hold the studio lock: never taken, released as
+unused, past its lifetime, or freed by you. The refusal tells the agent to take the lock again and `studio_switch`,
+and is journaled (`lock.studio_denied`). Without it, an agent whose lock was released could keep changing and
+saving the place while the next holder works in the same Studio. RoVibe's own tools check the lock themselves.
+`studio_enforce = false` turns the refusal off.
+
 ```toml
 [locks]
 studio_idle_min = 5
+studio_enforce = true
 ```
 
 **Studio is never closed with unsaved work**: if a save needs the user, the lock is freed but Studio stays open,
@@ -48,6 +56,14 @@ rovibe studio switch --game boat-game --world     # the game's world file (defau
 rovibe studio switch --game boat-game --scratch   # a throwaway copy, deleted after a day
 rovibe studio switch --game boat-game --cloud     # the place on Roblox (needs its universe and place ids)
 rovibe studio list                                # what Studio has open (through the Studio MCP server)
+```
+
+Under TuxBlox, Studio reports only the file name of a local place, and every game's world is `world.rbxl`. A switch
+reuses an open place only when Studio gives its full path or RoVibe itself opened that file in that Studio
+instance; otherwise it saves what is open, closes it and opens the right file, so one game's world is never taken
+for another's.
+
+```bash
 rovibe studio backups boat-game
 ```
 

@@ -457,6 +457,9 @@ pub struct LockSettings {
     /// An agent's studio lock is released after this many minutes without a Studio tool call (0: off),
     /// so a forgotten lock does not block the other agents. Studio stays open; the work is saved.
     pub studio_idle_min: i64,
+    /// Refuse Studio tool calls (Claude Code agents started by RoVibe) from an agent that does not hold
+    /// the studio lock.
+    pub studio_enforce: bool,
 }
 
 impl Default for LockSettings {
@@ -466,6 +469,7 @@ impl Default for LockSettings {
             max_hold_min: 60,
             studio_grace_s: 15,
             studio_idle_min: 5,
+            studio_enforce: true,
         }
     }
 }

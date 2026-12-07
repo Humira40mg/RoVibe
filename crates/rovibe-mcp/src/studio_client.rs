@@ -28,14 +28,22 @@ pub struct StudioInstance {
 }
 
 impl StudioInstance {
-    /// True if this instance has `path` open. Under TuxBlox, Studio reports only the file's base name
-    /// (`world.rbxl`), so the comparison falls back to the file name.
+    /// True if Studio reports `path` itself as the open file.
+    pub fn same_path(&self, path: &Path) -> bool {
+        self.file
+            .as_ref()
+            .is_some_and(|f| Path::new(&f.replace('\\', "/")) == path)
+    }
+
+    /// True if this instance may have `path` open. Under TuxBlox, Studio reports only the file's base
+    /// name (`world.rbxl`), so the comparison falls back to the file name: every game's world has the
+    /// same one, so callers must not take a name match alone as proof (see `ops::studio_switch`).
     pub fn has_file(&self, path: &Path) -> bool {
-        let Some(f) = &self.file else { return false };
-        let f = f.replace('\\', "/");
-        if Path::new(&f) == path {
+        if self.same_path(path) {
             return true;
         }
+        let Some(f) = &self.file else { return false };
+        let f = f.replace('\\', "/");
         let fname = f.rsplit('/').next().unwrap_or(&f);
         path.file_name().and_then(|n| n.to_str()) == Some(fname)
             || self

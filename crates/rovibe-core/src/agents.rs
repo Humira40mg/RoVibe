@@ -467,6 +467,62 @@ pub fn change_for_hook(a: &Agent, input: &Value) -> Option<(Change, Option<Strin
     Some((c, notify))
 }
 
+/// The agent a hook input is about: `agent_id` from `--agent`, else its session id. None for sessions
+/// RoVibe did not start.
+fn hook_agent(
+    conn: &Connection,
+    input: &Value,
+    agent_id: Option<i64>,
+) -> anyhow::Result<Option<Agent>> {
+    Ok(match agent_id {
+        Some(id) => get(conn, id).ok(),
+        None => match input["session_id"].as_str() {
+            Some(sid) => by_session(conn, sid)?,
+            None => None,
+        },
+    })
+}
+
+/// Why a Studio tool call (`PreToolUse`) must be refused: the agent does not hold the studio lock (never
+/// took it, or it was released: unused for `[locks] studio_idle_min`, at the end of its lifetime, or
+/// taken over by the user). Without this, an agent whose lock was released keeps changing and saving
+/// the place while the next holder works in the same Studio. RoVibe's own tools check for themselves.
+pub fn studio_denial(
+    conn: &Connection,
+    input: &Value,
+    agent_id: Option<i64>,
+    at: i64,
+) -> anyhow::Result<Option<String>> {
+    if input["hook_event_name"] != "PreToolUse" {
+        return Ok(None);
+    }
+    let Some(tool) = input["tool_name"].as_str() else {
+        return Ok(None);
+    };
+    if !crate::locks::is_studio_tool(tool) || tool.starts_with("mcp__rovibe__") {
+        return Ok(None);
+    }
+    let Some(a) = hook_agent(conn, input, agent_id)? else {
+        return Ok(None);
+    };
+    let lock = crate::locks::get(conn, crate::locks::Resource::Studio)?;
+    Ok(match lock {
+        Some(l) if l.holder_agent == Some(a.id) && l.deadline() > at => None,
+        Some(l) if l.deadline() > at => Some(format!(
+            "Roblox Studio is in use by {} (the studio lock). Do not use Studio now: wait with \
+             lock_acquire studio, then studio_switch to your game before any Studio tool.",
+            l.holder_label
+        )),
+        _ => Some(
+            "You do not hold the studio lock (never taken, or released: unused for a few minutes, \
+             past its lifetime, or freed by the user; RoVibe saved Studio then). Take it again with \
+             lock_acquire studio, then studio_switch to your game (it reuses the open place when it \
+             is yours), then retry. Another agent may have changed the place meanwhile: check it."
+                .to_string(),
+        ),
+    })
+}
+
 /// Handles one hook input. `agent_id` comes from `--agent` (set by `agent start`); otherwise the
 /// session id is looked up, and sessions RoVibe did not start are ignored (`Ok(None)`).
 pub fn apply_hook(
@@ -475,18 +531,8 @@ pub fn apply_hook(
     agent_id: Option<i64>,
     at: i64,
 ) -> anyhow::Result<Option<HookEffect>> {
-    let a = match agent_id {
-        Some(id) => match get(conn, id) {
-            Ok(a) => a,
-            Err(_) => return Ok(None),
-        },
-        None => match input["session_id"].as_str() {
-            Some(sid) => match by_session(conn, sid)? {
-                Some(a) => a,
-                None => return Ok(None),
-            },
-            None => return Ok(None),
-        },
+    let Some(a) = hook_agent(conn, input, agent_id)? else {
+        return Ok(None);
     };
     let event = input["hook_event_name"].as_str().unwrap_or_default();
     if input["tool_name"]
@@ -643,6 +689,11 @@ pub fn session_settings(
         json!([v])
     };
     let sync = json!([{ "hooks": [{ "type": "command", "command": cmd, "timeout": 5 }] }]);
+    // Studio calls wait for this one: it refuses them without the studio lock (`studio_denial`).
+    let studio_gate = json!({
+        "matcher": STUDIO_TOOLS,
+        "hooks": [{ "type": "command", "command": cmd, "timeout": 5 }],
+    });
     json!({
         "env": env,
         "permissions": { "allow": ROVIBE_ALLOWED.iter().map(|t| format!("mcp__rovibe__{t}")).collect::<Vec<_>>() },
@@ -655,8 +706,8 @@ pub fn session_settings(
             "Stop": quick(None),
             "StopFailure": quick(None),
             "SessionEnd": sync,
-            // Studio calls keep the agent's studio lock from being released as unused.
-            "PreToolUse": [guard, quick(Some(STUDIO_TOOLS))[0].clone()],
+            // Studio calls need the studio lock, and keep it from being released as unused.
+            "PreToolUse": [guard, studio_gate],
         }
     })
 }
@@ -1800,6 +1851,26 @@ mod tests {
         assert!(deadline() > 1000);
         call("PostToolUse", "mcp__roblox-studio__run_code", 380);
         assert_eq!(deadline(), 680);
+
+        // Studio calls without the lock are refused; RoVibe's own tools and other tools are not.
+        let deny = |tool: &str, who: i64, at: i64| {
+            studio_denial(
+                &conn,
+                &json!({"hook_event_name": "PreToolUse", "tool_name": tool}),
+                Some(who),
+                at,
+            )
+            .unwrap()
+        };
+        assert_eq!(deny("mcp__roblox-studio__run_code", a.id, 400), None);
+        let b = agent_with(&conn, &g, "s-2");
+        let r = deny("mcp__roblox-studio__run_code", b.id, 400).unwrap();
+        assert!(r.contains("agent:x"), "{r}");
+        assert_eq!(deny("mcp__rovibe__studio_switch", b.id, 400), None);
+        assert_eq!(deny("Bash", b.id, 400), None);
+        // Past its idle deadline: released for everyone, even if not reaped yet.
+        let r = deny("mcp__roblox-studio__run_code", a.id, 700).unwrap();
+        assert!(r.contains("lock_acquire studio"), "{r}");
     }
 
     #[test]

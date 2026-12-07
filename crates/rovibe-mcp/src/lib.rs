@@ -30,7 +30,11 @@ pub const INSTRUCTIONS: &str = "RoVibe: the user's Roblox control room. Use it t
 studio_id to use; take the `gpu` lock before GPU-heavy generation. Renew a lock you still need (lock_renew) and \
 release it as soon as you are done (lock_release): locks expire, and Studio is saved and closed when the studio \
 lock expires; the studio lock is also released after a few minutes without a Studio call (Studio stays open), so \
-check you still hold it (lock_status) before going back to Studio after other work. Before making any sound, music, voice, texture or model, search the asset library (assets_search): \
+check you still hold it (lock_status) before going back to Studio after other work. Studio tool calls are refused \
+while you do not hold the studio lock: take it again (lock_acquire, then studio_switch) and check what changed in \
+the place meanwhile. Save the place before a play test (a test that freezes Studio loses unsaved work). A game's \
+code lives in its code folder (Rojo project): change scripts there, not only inside Studio, since uploads rebuild \
+the scripts from the code folder. Before making any sound, music, voice, texture or model, search the asset library (assets_search): \
 reuse what exists; register what you make (assets_register) and record Roblox ids after uploads \
 (assets_mark_uploaded). Each game has a memory (Markdown notes on its systems, modules, decisions and lessons): \
 search it (memory_search) before building a system, since another game may already have one to reuse, and when you \
