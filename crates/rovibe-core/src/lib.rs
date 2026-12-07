@@ -25,6 +25,7 @@ pub mod previews;
 pub mod procs;
 pub mod secrets;
 pub mod servers;
+pub mod skillpack;
 pub mod stats;
 pub mod timers;
 pub mod util;

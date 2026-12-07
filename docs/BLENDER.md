@@ -66,6 +66,12 @@ rovibe blender export out.glb --scene test
 rovibe blender reset --scene test
 ```
 
+## Blender skills
+
+Agents get four Blender skills (`blender-core`, `blender-asset-qa`, `blender-export-pipelines`,
+`blender-game-optimization`, see [ADD_AGENT.md](ADD_AGENT.md#bundled-skills)). Their scripts run inside this Blender
+through `blender_run` (each agent in its own scene), and the QA gate's looks use `blender_render`.
+
 ## MCP tools
 
 `blender_run`, `blender_scene`, `blender_render`, `blender_view_asset`, `blender_import`, `blender_export`,

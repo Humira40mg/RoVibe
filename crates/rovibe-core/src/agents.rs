@@ -1012,6 +1012,13 @@ pub fn plan_launch(
         // Inline JSON: a file path is only read in non-interactive mode.
         claude.extend(["--agents".into(), subagents_json().to_string()]);
     }
+    if cfg.agents.skills {
+        // A skill pack that cannot be written must not keep the agent from starting.
+        match crate::skillpack::ensure(paths) {
+            Ok(d) => claude.extend(["--plugin-dir".into(), d.to_string_lossy().into_owned()]),
+            Err(e) => eprintln!("rovibe: bundled skills not loaded: {e:#}"),
+        }
+    }
     if cfg.agents.brief {
         claude.extend(["--append-system-prompt".into(), brief(g, &a.name)]);
     }
@@ -2071,6 +2078,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(l.args[0], "--bg");
+        // RoVibe's bundled skills are written and loaded as a plugin.
+        let plugin = crate::skillpack::dir(&paths);
+        assert!(
+            l.args
+                .windows(2)
+                .any(|w| w[0] == "--plugin-dir" && w[1] == plugin.to_string_lossy())
+        );
+        assert!(
+            plugin
+                .join("skills/roblox-vfx-animation/SKILL.md")
+                .is_file()
+        );
         assert_eq!(l.args.last().unwrap(), "-fix the shop");
         assert_eq!(l.args[l.args.len() - 2], "--");
         assert!(

@@ -48,8 +48,9 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 - other agent CLIs: Codex, OpenCode or your own profile can run agents too, in tmux, with RoVibe's MCP tools and
   the brief ([`docs/AGENT_CLIS.md`](docs/AGENT_CLIS.md));
 - agents: Claude Code background sessions started per game, their state in the sidebar (working, waiting for you,
-  done, failed) from Claude Code hooks, sessions opened in tabs, desktop notifications, and four sub-agents
-  (checker, playtester, 3D artist, audio);
+  done, failed) from Claude Code hooks, sessions opened in tabs, desktop notifications, four sub-agents
+  (checker, playtester, 3D artist, audio) and bundled skills for VFX and animation, map building and Blender
+  ([`docs/ADD_AGENT.md`](docs/ADD_AGENT.md#bundled-skills));
 - game memory: a Markdown vault (Obsidian-compatible) indexed in SQLite with full-text search, links and backlinks,
   a module map of each game's code, MCP tools for agents, a briefing at the start of each agent session, and a
   Memory page with a graph of each note's neighbourhood;

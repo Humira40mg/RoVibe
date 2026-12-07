@@ -233,6 +233,9 @@ pub struct AgentSettings {
     pub brief: bool,
     /// Offer RoVibe's sub-agents (checker, playtester, 3D artist, audio) to each agent (`--agents`).
     pub subagents: bool,
+    /// Load RoVibe's bundled skills (VFX and animation, maps and objects in Studio, Blender) into each
+    /// Claude Code agent (`--plugin-dir`, plugin `rovibe-skills`).
+    pub skills: bool,
     /// "+ Agent" in the window starts an agent on the selected game at once, with these settings and
     /// no task (`start_prompt`); off: it opens the New agent form.
     pub quick_start: bool,
@@ -345,6 +348,7 @@ impl Default for AgentSettings {
             notify: true,
             brief: true,
             subagents: true,
+            skills: true,
             quick_start: true,
             start_prompt: None,
             cli: "claude".into(),

@@ -115,6 +115,31 @@ Every agent can delegate to four sub-agents (`rovibe agent subagents` prints the
 To use them in your own sessions too, copy them into `~/.claude/agents/` (add a `name:` line to the front matter),
 or set `agents.subagents = false` to stop offering them.
 
+### Bundled skills
+
+Every Claude Code agent also gets RoVibe's skills, loaded as the plugin `rovibe-skills` (`--plugin-dir`). Claude
+uses them on its own when the task fits:
+
+| Skill | For |
+|---|---|
+| `roblox-vfx-animation` | particles, beams, trails, hits, spells, camera shake, VFX textures and flipbooks, R15/R6/creature animations, checked frame by frame in Studio |
+| `building-maps` | maps, arenas, lobbies, towns: layout planning, zones built in phases around an origin, validation |
+| `building-3d-objects` | single props and structures from parts and CSG, with a validation script |
+| `blender-core`, `blender-asset-qa`, `blender-export-pipelines`, `blender-game-optimization` | Blender 5.x on RoVibe's headless Blender: API rules, QA gate (z-fighting, floating parts, normals), Roblox export presets, budgets and LODs |
+
+They come from other projects under the MIT license and were adapted to RoVibe (Studio MCP tool names, locks,
+asset library, uploads only after your yes, the shared Blender, TuxBlox paths): see
+[`crates/rovibe-core/templates/plugin/THIRD_PARTY.md`](../crates/rovibe-core/templates/plugin/THIRD_PARTY.md).
+RoVibe writes the plugin once under its data folder (`~/.local/share/rovibe/plugins/rovibe-skills`) and rewrites it
+when a new RoVibe version changes it, so edits made there are lost. Nothing is written into your games' folders.
+
+```bash
+rovibe agent skills           # writes the plugin if needed, prints its folder and skills
+claude --plugin-dir "$(rovibe agent skills | head -1)"   # the same skills in a session of your own
+```
+
+Set `agents.skills = false` to stop loading them. Other agent CLIs (Codex, OpenCode) do not get them.
+
 ## The asset guard in your own sessions (optional)
 
 Agents started by RoVibe already have it. For sessions you start yourself:
@@ -144,6 +169,7 @@ mcp = "auto"                 # auto | always | never
 notify = true
 brief = true
 subagents = true
+skills = true                # RoVibe's bundled skills (VFX, maps, Blender)
 quick_start = true           # "+ Agent" starts at once (false: the form each time)
 # start_prompt = "…"         # first message of an agent started without a task
 

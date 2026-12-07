@@ -1,0 +1,7 @@
+{
+  "name": "rovibe-skills",
+  "description": "Skills RoVibe gives its agents: Roblox VFX and animation, map and object building in Studio, and Blender (core, asset QA, export, game optimisation) on RoVibe's headless Blender.",
+  "version": "1.0.0",
+  "author": { "name": "RoVibe" },
+  "license": "MIT"
+}

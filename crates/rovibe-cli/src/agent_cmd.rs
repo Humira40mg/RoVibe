@@ -88,6 +88,9 @@ pub enum AgentCmd {
     },
     /// RoVibe's sub-agent definitions (checker, playtester, 3D artist, audio) as `--agents` JSON.
     Subagents,
+    /// Writes RoVibe's bundled skills plugin if needed and prints its folder and skills (for
+    /// `claude --plugin-dir <folder>` in your own sessions).
+    Skills,
 }
 
 #[derive(Subcommand)]
@@ -322,6 +325,26 @@ pub fn agent_cmd(c: AgentCmd, json: bool) -> anyhow::Result<()> {
             Ok(())
         }
         AgentCmd::Subagents => print_json(&agents::subagents_json()),
+        AgentCmd::Skills => {
+            let dir = rovibe_core::skillpack::ensure(&ctx.paths)?;
+            let skills = rovibe_core::skillpack::skills();
+            if json {
+                return print_json(&json!({
+                    "plugin": rovibe_core::skillpack::PLUGIN_NAME,
+                    "dir": dir,
+                    "skills": skills,
+                    "loaded_by_agents": ctx.config.agents.skills,
+                }));
+            }
+            println!("{}", dir.display());
+            for s in skills {
+                println!("  {}:{s}", rovibe_core::skillpack::PLUGIN_NAME);
+            }
+            if !ctx.config.agents.skills {
+                println!("(agents.skills = false: agents do not load them)");
+            }
+            Ok(())
+        }
         AgentCmd::Hook { .. } => unreachable!(),
     }
 }
