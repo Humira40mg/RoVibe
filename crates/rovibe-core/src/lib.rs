@@ -18,6 +18,7 @@ pub mod mcp_setup;
 pub mod memory;
 pub mod memscan;
 pub mod paths;
+pub mod place_build;
 pub mod place_import;
 pub mod places;
 pub mod previews;

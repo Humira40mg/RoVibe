@@ -62,6 +62,7 @@ RoVibe talks to Studio through the Studio MCP server: `[studio] studio_mcp` in t
 launcher = ["flatpak", "run", "--branch=stable", "--arch=x86_64", "--command=tuxblox", "--file-forwarding", "net.tuxblox.TuxBlox"]
 process_match = "RobloxStudioBeta.exe"   # program name of Studio's processes
 open_timeout_s = 120
+rojo = "rojo"          # used to put the game's code into the place before each upload (PUBLISH.md)
 ```
 
 With `--file-forwarding` (as in TuxBlox's own `.desktop` files), RoVibe passes the world as `@@ <path> @@`, so the
@@ -79,7 +80,9 @@ rovibe game import-place ~/Downloads/old-game.rbxl --name "Old Game"
 
 - Scripts under ServerScriptService, ReplicatedStorage, ReplicatedFirst, ServerStorage, StarterPlayerScripts and
   StarterCharacterScripts become a Rojo project in Luau (`code/src/…`, `default.project.json`).
-- Everything else stays in `worlds/world.rbxl`, which Rojo syncs the code onto. Scripts that cannot be files
+- Everything else stays in `worlds/world.rbxl`, which Rojo syncs the code onto. That file has no code of its own:
+  uploads (`publish_saved`, Publish to players) always send it with the code merged back in, and refuse a place
+  without scripts (see [PUBLISH.md](PUBLISH.md#what-is-sent-the-world-with-its-code)). Scripts that cannot be files
   safely (inside parts or models, with attributes or tags, with duplicate names…) stay in the world and are listed
   in `code/IMPORT.md`.
 - The original file is copied read-only to `worlds/backups/original-<date>.rbxl` and never modified.

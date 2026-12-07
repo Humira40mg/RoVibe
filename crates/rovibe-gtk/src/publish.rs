@@ -1,6 +1,8 @@
 //! Publishing to players (plan §8): only here, in the window, by you.
 //!
-//! The dialog shows what will be published and asks for one confirmation, backs the world up, then sends it as
+//! The dialog shows what will be published (the world with the game's code merged in,
+//! `rovibe_core::place_build`; a place without scripts is never sent) and asks for one confirmation, backs the
+//! world up, then sends it as
 //! a Published version with the same `agent-save` key agents use for Saved versions (Roblox's place publishing
 //! endpoint, `versionType=Published`, needs only `universe-places:write`). This crate is the only one that can
 //! ask for a Published version; the `rovibe` binary (CLI, MCP, gateway) does not link it.
@@ -12,9 +14,10 @@ use std::time::Duration;
 use adw::prelude::*;
 use anyhow::{Context, bail};
 use gtk::{gio, glib};
-use rovibe_core::Config;
 use rovibe_core::games::{self, Game};
+use rovibe_core::place_build::{self, Prepared};
 use rovibe_core::places;
+use rovibe_core::{Config, Paths};
 
 use crate::dialogs::Shared;
 
@@ -83,7 +86,12 @@ pub(crate) fn send_published(
         .with_context(|| format!("unexpected answer from Roblox: {text}"))
 }
 
-fn publish_live(cfg: &Config, g: &Game, key: &str) -> anyhow::Result<i64> {
+fn publish_live(
+    paths: &Paths,
+    cfg: &Config,
+    g: &Game,
+    key: &str,
+) -> anyhow::Result<(i64, Prepared)> {
     let place = g.place_id.context("the game has no place id")?;
     let universe = match g.universe_id {
         Some(u) => u,
@@ -91,8 +99,46 @@ fn publish_live(cfg: &Config, g: &Game, key: &str) -> anyhow::Result<i64> {
             places::universe_of(place)?.context("Roblox does not know this place's experience")?
         }
     };
-    let (file, _) = places::place_file(cfg, g, None)?;
-    send_published(&rovibe_core::stats::api_base(), universe, place, &file, key)
+    // Assembled again (reused when nothing changed since the dialog opened).
+    let p = place_build::prepare(paths, cfg, g, None)?;
+    let v = send_published(
+        &rovibe_core::stats::api_base(),
+        universe,
+        place,
+        &p.file,
+        key,
+    )?;
+    Ok((v, p))
+}
+
+/// One line on what will be sent.
+fn describe(p: &Prepared) -> String {
+    let age = std::fs::metadata(&p.world)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| crate::app::ago(d.as_secs() as i64))
+        .unwrap_or_default();
+    match &p.code {
+        Some(code) => format!(
+            "{} (world saved {age}) + code {} · {} scripts · {:.1} MB{}",
+            p.world.display(),
+            code.parent().unwrap_or(code).display(),
+            p.scripts,
+            p.size_bytes as f64 / 1048576.0,
+            if p.reused {
+                " · unchanged since the last upload"
+            } else {
+                ""
+            }
+        ),
+        None => format!(
+            "{} · saved {age} · {} scripts · {:.1} MB",
+            p.file.display(),
+            p.scripts,
+            p.size_bytes as f64 / 1048576.0
+        ),
+    }
 }
 
 fn row(title: &str, subtitle: &str) -> adw::ActionRow {
@@ -112,6 +158,7 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
     let info = adw::PreferencesGroup::builder()
         .description("Players get this version as soon as Roblox has it: press Publish to confirm. Agents can only upload Saved versions; this is the only place in RoVibe that publishes.")
         .build();
+    // Checked before anything is sent: the world must exist; its code is merged in below.
     let file = places::place_file(&cfg, &g, None);
     info.add(&row(
         "Place",
@@ -119,25 +166,14 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
             .map(|p| p.to_string())
             .unwrap_or_else(|| "no place id: set it in the game first".into()),
     ));
-    info.add(&row(
+    let file_row = row(
         "File",
         &match &file {
-            Ok((f, size)) => {
-                let age = std::fs::metadata(f)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| crate::app::ago(d.as_secs() as i64))
-                    .unwrap_or_default();
-                format!(
-                    "{} · {:.1} MB · saved {age}",
-                    f.display(),
-                    *size as f64 / 1048576.0
-                )
-            }
+            Ok((f, _)) => format!("{} · adding the game's code…", f.display()),
             Err(e) => format!("{e:#}"),
         },
-    ));
+    );
+    info.add(&file_row);
     let studio_open: bool = ctx
         .borrow()
         .db
@@ -208,7 +244,36 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
     ));
     d.set_child(Some(&view));
 
-    ok.set_sensitive(file.is_ok() && g.place_id.is_some() && key.is_some());
+    let ready = file.is_ok() && g.place_id.is_some() && key.is_some();
+    ok.set_sensitive(false);
+    if file.is_ok() {
+        // Merging the code can take a second or two (rojo build): off the main thread.
+        let (paths, cfg, g, ok, file_row, err) = (
+            paths.clone(),
+            cfg.clone(),
+            g.clone(),
+            ok.clone(),
+            file_row.clone(),
+            err.clone(),
+        );
+        glib::spawn_future_local(async move {
+            let r = gio::spawn_blocking(move || place_build::prepare(&paths, &cfg, &g, None))
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("the build thread stopped")));
+            match r {
+                Ok(p) => {
+                    file_row.set_subtitle(&describe(&p));
+                    ok.set_sensitive(ready);
+                }
+                Err(e) => {
+                    file_row.set_subtitle("cannot be sent (below)");
+                    file_row.add_css_class("error");
+                    err.set_text(&format!("{e:#}"));
+                    err.set_visible(true);
+                }
+            }
+        });
+    }
     let Some(key) = key else {
         d.present(Some(parent));
         return;
@@ -225,7 +290,7 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
             let c = ctx.borrow();
             rovibe_core::worlds::backup(&c.db, &c.config, &g, rovibe_core::util::now())
         };
-        let (cfg, g2) = (cfg.clone(), g.clone());
+        let (paths, cfg, g2) = (paths.clone(), cfg.clone(), g.clone());
         let (ctx, g, toast, dd, b, err, spinner) = (
             ctx.clone(),
             g.clone(),
@@ -236,14 +301,20 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
             spinner.clone(),
         );
         glib::spawn_future_local(async move {
-            let r = gio::spawn_blocking(move || publish_live(&cfg, &g2, &key))
+            let r = gio::spawn_blocking(move || publish_live(&paths, &cfg, &g2, &key))
                 .await
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("the upload thread stopped")));
             spinner.stop();
             let c = ctx.borrow();
             match r {
-                Ok(version) => {
-                    let mut detail = serde_json::json!({ "version": version, "key": KEY });
+                Ok((version, p)) => {
+                    let mut detail = serde_json::json!({
+                        "version": version,
+                        "key": KEY,
+                        "file": p.file,
+                        "scripts": p.scripts,
+                        "code": p.code,
+                    });
                     if let Ok(bk) = &backup {
                         detail["backup"] = serde_json::json!(bk.path);
                     }

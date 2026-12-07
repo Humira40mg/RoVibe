@@ -33,7 +33,7 @@ const CODE_ROOTS: [(&str, &[&str]); 6] = [
     ),
 ];
 
-const SCRIPT_CLASSES: [&str; 3] = ["Script", "LocalScript", "ModuleScript"];
+pub(crate) const SCRIPT_CLASSES: [&str; 3] = ["Script", "LocalScript", "ModuleScript"];
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct LeftInWorld {
@@ -73,7 +73,7 @@ pub fn read_place(path: &Path) -> anyhow::Result<WeakDom> {
     }
 }
 
-fn write_place(dom: &WeakDom, path: &Path) -> anyhow::Result<()> {
+pub(crate) fn write_place(dom: &WeakDom, path: &Path) -> anyhow::Result<()> {
     let f = std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?;
     let w = std::io::BufWriter::new(f);
     let top = dom.root().children().to_vec();
@@ -85,7 +85,7 @@ fn write_place(dom: &WeakDom, path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn is_script(i: &Instance) -> bool {
+pub(crate) fn is_script(i: &Instance) -> bool {
     SCRIPT_CLASSES.contains(&i.class.as_str())
 }
 
@@ -488,7 +488,8 @@ fn report_markdown(r: &ImportReport, code_dir: &Path) -> String {
     );
     s += &format!(
         "- {} scripts extracted into `src/` (Luau, Rojo layout).\n- World without them: `{}` — \
-         open it in Studio and run `rojo serve` to sync the code onto it.\n\n",
+         open it in Studio and run `rojo serve` to sync the code onto it. Uploads from RoVibe put the code \
+         back in themselves (`rojo build`, merged onto the world); never upload this file by other means.\n\n",
         r.scripts_extracted,
         r.world.display()
     );

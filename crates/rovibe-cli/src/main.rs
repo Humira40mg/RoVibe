@@ -76,8 +76,8 @@ enum Cmd {
     /// Optional local push-to-talk (whisper.cpp): check the setup, record, transcribe.
     #[command(subcommand)]
     Voice(VoiceCmd),
-    /// Upload the game's world (or --file) to Roblox as a Saved version: stored, openable in Studio, never
-    /// given to players. Publishing to players is only done by you, in the window (Ctrl+Shift+P).
+    /// Upload the game's world with its code merged in (or --file) to Roblox as a Saved version, refused
+    /// without any script: stored, openable in Studio, never given to players. Publishing to players is only done by you, in the window (Ctrl+Shift+P).
     PublishSaved {
         #[arg(long)]
         game: String,
@@ -340,11 +340,20 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                     if json {
                         return print_json(&u);
                     }
+                    if let Some(code) = &u.code {
+                        println!(
+                            "{} + code {}{}",
+                            u.world.display(),
+                            code.display(),
+                            if u.reused { " (unchanged, reused)" } else { "" }
+                        );
+                    }
                     println!(
-                        "{} → place {}: saved version {} ({:.1} MB), not published",
+                        "{} → place {}: saved version {} ({} scripts, {:.1} MB), not published",
                         u.file.display(),
                         u.place_id,
                         u.version.as_deref().unwrap_or("?"),
+                        u.scripts,
                         u.size_bytes as f64 / 1048576.0
                     );
                     Ok(())

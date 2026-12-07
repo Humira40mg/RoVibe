@@ -207,8 +207,8 @@ fn publish_saved_sends_a_saved_version() {
     let home = tempfile::tempdir().unwrap();
     let root_dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(root_dir.path().join("Boat Race")).unwrap();
-    let world = root_dir.path().join("world.rbxl");
-    std::fs::write(&world, b"<roblox!binary place>").unwrap();
+    let world = root_dir.path().join("world.rbxlx");
+    std::fs::write(&world, place_xml("Main", "print('boat')")).unwrap();
     let run = |args: &[&str], key: Option<&str>| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_rovibe"));
         c.env("ROVIBE_HOME", home.path())
@@ -267,8 +267,9 @@ fn publish_saved_sends_a_saved_version() {
     let body = String::from_utf8_lossy(&reqs[0].3);
     assert!(body.contains(r#""published":false"#), "{body}");
     assert!(!body.contains(r#""published":true"#));
-    assert!(body.contains(r#""assetType":"Place""#) && body.contains("<roblox!binary place>"));
-    assert!(body.contains("application/octet-stream"));
+    assert!(body.contains(r#""assetType":"Place""#) && body.contains("print('boat')"));
+    assert!(body.contains("application/xml"));
+    assert_eq!(v["scripts"], 1);
     assert_eq!(reqs[1].1, "/assets/v1/operations/op-1");
 
     // Recorded in the journal, never as a publish.
@@ -291,4 +292,166 @@ fn publish_saved_sends_a_saved_version() {
     );
     assert!(!ok && err.contains("not a place file"), "{err}");
     assert_eq!(seen.lock().unwrap().len(), n);
+
+    // A place without any script: refused before anything is sent.
+    let empty = root_dir.path().join("empty.rbxlx");
+    std::fs::write(
+        &empty,
+        r#"<roblox version="4"><Item class="Workspace" referent="A"><Properties><string name="Name">Workspace</string></Properties></Item></roblox>"#,
+    )
+    .unwrap();
+    let (ok, _, err) = run(
+        &[
+            "publish-saved",
+            "--game",
+            "boat-race",
+            "--file",
+            empty.to_str().unwrap(),
+        ],
+        Some(KEY),
+    );
+    assert!(!ok && err.contains("has no scripts"), "{err}");
+    assert_eq!(seen.lock().unwrap().len(), n);
+}
+
+/// A place with one script in ServerScriptService and a part in Workspace.
+fn place_xml(name: &str, source: &str) -> String {
+    format!(
+        r#"<roblox version="4">
+  <Item class="ServerScriptService" referent="RBX1">
+    <Properties><string name="Name">ServerScriptService</string></Properties>
+    <Item class="Script" referent="RBX2">
+      <Properties>
+        <string name="Name">{name}</string>
+        <ProtectedString name="Source"><![CDATA[{source}]]></ProtectedString>
+      </Properties>
+    </Item>
+  </Item>
+  <Item class="Workspace" referent="RBX3">
+    <Properties><string name="Name">Workspace</string></Properties>
+    <Item class="Part" referent="RBX4">
+      <Properties><string name="Name">Lava</string></Properties>
+    </Item>
+  </Item>
+</roblox>"#
+    )
+}
+
+/// An imported place keeps its code in code/src and a world without it: every upload puts the code back
+/// (rojo build, here a stand-in that writes Main from code/src), and reuses the result while nothing changed.
+#[cfg(unix)]
+#[test]
+fn imported_place_uploads_with_its_code() {
+    use std::os::unix::fs::PermissionsExt;
+    let (base, seen) = fake_assets();
+    let home = tempfile::tempdir().unwrap();
+    let root_dir = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let rojo = bin.path().join("rojo");
+    std::fs::write(
+        &rojo,
+        r#"#!/bin/sh
+# rojo build <project> --output <out>
+[ "$1" = build ] && [ "$3" = --output ] || exit 2
+src=$(cat "$(dirname "$2")/src/ServerScriptService/Main.server.luau") || exit 1
+cat > "$4" <<END
+<roblox version="4"><Item class="ServerScriptService" referent="A"><Properties><string name="Name">ServerScriptService</string></Properties><Item class="Script" referent="B"><Properties><string name="Name">Main</string><ProtectedString name="Source"><![CDATA[$src]]></ProtectedString></Properties></Item></Item></roblox>
+END
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&rojo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let run = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_rovibe"));
+        c.env("ROVIBE_HOME", home.path())
+            .env("ROVIBE_NO_TIMERS", "1")
+            .env("ROVIBE_ROBLOX_API", &base)
+            .env("ROVIBE_KEY_AGENT_SAVE", KEY)
+            .env("PATH", &path)
+            .env_remove("ROVIBE_AGENT_LABEL");
+        for v in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+        ] {
+            c.env_remove(v);
+        }
+        let out = c.args(args).stdin(Stdio::null()).output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        )
+    };
+    let r = root_dir.path().to_str().unwrap();
+    assert!(run(&["env", "add", "main", r]).0);
+    let place = root_dir.path().join("legacy.rbxlx");
+    std::fs::write(&place, place_xml("Main", "print('hello')")).unwrap();
+    let (ok, _, err) = run(&[
+        "game",
+        "import-place",
+        place.to_str().unwrap(),
+        "--name",
+        "Old Obby",
+    ]);
+    assert!(ok, "{err}");
+    let (ok, _, err) = run(&["game", "edit", "old-obby", "--place", "777"]);
+    assert!(ok, "{err}");
+    let code = root_dir.path().join("Old Obby/code");
+    assert!(code.join("default.project.json").exists());
+
+    let send = || {
+        let (ok, out, err) = run(&["publish-saved", "--game", "old-obby", "--json"]);
+        assert!(ok, "{err}");
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let reqs = seen.lock().unwrap();
+        let patch = reqs.iter().rev().find(|r| r.0 == "PATCH").unwrap();
+        (v, String::from_utf8_lossy(&patch.3).to_string())
+    };
+    let (v, body) = send();
+    assert_eq!(v["scripts"], 1, "{v}");
+    assert_eq!(v["reused"], false);
+    assert!(
+        v["code"]
+            .as_str()
+            .unwrap()
+            .ends_with("default.project.json")
+    );
+    assert!(body.contains("print('hello')"), "the code is in the upload");
+    assert!(body.contains("Lava"), "and so is the world");
+    let worlds = root_dir.path().join("Old Obby/worlds");
+    for e in std::fs::read_dir(&worlds).unwrap().flatten() {
+        if e.path().is_file() {
+            let w = std::fs::read(e.path()).unwrap();
+            assert!(
+                !String::from_utf8_lossy(&w).contains("print('hello')"),
+                "the world file itself is left as it is"
+            );
+        }
+    }
+
+    // Same game, nothing changed: the assembled place is reused, not rebuilt (no Rojo needed).
+    std::fs::remove_file(&rojo).unwrap();
+    let (v, body) = send();
+    assert_eq!(v["reused"], true, "{v}");
+    assert!(body.contains("print('hello')"));
+
+    // The code changed: rebuilt, which needs Rojo; without it nothing is sent.
+    std::fs::write(
+        code.join("src/ServerScriptService/Main.server.luau"),
+        "print('changed!')",
+    )
+    .unwrap();
+    let n = seen.lock().unwrap().len();
+    let (ok, _, err) = run(&["publish-saved", "--game", "old-obby"]);
+    assert!(!ok && err.contains("Rojo"), "{err}");
+    assert_eq!(seen.lock().unwrap().len(), n, "nothing sent");
 }

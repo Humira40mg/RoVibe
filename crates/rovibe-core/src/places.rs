@@ -41,6 +41,14 @@ pub struct Uploaded {
     pub place_id: i64,
     pub file: PathBuf,
     pub size_bytes: u64,
+    /// Scripts in the uploaded place.
+    pub scripts: usize,
+    /// The Rojo project merged into the world before sending (see [`crate::place_build`]).
+    pub code: Option<PathBuf>,
+    /// The world file, when `file` is the world with its code merged in.
+    pub world: PathBuf,
+    /// The merged place was reused (neither the world nor the code changed since the last upload).
+    pub reused: bool,
     /// The new version number (`revisionId`), when Roblox gives it.
     pub version: Option<String>,
     pub published: bool,
@@ -85,8 +93,10 @@ pub fn request_json<K: VersionKind>(place_id: i64) -> String {
         .to_string()
 }
 
-/// Uploads `file` as a new version of the game's place, of kind `K`, with `key`.
+/// Uploads `file` (default: the world with the game's code merged in, [`crate::place_build::prepare`])
+/// as a new version of the game's place, of kind `K`, with `key`. A place without scripts is refused.
 pub fn upload<K: VersionKind>(
+    paths: &crate::Paths,
     cfg: &Config,
     g: &Game,
     file: Option<&Path>,
@@ -98,7 +108,8 @@ pub fn upload<K: VersionKind>(
             g.name, g.slug
         )
     })?;
-    let (file, size) = place_file(cfg, g, file)?;
+    let prepared = crate::place_build::prepare(paths, cfg, g, file)?;
+    let file = prepared.file.clone();
     let mut body = std::fs::read(&file)?;
     let xml = file
         .extension()
@@ -182,7 +193,11 @@ pub fn upload<K: VersionKind>(
         game: g.slug.clone(),
         place_id,
         file,
-        size_bytes: size,
+        size_bytes: prepared.size_bytes,
+        scripts: prepared.scripts,
+        code: prepared.code,
+        world: prepared.world,
+        reused: prepared.reused,
         version,
         published: res["isPublished"].as_bool().unwrap_or(K::PUBLISHED),
     })
@@ -200,7 +215,7 @@ pub fn publish_saved(
          universe-places system (write) for this experience, then `rovibe stats key set agent-save` \
          or the window's menu › API keys…"
     })?;
-    upload::<Saved>(cfg, g, file, &key)
+    upload::<Saved>(paths, cfg, g, file, &key)
 }
 
 /// The place id in a Roblox link (`https://www.roblox.com/games/123/Name`, `…/games/start?placeId=123`,

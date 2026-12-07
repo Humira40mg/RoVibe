@@ -369,6 +369,8 @@ pub struct StudioSettings {
     /// When unset, RoVibe tries `~/.tuxblox/studio-mcp`, then `roblox-studio-mcp` on the PATH.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub studio_mcp: Option<String>,
+    /// Rojo, which builds the game's code (its `default.project.json`) into the place before an upload.
+    pub rojo: String,
     /// Program name of Studio's processes (matched against whole arguments, by file name); used to close
     /// Studio when a lock expires.
     pub process_match: String,
@@ -397,6 +399,7 @@ impl Default for StudioSettings {
             .map(String::from)
             .to_vec(),
             studio_mcp: None,
+            rojo: "rojo".into(),
             process_match: "RobloxStudioBeta.exe".into(),
             open_timeout_s: 120,
             backups_keep: 10,
