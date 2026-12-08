@@ -237,6 +237,12 @@ impl Turn {
                 c.env_remove(&k);
             }
         }
+        // The answer is for the bot: when the bot stops, the turn stops too.
+        // SAFETY: die_with_parent only calls prctl.
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            c.pre_exec(die_with_parent);
+        }
         c.args(&args)
             .current_dir(dir(paths))
             .stdin(Stdio::piped())
@@ -491,117 +497,54 @@ pub fn flush(
 }
 
 // ---------------------------------------------------------------------------------------------
-// The bot's systemd user service
+// The bot process: the window runs it while it is open (`rovibe discord run --window <pid>`)
 
-pub const UNIT: &str = "rovibe-discord.service";
-
-fn unit_file() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| crate::util::home_dir().join(".config"))
-        .join("systemd/user")
-        .join(UNIT)
+/// Takes the bot's lock: only one bot runs at a time. `None`: another one holds it. The lock goes
+/// with the returned file (closed when the process ends, however it ends).
+pub fn lock_bot(paths: &Paths) -> anyhow::Result<Option<std::fs::File>> {
+    use std::os::unix::io::AsRawFd;
+    let d = dir(paths);
+    std::fs::create_dir_all(&d)?;
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(d.join("bot.lock"))?;
+    // SAFETY: flock on a file descriptor we own.
+    let r = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    Ok((r == 0).then_some(f))
 }
 
-/// The unit's text. The PATH of whoever installs it goes in, since `claude` must be found and the
-/// systemd user manager's own PATH is minimal.
-pub fn unit_text(rovibe: &Path) -> String {
-    let mut path: Vec<String> = std::env::var("PATH")
-        .unwrap_or_default()
-        .split(':')
-        .filter(|p| !p.is_empty())
-        .map(String::from)
-        .collect();
-    let home = crate::util::home_dir();
-    for extra in [
-        ".local/bin",
-        ".claude/local",
-        ".npm-global/bin",
-        ".cargo/bin",
-    ] {
-        let p = home.join(extra).to_string_lossy().into_owned();
-        if !path.contains(&p) {
-            path.push(p);
-        }
-    }
-    for sys in ["/usr/local/bin", "/usr/bin", "/bin"] {
-        if !path.iter().any(|p| p == sys) {
-            path.push(sys.into());
-        }
-    }
-    let q = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
-    let mut env = format!("Environment={}\n", q(&format!("PATH={}", path.join(":"))));
-    if let Ok(h) = std::env::var("ROVIBE_HOME") {
-        if !h.is_empty() {
-            env.push_str(&format!("Environment={}\n", q(&format!("ROVIBE_HOME={h}"))));
-        }
-    }
-    format!(
-        "# Written by RoVibe (Discord bot). Turn it off in RoVibe, or: rovibe discord disable\n\
-         [Unit]\n\
-         Description=RoVibe Discord bot\n\
-         After=network-online.target\n\
-         Wants=network-online.target\n\n\
-         [Service]\n\
-         ExecStart={} discord run\n\
-         {env}\
-         Restart=on-failure\n\
-         RestartSec=15\n\n\
-         [Install]\n\
-         WantedBy=default.target\n",
-        q(&rovibe.to_string_lossy())
-    )
+/// Whether a process still exists.
+pub fn alive(pid: u32) -> bool {
+    pid > 0 && Path::new(&format!("/proc/{pid}")).exists()
 }
 
-fn systemctl(args: &[&str]) -> anyhow::Result<String> {
-    let out = Command::new("systemctl")
-        .arg("--user")
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .context("running systemctl --user")?;
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    anyhow::ensure!(
-        out.status.success() || args.first() == Some(&"is-active"),
-        "systemctl --user {}: {}",
-        args.join(" "),
-        text.trim()
-    );
-    Ok(text.trim().to_string())
+/// What the running bot reported, when a bot is running (its process is alive and is a bot).
+pub fn running_bot(paths: &Paths) -> Option<BotStatus> {
+    let s = read_status(paths)?;
+    let cmd = std::fs::read(format!("/proc/{}/cmdline", s.pid)).ok()?;
+    let cmd = String::from_utf8_lossy(&cmd);
+    (cmd.contains("discord") && cmd.contains("run")).then_some(s)
 }
 
-/// Installs and (re)starts the service; it starts again with the session.
-pub fn service_enable(rovibe: &Path) -> anyhow::Result<()> {
-    let f = unit_file();
-    std::fs::create_dir_all(f.parent().context("no systemd folder")?)?;
-    crate::util::write_atomic(&f, unit_text(rovibe).as_bytes())?;
-    systemctl(&["daemon-reload"])?;
-    systemctl(&["enable", UNIT])?;
-    systemctl(&["restart", UNIT])?;
-    Ok(())
-}
-
-/// Stops the service and keeps it from starting again (the unit file is removed).
-pub fn service_disable() -> anyhow::Result<()> {
-    let f = unit_file();
-    if f.exists() {
-        let _ = systemctl(&["disable", "--now", UNIT]);
-        std::fs::remove_file(&f)?;
-        let _ = systemctl(&["daemon-reload"]);
+/// Asks the kernel to end this child when its parent ends (call in `pre_exec`).
+pub fn die_with_parent() -> std::io::Result<()> {
+    // SAFETY: prctl with constant arguments, async-signal-safe.
+    let r = unsafe {
+        libc::prctl(
+            libc::PR_SET_PDEATHSIG,
+            libc::SIGTERM as libc::c_ulong,
+            0,
+            0,
+            0,
+        )
+    };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
     }
-    Ok(())
-}
-
-/// `active`, `inactive`, `failed`… or `not installed`.
-pub fn service_state() -> String {
-    if !unit_file().exists() {
-        return "not installed".into();
-    }
-    systemctl(&["is-active", UNIT]).unwrap_or_else(|_| "unknown".into())
 }
 
 /// What the running bot last reported (`status.json`): connected, its name, the last error.
@@ -735,10 +678,15 @@ mod tests {
     }
 
     #[test]
-    fn unit_names_the_program_and_path() {
-        let u = unit_text(Path::new("/home/me/.local/bin/rovibe"));
-        assert!(u.contains("ExecStart=\"/home/me/.local/bin/rovibe\" discord run"));
-        assert!(u.contains("Environment=\"PATH="));
-        assert!(u.contains("WantedBy=default.target"));
+    fn one_bot_at_a_time() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = Paths::under(d.path());
+        let first = lock_bot(&paths).unwrap();
+        assert!(first.is_some());
+        assert!(lock_bot(&paths).unwrap().is_none());
+        drop(first);
+        assert!(lock_bot(&paths).unwrap().is_some());
+        assert!(alive(std::process::id()));
+        assert!(!alive(0));
     }
 }

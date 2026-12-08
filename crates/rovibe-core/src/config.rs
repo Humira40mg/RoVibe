@@ -781,7 +781,7 @@ impl RobloxSettings {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct DiscordSettings {
-    /// Run the bot (as the `rovibe-discord` systemd user service, so it keeps running without the window).
+    /// Run the bot while RoVibe's window is open (it starts and stops with the window).
     pub enabled: bool,
     /// The only Discord user the bot listens to (Developer Mode › right-click your name › Copy User ID).
     pub owner_id: String,

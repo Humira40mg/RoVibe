@@ -514,6 +514,8 @@ impl App {
         }
         a.stats.maybe_auto_fetch();
         crate::blender_page::autostart(&a.ctx);
+        // The Discord bot runs while the window is open (docs/DISCORD.md).
+        crate::discord::start_if_enabled(&a.ctx);
         if let Ok(f) = std::env::var("ROVIBE_BLENDER_VIEW") {
             a.stack.set_visible_child_name("blender");
             a.blender.view_file(f.into());
