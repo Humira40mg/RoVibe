@@ -27,6 +27,8 @@ rules and the Blender manual.
 - **Looking at it** ("MCP `look`" below): `mcp__rovibe__blender_render` (views `iso`, `front`, `right`, `top`,
   `iso_back`, or `yaw`/`pitch`; `engine: "workbench"` for a quick solid look). The images come back to you and
   the user sees them on RoVibe's Blender page. `blender_scene` lists objects with dimensions and polygons.
+  Images you make another way (a `review_shots` sheet, a baked texture) go on the same page with
+  `mcp__rovibe__blender_show`.
 - **Files in and out**: `blender_import` (a file or `asset_id` of the library), `blender_export` (.glb/.fbx/
   .obj/.blend). The export script here also works through `blender_run` with an absolute `out` path.
 - **Headless CLI** (`run_in_blender.py`) starts a separate Blender: use it only for a `.blend` file of your own

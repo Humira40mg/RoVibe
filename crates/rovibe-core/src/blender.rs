@@ -421,6 +421,72 @@ pub fn view_file(
     render(cfg, paths, LIBRARY_SCENE, views, None, None, None)
 }
 
+/// Largest side of an image `show` puts on the page (bigger ones are scaled down for it).
+const SHOW_MAX: u32 = 2048;
+
+/// Puts images an agent made outside the 3D scene (VFX textures and flipbooks, QA contact sheets) on the
+/// window's Blender page, in `scene`'s history next to its renders. Needs no running Blender. Transparent
+/// images are laid on a dark grey, as particles are seen in a game, so white-on-transparent textures show.
+/// `label` names them on the page (default: each file's name).
+pub fn show(
+    paths: &Paths,
+    scene: &str,
+    files: &[PathBuf],
+    label: Option<&str>,
+) -> anyhow::Result<Vec<Render>> {
+    anyhow::ensure!(!files.is_empty(), "give at least one image");
+    let folder = renders_dir(paths).join(safe_name(scene));
+    std::fs::create_dir_all(&folder)?;
+    let start = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let mut out = Vec::new();
+    for (i, f) in files.iter().enumerate() {
+        let img = image::ImageReader::open(f)
+            .with_context(|| format!("{}", f.display()))?
+            .with_guessed_format()?
+            .decode()
+            .with_context(|| format!("{} is not an image RoVibe reads", f.display()))?;
+        let mut img = img.to_rgba8();
+        if img.width().max(img.height()) > SHOW_MAX {
+            img = image::DynamicImage::ImageRgba8(img)
+                .resize(SHOW_MAX, SHOW_MAX, image::imageops::FilterType::Triangle)
+                .to_rgba8();
+        }
+        if img.pixels().any(|p| p[3] < 255) {
+            let mut bg = image::RgbaImage::from_pixel(
+                img.width(),
+                img.height(),
+                image::Rgba([40, 40, 44, 255]),
+            );
+            image::imageops::overlay(&mut bg, &img, 0, 0);
+            img = bg;
+        }
+        let stem = f
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "image".into());
+        let name = match label {
+            Some(l) if files.len() == 1 => l.to_string(),
+            Some(l) => format!("{l} {stem}"),
+            None => stem,
+        };
+        let name = safe_name(&name);
+        // Files sort by modification time; distinct names keep every image of one call.
+        let file = folder.join(format!("{}-{name}.png", start + i as u128));
+        let tmp = file.with_extension("png.tmp");
+        img.save_with_format(&tmp, image::ImageFormat::Png)?;
+        std::fs::rename(&tmp, &file)?;
+        out.push(Render {
+            file,
+            view: name,
+            engine: "image".into(),
+        });
+    }
+    Ok(out)
+}
+
 /// A scene's renders, newest first.
 pub fn renders_of(paths: &Paths, scene: &str) -> Vec<(PathBuf, std::time::SystemTime)> {
     let d = renders_dir(paths).join(safe_name(scene));
@@ -464,6 +530,36 @@ pub fn prune_renders(paths: &Paths, keep: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn show_puts_images_on_the_page() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = Paths::under(d.path());
+        // A white blob on transparency, as VFX textures are, and an opaque sheet.
+        let mut tex = image::RgbaImage::new(8, 8);
+        tex.put_pixel(4, 4, image::Rgba([255, 255, 255, 255]));
+        let tex_file = d.path().join("puff.flipbook.png");
+        tex.save(&tex_file).unwrap();
+        let sheet_file = d.path().join("sheet.jpg");
+        image::RgbImage::from_pixel(4, 4, image::Rgb([10, 200, 10]))
+            .save(&sheet_file)
+            .unwrap();
+
+        let r = show(&paths, "boat-1", &[tex_file, sheet_file], None).unwrap();
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].view, "puff.flipbook");
+        assert_eq!(r[1].view, "sheet");
+        assert_eq!(renders_of(&paths, "boat-1").len(), 2);
+        // Transparency laid on grey: the background is opaque, the blob still white.
+        let shown = image::open(&r[0].file).unwrap().to_rgba8();
+        assert_eq!(shown.get_pixel(0, 0)[3], 255);
+        assert_eq!(shown.get_pixel(4, 4), &image::Rgba([255, 255, 255, 255]));
+
+        let r = show(&paths, "boat-1", &[r[1].file.clone()], Some("QA sheet")).unwrap();
+        assert_eq!(r[0].view, "QA_sheet");
+        assert!(show(&paths, "boat-1", &[d.path().join("nope.png")], None).is_err());
+        assert!(show(&paths, "boat-1", &[], None).is_err());
+    }
 
     /// A fake `blender` speaking the same protocol (python3, no bpy): enough for the plumbing.
     const FAKE: &str = r#"#!/usr/bin/env python3

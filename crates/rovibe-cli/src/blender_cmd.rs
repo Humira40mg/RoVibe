@@ -63,6 +63,15 @@ pub enum BlenderCmd {
         #[arg(long = "view")]
         views: Vec<String>,
     },
+    /// Put images (VFX textures, QA sheets) on the window's Blender page, in a scene's history.
+    Show {
+        files: Vec<PathBuf>,
+        #[arg(long, default_value = CLI_SCENE)]
+        scene: String,
+        /// Name shown on the page (default: each file's name).
+        #[arg(long)]
+        label: Option<String>,
+    },
     /// Import a model file into a scene.
     Import {
         file: PathBuf,
@@ -185,6 +194,19 @@ pub fn blender_cmd(cmd: BlenderCmd, json_out: bool) -> anyhow::Result<()> {
                 (None, None) => anyhow::bail!("give --asset or --file"),
             };
             renders(blender::view_file(cfg, paths, &f, &views)?)
+        }
+        BlenderCmd::Show {
+            files,
+            scene,
+            label,
+        } => {
+            let files: Vec<PathBuf> = files
+                .iter()
+                .map(|f| util::expand_tilde(&f.to_string_lossy()))
+                .collect();
+            let r = blender::show(paths, &scene, &files, label.as_deref())?;
+            blender::prune_renders(paths, cfg.blender.keep_renders);
+            renders(r)
         }
         BlenderCmd::Import { file, scene, clear } => {
             let f = util::expand_tilde(&file.to_string_lossy());

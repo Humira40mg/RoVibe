@@ -64,6 +64,7 @@ rovibe blender view --asset 42            # a library model, as the window shows
 rovibe blender import model.glb --scene test --clear
 rovibe blender export out.glb --scene test
 rovibe blender reset --scene test
+rovibe blender show smoke.flipbook.png --scene test --label "smoke v2"   # an image on the Blender page
 ```
 
 ## Blender skills
@@ -71,6 +72,10 @@ rovibe blender reset --scene test
 Agents get four Blender skills (`blender-core`, `blender-asset-qa`, `blender-export-pipelines`,
 `blender-game-optimization`, see [ADD_AGENT.md](ADD_AGENT.md#bundled-skills)). Their scripts run inside this Blender
 through `blender_run` (each agent in its own scene), and the QA gate's looks use `blender_render`.
+
+Images an agent makes outside its 3D scene (the VFX skill's textures and flipbooks, animation contact sheets, QA
+sheets in wireframe or one colour per part) go on the same page with `blender_show`, in the agent's history.
+Transparent images are shown on a dark grey, as particles look in a game.
 
 ## MCP tools
 

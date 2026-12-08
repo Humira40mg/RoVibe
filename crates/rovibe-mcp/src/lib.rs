@@ -44,7 +44,7 @@ agent, report with agent_status when you need the user. To put your work on Robl
 Saved version of the game's world (players do not get it); you can never publish to players: tell the user it \
 is ready and they publish from RoVibe. 3D: RoVibe runs a headless Blender you can drive \
 (blender_run, blender_import, blender_export) and SEE (blender_render returns images; blender_view_asset shows \
-any 3D model of the asset library). You cannot see a 3D file by reading it: to look at a model, view it through \
+any 3D model of the asset library; blender_show puts images you made, such as VFX textures, on the same page). You cannot see a 3D file by reading it: to look at a model, view it through \
 RoVibe's Blender (the user sees the same renders on RoVibe's Blender page), instead of guessing from names or numbers. When the user \
 added an `agent-cloud` key, cloud_luau_run tests server code \
 on the real place in the cloud, cloud_event_* manage the game's events and cloud_thumbnail*/cloud_icon_set its \
@@ -209,6 +209,14 @@ pub struct BlenderRenderArgs {
     pub yaw: Option<f64>,
     /// …and elevation in degrees (0 = level, 90 = from above).
     pub pitch: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BlenderShowArgs {
+    /// Absolute paths of the images to show (PNG, JPEG, WebP, BMP, TGA).
+    pub files: Vec<String>,
+    /// A short name for them on the page (default: each file's name).
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1344,6 +1352,31 @@ sees the same renders on RoVibe's Blender page. Render after each meaningful cha
                 a.engine.as_deref(),
                 yp,
             )?;
+            rovibe_core::blender::prune_renders(&paths, cfg.blender.keep_renders);
+            Ok(r)
+        })
+        .await?;
+        render_result(&r)
+    }
+
+    #[tool(
+        description = "SHOW the user images you made outside your 3D scene: VFX textures and flipbook sheets, QA \
+contact sheets (wireframe, one colour per part), animation contact sheets. They go on RoVibe's Blender page next to \
+your renders (transparent images on a dark grey) and come back to you. For your 3D scene use blender_render."
+    )]
+    async fn blender_show(
+        &self,
+        Parameters(a): Parameters<BlenderShowArgs>,
+    ) -> Result<rmcp::model::CallToolResult, String> {
+        let (cfg, paths) = self.cfg_paths()?;
+        let scene = blender_scene_name();
+        let files: Vec<std::path::PathBuf> = a
+            .files
+            .iter()
+            .map(|f| rovibe_core::util::expand_tilde(f))
+            .collect();
+        let r = blocking(move || {
+            let r = rovibe_core::blender::show(&paths, &scene, &files, a.label.as_deref())?;
             rovibe_core::blender::prune_renders(&paths, cfg.blender.keep_renders);
             Ok(r)
         })

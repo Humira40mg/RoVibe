@@ -29,6 +29,8 @@ Adapted for RoVibe from [adnvli/vfxskill](https://github.com/adnvli/vfxskill) (M
 - Studio tools are `mcp__roblox-studio__execute_luau` (`datamodel_type: "Edit"`, `studio_id` from
   `mcp__roblox-studio__list_roblox_studios`) and `mcp__roblox-studio__screen_capture`. `execute_luau` answers
   with the script's `return` value only, never its prints.
+- Show every texture, flipbook and animation contact sheet you keep on RoVibe's Blender page with
+  `mcp__rovibe__blender_show` (absolute paths); mesh shapes with `blender_import` then `blender_render`.
 - Search the asset library (`assets_search`, kinds `vfx`, `texture`, `animation`) before drawing a texture or
   building an effect; register what you make (`assets_register`) and record uploads (`assets_mark_uploaded`).
 - **Uploads are permanent and moderated: say how many files you will upload and wait for the user's yes before

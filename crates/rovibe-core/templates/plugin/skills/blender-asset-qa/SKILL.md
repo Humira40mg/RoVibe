@@ -22,7 +22,7 @@ Never assume a generated or edited mesh is correct. Check it with numbers, then 
    Profiles: `game` (default), `render` (lenient), `print` (watertight required), `roblox` (20k tris/mesh, watertight, no n-gons, ≤4 influences).
 2. **Fix every `errors` entry** (table below), then re-run until `"pass": true`. Each warning must be either fixed or explicitly accepted, with the reason reported to the user.
 3. **Visual check, always**:
-   - RoVibe: `mcp__rovibe__blender_render` with several views (`iso`, `front`, `right`, `top`, `iso_back`). For one colour per object or wireframe, run `review_shots.run(objects=[...], out="/abs/path/sheet.png", mode="random")` (then `mode="wire"`) through `blender_run` and read the PNG.
+   - RoVibe: `mcp__rovibe__blender_render` with several views (`iso`, `front`, `right`, `top`, `iso_back`). For one colour per object or wireframe, run `review_shots.run(objects=[...], out="/abs/path/sheet.png", mode="random")` (then `mode="wire"`) through `blender_run`, then put the sheet on RoVibe's Blender page with `mcp__rovibe__blender_show` (it comes back to you as an image).
    - Headless: `scripts/review_shots.py -- --objects ... --mode random` (one color per object, which makes detached pieces obvious), then `--mode wire` for topology. Open the returned PNG.
 4. Report: tris per object, issues fixed, and remaining accepted warnings.
 

@@ -704,7 +704,7 @@ pub fn guard_hook(cfg: &Config, rovibe: &Path) -> Value {
 /// started it and pre-forks spare sessions with it, so another session could inherit it.
 /// RoVibe tools an agent may call without asking: they read, or write only to the game memory and the
 /// agent's own state. Locks, `studio_switch` and asset changes still ask (permission mode permitting).
-pub const ROVIBE_ALLOWED: [&str; 16] = [
+pub const ROVIBE_ALLOWED: [&str; 17] = [
     "game_list",
     "game_show",
     "lock_status",
@@ -718,6 +718,7 @@ pub const ROVIBE_ALLOWED: [&str; 16] = [
     "stats_summary",
     "blender_scene",
     "blender_render",
+    "blender_show",
     "blender_view_asset",
     "blender_import",
     "blender_reset",
@@ -921,7 +922,8 @@ fn brief(g: &Game, name: &str) -> String {
          and record what you built, where and why (memory_write) when you finish. To see a 3D model \
          (an asset of the library or what you built), use RoVibe's shared headless Blender: blender_view_asset \
          for a library asset, blender_run then blender_render for your own scene; the images come back to you \
-         and the user sees them on RoVibe's Blender page. Call the tool mcp__rovibe__agent_status (state waiting + note) when you are blocked on something only the \
+         and the user sees them on RoVibe's Blender page. Put images you make another way (VFX textures, flipbooks, \
+         contact sheets) on that page with blender_show. Call the tool mcp__rovibe__agent_status (state waiting + note) when you are blocked on something only the \
          user can do. Never publish to players.",
         g.name, g.slug
     )

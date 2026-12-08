@@ -33,6 +33,10 @@ absolute path in commands.
   config if it names another). The command-line job below is preferred: it runs its own background Blender
   and leaves RoVibe's shared Blender alone. To show a mesh shape to the user, import the `.glb` into your
   RoVibe scene (`blender_import`) and `blender_render` it: it appears on RoVibe's Blender page.
+- **Show the user what you draw**: after each texture or flipbook job you keep, and after each animation
+  contact sheet (`--sheet`), call `mcp__rovibe__blender_show` with the PNGs' absolute paths (and a short
+  `label`, such as `slam smoke v2`). They appear on RoVibe's Blender page, where the user follows your work, and
+  come back to you as images. Studio frames from `screen_capture` do not need it.
 - **Texture previews without uploading** work with Studio under TuxBlox (Linux): `texture-tool.mjs preview`
   finds Studio in `~/.var/app/net.tuxblox.TuxBlox/data/tuxblox/roblox/Versions`.
 - Write job files and outputs in the game's code folder under a `vfx-work/` folder (or the scratchpad), never
