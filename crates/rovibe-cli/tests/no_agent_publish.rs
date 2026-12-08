@@ -261,7 +261,14 @@ fn publish_saved_sends_a_saved_version() {
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["version"], "12");
     assert_eq!(v["published"], false);
-    let reqs = seen.lock().unwrap().clone();
+    // The check for work only in the cloud asks for the versions first (here: not answered).
+    let reqs: Vec<_> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| !r.1.contains("/versions"))
+        .cloned()
+        .collect();
     assert_eq!(reqs[0].0, "PATCH");
     assert_eq!(reqs[0].1, "/assets/v1/assets/777");
     let body = String::from_utf8_lossy(&reqs[0].3);
@@ -315,6 +322,16 @@ fn publish_saved_sends_a_saved_version() {
 }
 
 /// A place with one script in ServerScriptService and a part in Workspace.
+/// A stand-in for `rojo build`: writes Main from code/src.
+const ROJO: &str = r#"#!/bin/sh
+# rojo build <project> --output <out>
+[ "$1" = build ] && [ "$3" = --output ] || exit 2
+src=$(cat "$(dirname "$2")/src/ServerScriptService/Main.server.luau") || exit 1
+cat > "$4" <<END
+<roblox version="4"><Item class="ServerScriptService" referent="A"><Properties><string name="Name">ServerScriptService</string></Properties><Item class="Script" referent="B"><Properties><string name="Name">Main</string><ProtectedString name="Source"><![CDATA[$src]]></ProtectedString></Properties></Item></Item></roblox>
+END
+"#;
+
 fn place_xml(name: &str, source: &str) -> String {
     format!(
         r#"<roblox version="4">
@@ -348,18 +365,7 @@ fn imported_place_uploads_with_its_code() {
     let root_dir = tempfile::tempdir().unwrap();
     let bin = tempfile::tempdir().unwrap();
     let rojo = bin.path().join("rojo");
-    std::fs::write(
-        &rojo,
-        r#"#!/bin/sh
-# rojo build <project> --output <out>
-[ "$1" = build ] && [ "$3" = --output ] || exit 2
-src=$(cat "$(dirname "$2")/src/ServerScriptService/Main.server.luau") || exit 1
-cat > "$4" <<END
-<roblox version="4"><Item class="ServerScriptService" referent="A"><Properties><string name="Name">ServerScriptService</string></Properties><Item class="Script" referent="B"><Properties><string name="Name">Main</string><ProtectedString name="Source"><![CDATA[$src]]></ProtectedString></Properties></Item></Item></roblox>
-END
-"#,
-    )
-    .unwrap();
+    std::fs::write(&rojo, ROJO).unwrap();
     std::fs::set_permissions(&rojo, std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!(
         "{}:{}",
@@ -454,4 +460,27 @@ END
     let (ok, _, err) = run(&["publish-saved", "--game", "old-obby"]);
     assert!(!ok && err.contains("Rojo"), "{err}");
     assert_eq!(seen.lock().unwrap().len(), n, "nothing sent");
+
+    std::fs::write(&rojo, ROJO).unwrap();
+    std::fs::set_permissions(&rojo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // The code can be put into the world itself (as RoVibe does when it opens it), backed up first;
+    // done once, then nothing to do.
+    let (ok, out, err) = run(&["game", "inject-code", "old-obby", "--json"]);
+    assert!(ok, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["injected"]["scripts_changed"], 1, "{v}");
+    let world = std::path::PathBuf::from(v["injected"]["world"].as_str().unwrap());
+    let dom = rovibe_core::place_import::read_place(&world).unwrap();
+    assert!(dom.descendants().any(|i| i.name == "Lava"));
+    assert_eq!(rovibe_core::place_build::count_scripts(&dom), 1);
+    assert!(
+        dom.descendants().any(
+            |i| i.name == "Main" && format!("{:?}", i.properties).contains("print('changed!')")
+        )
+    );
+    assert!(std::path::Path::new(v["injected"]["backup"].as_str().unwrap()).is_file());
+    let (ok, out, _) = run(&["game", "inject-code", "old-obby", "--json"]);
+    assert!(ok);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(v["injected"].is_null(), "{out}");
 }

@@ -574,7 +574,9 @@ pub fn studio_denial(
     };
     let lock = crate::locks::get(conn, crate::locks::Resource::Studio)?;
     Ok(match lock {
-        Some(l) if l.holder_agent == Some(a.id) && l.deadline() > at => None,
+        Some(l) if l.holder_agent == Some(a.id) && l.deadline() > at => {
+            studio_target_denial(conn, input, &a)?
+        }
         Some(l) if l.deadline() > at => Some(format!(
             "Roblox Studio is in use by {} (the studio lock). Do not use Studio now: wait with \
              lock_acquire studio, then studio_switch to your game before any Studio tool.",
@@ -588,6 +590,50 @@ pub fn studio_denial(
                 .to_string(),
         ),
     })
+}
+
+/// The lock holder calls Studio: refused when Studio shows another game's place (taken over since the
+/// agent's studio_switch), or when the call names a Studio instance that is no longer the one RoVibe
+/// opened for the game (Studio was restarted: the id changed), naming the current one.
+fn studio_target_denial(
+    conn: &Connection,
+    input: &Value,
+    a: &Agent,
+) -> anyhow::Result<Option<String>> {
+    let open: Option<(Option<i64>, String, String)> = conn
+        .query_row(
+            "SELECT game_id, kind, studio_id FROM studio_session WHERE closed_at IS NULL ORDER BY id DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok();
+    let Some((game, kind, current)) = open else {
+        return Ok(None);
+    };
+    if let (Some(mine), Some(open_game)) = (a.game_id, game) {
+        if mine != open_game {
+            let name: String = conn
+                .query_row("SELECT name FROM game WHERE id = ?1", [open_game], |r| {
+                    r.get(0)
+                })
+                .unwrap_or_else(|_| "another game".into());
+            return Ok(Some(format!(
+                "Studio shows « {name} » ({kind}), not your game: studio_switch to your game first, then use \
+                 the studio_id it returns."
+            )));
+        }
+    }
+    let asked = input["tool_input"]["studio_id"]
+        .as_str()
+        .or_else(|| input["tool_input"]["studioId"].as_str());
+    if let Some(asked) = asked.filter(|s| !s.is_empty() && *s != current) {
+        return Ok(Some(format!(
+            "studio_id {asked} is out of date (Studio was restarted since): the {kind} place of your game is \
+             open as studio_id {current}. Retry with it (if Studio does not know that one either, \
+             studio_switch to your game again)."
+        )));
+    }
+    Ok(None)
 }
 
 /// Handles one hook input. `agent_id` comes from `--agent` (set by `agent start`); otherwise the
@@ -704,10 +750,11 @@ pub fn guard_hook(cfg: &Config, rovibe: &Path) -> Value {
 /// started it and pre-forks spare sessions with it, so another session could inherit it.
 /// RoVibe tools an agent may call without asking: they read, or write only to the game memory and the
 /// agent's own state. Locks, `studio_switch` and asset changes still ask (permission mode permitting).
-pub const ROVIBE_ALLOWED: [&str; 18] = [
+pub const ROVIBE_ALLOWED: [&str; 19] = [
     "game_list",
     "game_show",
     "lock_status",
+    "cloud_check",
     "assets_search",
     "assets_get",
     "agent_status",
@@ -2077,6 +2124,70 @@ mod tests {
         // Past its idle deadline: released for everyone, even if not reaped yet.
         let r = deny("mcp__roblox-studio__run_code", a.id, 700).unwrap();
         assert!(r.contains("lock_acquire studio"), "{r}");
+    }
+
+    #[test]
+    fn studio_calls_name_the_open_place_of_the_agents_game() {
+        let (conn, _, g, _d) = setup();
+        let a = agent(&conn, &g);
+        let h = crate::locks::Holder {
+            label: "agent:x".into(),
+            agent_id: Some(a.id),
+            owner: crate::procs::ProcId {
+                pid: 1,
+                starttime: 1,
+            },
+        };
+        let rq = crate::locks::Request {
+            resource: crate::locks::Resource::Studio,
+            holder: &h,
+            game_id: None,
+            ttl_s: 3600,
+            max_hold_s: 3600,
+            idle_s: 0,
+        };
+        crate::locks::try_acquire(&conn, &rq, 100, &|_| true).unwrap();
+        let deny = |input: Value| studio_denial(&conn, &input, Some(a.id), 200).unwrap();
+        let call = |id: &str| {
+            json!({"hook_event_name": "PreToolUse", "tool_name": "mcp__roblox-studio__run_code",
+                   "tool_input": {"studio_id": id, "code": "print(1)"}})
+        };
+        // Nothing recorded as open: no opinion.
+        assert_eq!(deny(call("old")), None);
+        conn.execute(
+            "INSERT INTO studio_session (game_id, kind, studio_id, opened_at) VALUES (?1, 'world', 'new-id', 150)",
+            [g.id],
+        )
+        .unwrap();
+        assert_eq!(deny(call("new-id")), None);
+        let r = deny(call("old")).unwrap();
+        assert!(r.contains("new-id") && r.contains("out of date"), "{r}");
+        // No studio_id given: fine.
+        assert_eq!(
+            deny(
+                json!({"hook_event_name": "PreToolUse", "tool_name": "mcp__roblox-studio__list_roblox_studios"})
+            ),
+            None
+        );
+        // Studio now shows another game's place.
+        conn.execute(
+            "INSERT INTO game (slug, name, environment, folder_name, created_at, updated_at) VALUES ('other', 'Other Game', 'main', 'Other', 0, 0)",
+            [],
+        )
+        .unwrap();
+        let other = conn.last_insert_rowid();
+        conn.execute("UPDATE studio_session SET closed_at = 160", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO studio_session (game_id, kind, studio_id, opened_at) VALUES (?1, 'world', 'x', 170)",
+            [other],
+        )
+        .unwrap();
+        let r = deny(call("x")).unwrap();
+        assert!(
+            r.contains("Other Game") && r.contains("studio_switch"),
+            "{r}"
+        );
     }
 
     #[test]

@@ -305,7 +305,17 @@ pub struct Switched {
     /// The target was already open: nothing was closed or launched.
     pub reused: bool,
     pub name: String,
+    /// What the agent must know about this session (cloud place; code put into the world).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
+
+/// Said to whoever opens the cloud place in Studio.
+pub const CLOUD_WARNING: &str = "This is the place ON ROBLOX, not the game's source. Every upload (publish_saved, the \
+user's Publish) rebuilds the place from the world file and the code folder: anything you build, move or import here \
+is ERASED by the next one, and RoVibe refuses uploads while such work exists. Use this session only to upload assets \
+(Open Cloud needs it) and to test; then studio_switch to the world and put the assets there. Change scripts in the \
+code folder.";
 
 #[derive(Debug, Serialize)]
 pub struct SaveReport {
@@ -514,6 +524,28 @@ async fn end_session_with(
             }
         }
     }
+    if kind == "cloud" && end.saves.iter().any(|s| s.status == "Saved") {
+        end.note = Some(
+            "The cloud place was saved: a new version on Roblox that the world file does not have. Uploads \
+             are refused while it holds work the world lacks (cloud_check): redo that work in the world."
+                .into(),
+        );
+        let holder: Option<String> =
+            c.db.query_row(
+                "SELECT holder FROM studio_session WHERE id = ?1",
+                [sid],
+                |r| r.get(0),
+            )
+            .ok()
+            .flatten();
+        journal::log(
+            &c.db,
+            holder.as_deref().unwrap_or("system"),
+            game_id,
+            "cloud.saved",
+            &serde_json::json!({ "outcome": outcome }),
+        )?;
+    }
     c.db.execute(
         "UPDATE studio_session SET closed_at = ?2, outcome = ?3 WHERE id = ?1",
         rusqlite::params![sid, now, outcome],
@@ -526,6 +558,38 @@ async fn end_session_with(
         &serde_json::to_value(&end)?,
     )?;
     Ok(Some(end))
+}
+
+/// Saves the game's world in Studio when RoVibe has it open there (before an upload reads the file).
+/// Returns what Studio answered, or None when the world is not open.
+pub async fn save_open_world(ctx: &Mutex<Ctx>, game_id: i64) -> anyhow::Result<Option<String>> {
+    let open: Option<String> = {
+        let c = lock_ctx(ctx)?;
+        c.db.query_row(
+            "SELECT studio_id FROM studio_session WHERE closed_at IS NULL AND game_id = ?1 AND kind = 'world'
+             ORDER BY id DESC LIMIT 1",
+            [game_id],
+            |r| r.get(0),
+        )
+        .ok()
+    };
+    let Some(studio_id) = open else {
+        return Ok(None);
+    };
+    if studio_pids(ctx).is_empty() {
+        return Ok(None);
+    }
+    let m = studio_mcp(ctx).await?;
+    let r = m.save(&studio_id).await;
+    m.close().await;
+    let r = r?;
+    anyhow::ensure!(
+        r.ok(),
+        "Studio could not save the world ({}: {}): save it, then upload again",
+        r.status,
+        r.message.as_deref().unwrap_or("")
+    );
+    Ok(Some(r.status))
 }
 
 /// `roblox-studio:` link to edit a cloud place (format from Roblox's launcher; TO VERIFY under TuxBlox).
@@ -643,6 +707,7 @@ async fn studio_switch_inner(
             kind: target,
             file,
             reused: true,
+            warning: (target == Target::Cloud).then(|| CLOUD_WARNING.to_string()),
         });
     }
     // Save and close what is open. Refuse to close Studio if a save needs the user.
@@ -662,6 +727,13 @@ async fn studio_switch_inner(
     m.close().await;
     end_session_with(ctx, "switched", Some(saves)).await.ok();
     close_studio(ctx).await;
+    // The world gets the current code before Studio opens it (a test there then runs it).
+    let mut warning = (target == Target::Cloud).then(|| CLOUD_WARNING.to_string());
+    if target == Target::World {
+        if let Some(w) = inject_code(ctx, &g).await {
+            warning = Some(w);
+        }
+    }
     // After launching: the new instance. If an earlier Studio survived the close, its places are not
     // taken for this file unless RoVibe knows it opened this file there.
     let old_gone = studio_pids(ctx).is_empty();
@@ -714,6 +786,7 @@ async fn studio_switch_inner(
                     kind: target,
                     file,
                     reused: false,
+                    warning,
                 });
             }
         }
@@ -737,6 +810,52 @@ async fn studio_switch_inner(
             );
         }
         pause = (pause + Duration::from_secs(1)).min(Duration::from_secs(5));
+    }
+}
+
+/// Puts the code folder's scripts into the world (`[sync] inject_code`); journaled. Returns a note for
+/// the agent when it could not.
+async fn inject_code(ctx: &Mutex<Ctx>, g: &games::Game) -> Option<String> {
+    let (cfg, paths) = {
+        let c = lock_ctx(ctx).ok()?;
+        if !c.config.sync.inject_code {
+            return None;
+        }
+        (c.config.clone(), c.paths.clone())
+    };
+    let g2 = g.clone();
+    let r = tokio::task::spawn_blocking(move || {
+        let conn = rovibe_core::db::open(&paths.db_file())?;
+        rovibe_core::place_build::inject_code(&conn, &cfg, &g2)
+    })
+    .await
+    .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
+    let c = lock_ctx(ctx).ok()?;
+    match r {
+        Ok(None) => None,
+        Ok(Some(i)) => {
+            let _ = journal::log(
+                &c.db,
+                "system",
+                Some(g.id),
+                "world.code_injected",
+                &serde_json::to_value(&i).unwrap_or_default(),
+            );
+            None
+        }
+        Err(e) => {
+            let _ = journal::log(
+                &c.db,
+                "system",
+                Some(g.id),
+                "world.code_inject_failed",
+                &serde_json::json!({ "error": format!("{e:#}") }),
+            );
+            Some(format!(
+                "The code folder's scripts could not be put into the world ({e:#}): a test in this world may \
+                 run older scripts than the code folder."
+            ))
+        }
     }
 }
 
@@ -782,9 +901,13 @@ fn record_session(
         "UPDATE studio_session SET closed_at = ?1, outcome = 'replaced' WHERE closed_at IS NULL",
         [now],
     )?;
+    let holder = locks::get(&c.db, Resource::Studio)
+        .ok()
+        .flatten()
+        .map(|l| l.holder_label);
     c.db.execute(
-        "INSERT INTO studio_session (game_id, kind, file_path, studio_id, opened_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-        rusqlite::params![g.id, kind, file.map(|f| f.to_string_lossy().to_string()), studio_id, now],
+        "INSERT INTO studio_session (game_id, kind, file_path, studio_id, opened_at, holder) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![g.id, kind, file.map(|f| f.to_string_lossy().to_string()), studio_id, now, holder],
     )?;
     journal::log(
         &c.db,

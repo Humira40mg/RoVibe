@@ -10,7 +10,7 @@ Migrations live in `crates/rovibe-core/src/db.rs` (`MIGRATIONS`) and are applied
 | `journal` | Every action on games, Studio, locks and uploads: time, actor (`user`, `system`, `agent:<id>`), action, JSON detail | 1 |
 | `agent` | Agent sessions (Claude Code background sessions): game, task, state, waiting reason, last message | 4 |
 | `lock`, `lock_queue` | `studio` / `gpu` locks: holder, owner pid + `/proc` start time, expiry, hard cap, systemd timer unit; FIFO queue | 2 |
-| `studio_session`, `world_backup` | What Studio has open and for whom; timestamped world backups | 2 |
+| `studio_session`, `world_backup` | What Studio has open and for whom (`holder`: who held the studio lock, migration 12); timestamped world backups | 2, 12 |
 | `asset`, `asset_fts`, `asset_game`, `asset_upload` | Asset library (files live in the environment's library folders), FTS5 index kept in sync by triggers, links to games, Roblox uploads and permission state | 3 |
 | `generation_override` | "Generate anyway" tickets of the anti-regeneration barrier | 3 |
 | `gateway_instance` | MCP servers started by `rovibe gateway` (pid + start time, VRAM), used by `liberer_vram` | 3 |

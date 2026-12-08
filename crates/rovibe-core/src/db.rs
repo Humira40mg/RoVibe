@@ -342,6 +342,11 @@ CREATE TABLE live_poll (
   error TEXT
 );
 "#,
+    // 12 — who held the studio lock when a Studio session was opened (cloud sessions are reported
+    // before an upload would erase their work, drift.rs).
+    r#"
+ALTER TABLE studio_session ADD COLUMN holder TEXT;
+"#,
 ];
 
 /// Opens the database, sets the connection pragmas and runs pending migrations.

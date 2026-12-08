@@ -73,13 +73,17 @@ Other outcomes: `already_held` (nothing changed), `queued` with `position` and `
 
 `lock_renew { resource, ttl_minutes? }` extends your lock up to the hard cap. `lock_release { resource }` frees it;
 releasing `studio` saves the open place (File > Save, never a publish), backs up the game's world and reports its
-size (`ok`, `warn` above 80 MB, `too_big` above 100 MB). `lock_status {}` lists holders and the queue.
+size (`ok`, `warn` above 80 MB, `too_big` above 100 MB); after a saved session on the cloud place its `note` says
+the cloud now holds work the world lacks. `lock_status {}` lists holders and the queue, and `studio_open` (game,
+kind, `studio_id`): what Studio shows now.
 
 ## Studio
 
 ### `studio_switch`
 
-You must hold `studio`. Arguments: `game`, `target` (`world` default, `scratch`, `cloud`).
+You must hold `studio`. Arguments: `game`, `target` (`world` default: where all work on the place is done;
+`scratch`; `cloud`: only to upload assets or test, since uploads rebuild the place from the world and erase work
+done there; the answer then carries a `warning`). Opening the world first puts the code folder's scripts into it.
 
 ```json
 { "name": "studio_switch", "arguments": { "game": "boat-game", "target": "scratch" } }
@@ -220,13 +224,23 @@ Live stats of « Boat Race » (today since local midnight):
 
 `game?` (defaults to the agent's game), `file?` (a `.rbxl`/`.rbxlx`; defaults to the game's world file, with the
 game's Rojo code merged in: see [PUBLISH.md](PUBLISH.md#what-is-sent-the-world-with-its-code)). A place without
-any script is refused. Uploads the place as a new **saved** version of the game's cloud place, which players never see, and returns the revision number.
+any script is refused. Needs the studio lock (RoVibe saves the world in Studio first); refused while another agent
+of the game is working, and while the place on Roblox holds work the world lacks (see `cloud_check`). Uploads the
+place as a new **saved** version of the game's cloud place, which players never see, and returns the revision
+number with the check's result (`cloud`).
 Needs the `agent-save` key (universe-places, write). Claude Code asks the user before each call. Publishing to
 players is done by the user in the window; no tool can do it. See [PUBLISH.md](PUBLISH.md).
 
 ```json
 { "game": "boat-race", "place_id": 7654321, "file": "/home/you/.local/state/rovibe/uploads/boat-race.rbxl", "size_bytes": 4182733, "scripts": 102, "code": "/home/you/Roblox/Boat Race/code/default.project.json", "world": "/home/you/Roblox/Boat Race/worlds/world.rbxl", "reused": false, "version": "42", "published": false }
 ```
+
+### `cloud_check`
+
+`game?`. Read only, pre-allowed. Whether the place on Roblox holds work the world file does not have (versions saved
+outside RoVibe, what they add or change, Studio sessions on the cloud place): `blocked`, `summary`, `foreign`,
+`lost` (`path`, `class`, `kind` added|script|changed|terrain, `instances`), `notes`. See
+[PUBLISH.md](PUBLISH.md#the-world-is-the-only-source).
 
 ## Cloud actions (optional `agent-cloud` key)
 

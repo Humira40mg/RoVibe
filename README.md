@@ -22,6 +22,8 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
   and a Stats module added to every game so that its agents can measure its onboarding funnel, events and economy.
 - **Publishing stays human** — agents can only upload *Saved* versions that players never see.
   Publishing to players is a deliberate, confirmed action in the UI.
+- **Nothing is overwritten silently** — the world file is each game's only source; before any upload RoVibe
+  compares it with the place on Roblox and refuses to erase work that exists only there.
 
 ## Design goals
 

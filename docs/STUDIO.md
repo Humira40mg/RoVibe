@@ -29,6 +29,12 @@ and is journaled (`lock.studio_denied`). Without it, an agent whose lock was rel
 saving the place while the next holder works in the same Studio. RoVibe's own tools check the lock themselves.
 `studio_enforce = false` turns the refusal off.
 
+**The right Studio place.** Studio gives each instance a new `studio_id` when it restarts, so an agent can hold an
+id that is no longer the one RoVibe opened for its game. While the agent holds the lock, a Studio call that names an
+old `studio_id` is refused with the current one, and any Studio call is refused while Studio shows another game's
+place (the agent must `studio_switch` back). `lock_status` gives what Studio shows now (`studio_open`: game, kind,
+`studio_id`).
+
 ```toml
 [locks]
 studio_idle_min = 5
@@ -56,6 +62,26 @@ rovibe studio switch --game boat-game --world     # the game's world file (defau
 rovibe studio switch --game boat-game --scratch   # a throwaway copy, deleted after a day
 rovibe studio switch --game boat-game --cloud     # the place on Roblox (needs its universe and place ids)
 rovibe studio list                                # what Studio has open (through the Studio MCP server)
+```
+
+**The world is the game's only source.** Uploads rebuild the place on Roblox from the world file and the code
+folder, so work done in a session on the cloud place is erased by the next one; RoVibe refuses uploads while such
+work exists ([PUBLISH.md](PUBLISH.md#the-world-is-the-only-source)). Use the cloud place only to upload assets or to
+test. `studio_switch` to the cloud answers with a `warning` saying so; when that session is saved, the release
+says so too and the journal records `cloud.saved`.
+
+**The world runs the current code.** Before opening a game's world (when it is not already open), RoVibe puts the
+scripts of its code folder into it (`[sync] inject_code`, on by default): the world is backed up, the code is built
+and merged as for an upload, and the result replaces the world only if scripts changed and no other instance would
+be lost (journal `world.code_injected`, or `world.code_inject_failed` with the reason, also told to the agent). So a
+play test in the world runs the code folder's scripts, not old copies. `rovibe game inject-code <game>` does the same
+by hand (close the world in Studio first: its next save would undo it).
+
+```toml
+[sync]
+check = true          # look for work only on Roblox before each upload
+key = "agent-save"    # reads versions (asset: read) and downloads them (legacy-asset: manage)
+inject_code = true    # put the code folder's scripts into the world when RoVibe opens it
 ```
 
 Under TuxBlox, Studio reports only the file name of a local place, and every game's world is `world.rbxl`. A switch
