@@ -127,6 +127,23 @@ enum Cmd {
     },
     /// Where RoVibe keeps its config, database and logs.
     Paths,
+    /// The Roblox account shown in the window (name and avatar headshot).
+    #[command(subcommand)]
+    Account(AccountCmd),
+}
+
+#[derive(Subcommand)]
+enum AccountCmd {
+    /// The account: from `[roblox] account`, else the owner of the first API key (cached 12 h).
+    Show {
+        /// Ask Roblox again instead of using the cache.
+        #[arg(long)]
+        refresh: bool,
+    },
+    /// Use this Roblox username or user id (checked on Roblox first).
+    Set { account: String },
+    /// Forget the setting: the owner of the first API key is shown again.
+    Clear,
 }
 
 #[derive(Subcommand)]
@@ -460,6 +477,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::Blender(c) => blender_cmd::blender_cmd(c, json),
         Cmd::Backup(c) => backup_cmd::backup_cmd(c, json),
         Cmd::Voice(c) => voice_cmd(c, json),
+        Cmd::Account(c) => account_cmd(c, json),
         Cmd::McpServers(c) => assets_cmd::servers_cmd(c, json),
         Cmd::Journal { game, since, limit } => {
             let ctx = Ctx::open()?;
@@ -1051,6 +1069,34 @@ enum VoiceCmd {
     },
     /// Transcribe a WAV file (16 kHz mono) with whisper.cpp.
     Transcribe { file: PathBuf },
+}
+
+fn account_cmd(c: AccountCmd, json: bool) -> anyhow::Result<()> {
+    use rovibe_core::account;
+    let mut ctx = Ctx::open()?;
+    let a = match c {
+        AccountCmd::Show { refresh } => account::current(&ctx.paths, &ctx.config, refresh)?,
+        AccountCmd::Set { account: v } => account::set(&ctx.paths, &mut ctx.config, &v)?,
+        AccountCmd::Clear => account::set(&ctx.paths, &mut ctx.config, "")?,
+    };
+    if json {
+        return print_json(&a);
+    }
+    match a {
+        Some(a) => {
+            println!("{} (@{}) id {}", a.display_name, a.name, a.id);
+            println!("source   {}", a.source);
+            println!("profile  {}", a.profile_url());
+            match &a.headshot {
+                Some(p) => println!("headshot {}", p.display()),
+                None => println!("headshot not rendered by Roblox yet"),
+            }
+        }
+        None => println!(
+            "no Roblox account: `rovibe account set <username>`, or add an API key (rovibe stats key set …)"
+        ),
+    }
+    Ok(())
 }
 
 fn voice_cmd(c: VoiceCmd, json: bool) -> anyhow::Result<()> {

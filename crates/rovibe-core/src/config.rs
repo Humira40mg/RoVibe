@@ -53,6 +53,9 @@ pub struct Config {
     #[serde(default)]
     pub blender: BlenderSettings,
 
+    #[serde(default, skip_serializing_if = "RobloxSettings::is_default")]
+    pub roblox: RobloxSettings,
+
     #[serde(default)]
     pub discord: DiscordSettings,
 
@@ -756,6 +759,20 @@ impl Default for BlenderSettings {
             size: 640,
             keep_renders: 30,
         }
+    }
+}
+
+/// The Roblox account shown in the window (account.rs).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RobloxSettings {
+    /// Username or user id; empty: the owner of the first configured API key.
+    pub account: String,
+}
+
+impl RobloxSettings {
+    fn is_default(&self) -> bool {
+        *self == RobloxSettings::default()
     }
 }
 

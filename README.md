@@ -110,6 +110,7 @@ rovibe env add roblox ~/Roblox       # where code, assets and worlds are saved
 rovibe game import ~/Roblox          # every subfolder becomes a game
 rovibe game edit my-game --link https://www.roblox.com/games/456/My-Game   # its place + universe ids
 rovibe                               # open the window
+rovibe account set MyRobloxName      # your avatar in the window (default: the owner of your API key)
 claude mcp add --scope user rovibe -- "$(command -v rovibe)" mcp   # give agents the RoVibe tools
 
 rovibe lock acquire studio --game my-game --wait 10m   # take Studio (agents use the MCP tools)
