@@ -12,7 +12,11 @@ rovibe agent start --game boat-race --task "Fix the lap counter" --name laps --m
 rovibe agent list                 # synced with `claude agents` first
 rovibe agent attach laps          # open its session here (← or Ctrl+Z leaves it running)
 rovibe agent stop laps            # stop it; the conversation is kept, `attach` resumes it
-rovibe agent forget laps          # remove it from RoVibe (Claude Code keeps the conversation)
+rovibe agent archive laps         # out of the list, under "Archived" (a running one is stopped first)
+rovibe agent unarchive laps       # back in the list (writing to it does the same)
+rovibe agent list --archived      # archived agents (--all: every agent)
+rovibe agent delete laps          # for good: stopped, `claude rm`, removed from RoVibe
+rovibe agent forget laps          # remove it from RoVibe only (Claude Code keeps its session)
 ```
 
 `--task` is optional: without it the agent gets a short first message (`[agents] start_prompt`), says it is ready
@@ -32,6 +36,21 @@ yet, RoVibe offers to create it. Agents appear under their game in the sidebar:
 | blue | done | finished its turn; the line shows the first line of its answer |
 | red | failed | API error, or the session did not start |
 | grey | stopped | the process is gone; click it to resume |
+
+### Archive and delete
+
+Each agent has a menu (the ⋯ button that shows under the pointer, or a right-click): **Archive** and **Delete…**.
+
+- **Archive** takes it out of the list. It goes to the **Archived (n)** fold at the bottom of its game, closed by
+  default: click the arrow to show the archived agents. A running agent is stopped first; its conversation is
+  kept. Click an archived agent to open its session, and **write to it**: it comes back to the list on its own
+  (or *Back to the list* in its menu).
+- **Archive on its own:** an agent with nothing new for a day (finished, stopped or failed, and its session not
+  open in a tab) is archived automatically. Agents working or waiting for you never are. Set the delay in Agent
+  settings, or `agents.archive_after_h` (hours; `0`: never).
+- **Delete…** asks first, then removes it for good: stopped if it runs, taken off Claude Code's list of background
+  sessions (`claude rm`, which also removes its worktree when nothing would be lost) and removed from RoVibe.
+  Claude Code still keeps the transcript in its own history (`claude --resume`).
 
 Click an agent to open its session in a tab. Closing the tab only detaches. To watch several agents at once,
 **Side by side** (the button at the end of the tab bar and in the header, or **Ctrl+Shift+G**) shows every open
@@ -171,6 +190,7 @@ brief = true
 subagents = true
 skills = true                # RoVibe's bundled skills (VFX, maps, Blender)
 quick_start = true           # "+ Agent" starts at once (false: the form each time)
+archive_after_h = 24         # idle agents move to "Archived" after this many hours (0: never)
 # start_prompt = "…"         # first message of an agent started without a task
 
 [agents.env]

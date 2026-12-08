@@ -441,9 +441,22 @@ pub fn agent_settings(parent: &gtk::Widget, ctx: Shared, done: impl Fn(String) +
         .title("First message to an agent started without a task")
         .text(a.start_prompt())
         .build();
+    let archive = adw::SpinRow::builder()
+        .title("Archive idle agents after (hours)")
+        .subtitle("Finished or stopped, nothing new since: they move to “Archived” under their game. 0: never")
+        .adjustment(&gtk::Adjustment::new(
+            f64::from(a.archive_after_h),
+            0.0,
+            24.0 * 30.0,
+            1.0,
+            24.0,
+            0.0,
+        ))
+        .build();
     group.add(&quick);
     group.add(&command);
     group.add(&prompt);
+    group.add(&archive);
     let hint = gtk::Label::new(Some(
         "For example claude --model opus --permission-mode acceptEdits. RoVibe adds its own options \
          (background session, its hooks and MCP servers, the game's brief). Permission modes: manual, \
@@ -474,6 +487,7 @@ pub fn agent_settings(parent: &gtk::Widget, ctx: Shared, done: impl Fn(String) +
             c.config.agents = agents;
             let s = &mut c.config.agents;
             s.quick_start = quick.is_active();
+            s.archive_after_h = archive.value().round().max(0.0) as u32;
             s.start_prompt = (!text.is_empty()
                 && text != rovibe_core::config::DEFAULT_START_PROMPT)
                 .then_some(text);

@@ -49,9 +49,12 @@ pub enum AgentCmd {
     },
     /// Agents and their state (synced with `claude agents` first).
     List {
-        /// Include agents stopped more than a day ago.
+        /// Include archived agents.
         #[arg(long)]
         all: bool,
+        /// Only archived agents.
+        #[arg(long, conflicts_with = "all")]
+        archived: bool,
         #[arg(long)]
         game: Option<String>,
         /// Do not ask Claude Code, show what the hooks recorded.
@@ -64,7 +67,15 @@ pub enum AgentCmd {
     Attach { agent: String },
     /// Stop an agent's session. Its conversation is kept: `attach` resumes it.
     Stop { agent: String },
-    /// Remove an agent from RoVibe (Claude Code keeps the conversation).
+    /// Archive an agent: out of the window's list, under its game's "Archived" fold. Writing to it
+    /// brings it back. A running agent is stopped first (its conversation is kept).
+    Archive { agent: String },
+    /// Bring an archived agent back to the list.
+    Unarchive { agent: String },
+    /// Delete an agent for good: stop it, take it off Claude Code's background list (`claude rm`) and
+    /// remove it from RoVibe. Claude Code keeps the transcript (`claude --resume`).
+    Delete { agent: String },
+    /// Remove an agent from RoVibe only (Claude Code keeps its session and conversation).
     Forget {
         agent: String,
         /// Also when it is still running.
@@ -133,7 +144,10 @@ fn line(a: &Agent) -> String {
 
 /// Reconciles with Claude Code (and tmux) when there is something to reconcile.
 fn sync(ctx: &Ctx) -> anyhow::Result<Vec<Agent>> {
-    let rows = agents::list(&ctx.db, false, None)?;
+    let rows: Vec<Agent> = agents::list(&ctx.db, true, None)?
+        .into_iter()
+        .filter(|a| !a.is_archived() || a.is_active())
+        .collect();
     if rows.is_empty() {
         return Ok(vec![]);
     }
@@ -207,7 +221,12 @@ pub fn agent_cmd(c: AgentCmd, json: bool) -> anyhow::Result<()> {
             println!("open it: rovibe agent attach {}", a.name);
             Ok(())
         }
-        AgentCmd::List { all, game, no_sync } => {
+        AgentCmd::List {
+            all,
+            archived,
+            game,
+            no_sync,
+        } => {
             if !no_sync {
                 sync(&ctx)?;
             }
@@ -215,11 +234,17 @@ pub fn agent_cmd(c: AgentCmd, json: bool) -> anyhow::Result<()> {
                 Some(g) => Some(games::get(&ctx.db, &g)?.id),
                 None => None,
             };
-            let list = agents::list(&ctx.db, all, gid)?;
+            let list = if archived {
+                agents::archived(&ctx.db, gid)?
+            } else {
+                agents::list(&ctx.db, all, gid)?
+            };
             if json {
                 return print_json(&list);
             }
-            if list.is_empty() {
+            if list.is_empty() && archived {
+                println!("no archived agent");
+            } else if list.is_empty() {
                 println!("no agent (start one: rovibe agent start --game <game> --task \"…\")");
             }
             for a in &list {
@@ -247,6 +272,7 @@ pub fn agent_cmd(c: AgentCmd, json: bool) -> anyhow::Result<()> {
                 ("started", a.started_at.map(fmt_time)),
                 ("updated", a.updated_at.map(fmt_time)),
                 ("ended", a.ended_at.map(fmt_time)),
+                ("archived", a.archived_at.map(fmt_time)),
             ] {
                 if let Some(v) = v {
                     println!("  {k:<13} {v}");
@@ -268,6 +294,56 @@ pub fn agent_cmd(c: AgentCmd, json: bool) -> anyhow::Result<()> {
                 "« {} » stopped (resume it with: rovibe agent attach {})",
                 a.name, a.name
             );
+            Ok(())
+        }
+        AgentCmd::Archive { agent } => {
+            let mut a = agents::resolve(&ctx.db, &agent)?;
+            if a.is_active() {
+                a = agents::stop(&ctx.db, &a)?;
+            }
+            let a = agents::set_archived(&ctx.db, a.id, true, now())?;
+            journal::log(
+                &ctx.db,
+                "user",
+                a.game_id,
+                "agent.archive",
+                &json!({ "agent": a.id, "name": a.name }),
+            )?;
+            if json {
+                return print_json(&a);
+            }
+            println!(
+                "« {} » archived (write to it, or `rovibe agent unarchive {}`, to bring it back)",
+                a.name, a.name
+            );
+            Ok(())
+        }
+        AgentCmd::Unarchive { agent } => {
+            let a = agents::resolve(&ctx.db, &agent)?;
+            let a = agents::set_archived(&ctx.db, a.id, false, now())?;
+            journal::log(
+                &ctx.db,
+                "user",
+                a.game_id,
+                "agent.unarchive",
+                &json!({ "agent": a.id, "name": a.name }),
+            )?;
+            if json {
+                return print_json(&a);
+            }
+            println!("« {} » is back in the list", a.name);
+            Ok(())
+        }
+        AgentCmd::Delete { agent } => {
+            let a = agents::resolve(&ctx.db, &agent)?;
+            let notes = agents::delete(&ctx.db, &ctx.paths, &a)?;
+            if json {
+                return print_json(&json!({ "deleted": a.id, "name": a.name, "notes": notes }));
+            }
+            println!("« {} » deleted", a.name);
+            for n in notes {
+                println!("  note: {n}");
+            }
             Ok(())
         }
         AgentCmd::Forget { agent, force } => {

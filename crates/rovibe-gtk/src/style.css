@@ -11,6 +11,10 @@
 .rv-dot-blocked { color: #f8e45c; }
 .rv-dot-stopped { color: alpha(currentColor, 0.35); }
 .rv-sidebar .rv-agent-sub { font-size: smaller; opacity: 0.65; }
+.rv-sidebar .rv-agent-more { min-width: 20px; min-height: 20px; padding: 0; opacity: 0; }
+.rv-sidebar row:hover .rv-agent-more, .rv-sidebar .rv-agent-more:checked { opacity: 0.7; }
+.rv-sidebar .rv-archive-fold { font-size: smaller; opacity: 0.6; }
+.rv-sidebar .rv-archived { opacity: 0.7; }
 .rv-sidebar .rv-agent-stop { min-width: 20px; min-height: 20px; padding: 0; opacity: 0.6; }
 .rv-palette { background: @popover_bg_color; border-radius: 12px; padding: 8px; margin-top: 60px;
               box-shadow: 0 6px 24px rgba(0,0,0,0.5); }

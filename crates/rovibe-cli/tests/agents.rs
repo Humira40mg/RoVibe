@@ -23,6 +23,7 @@ case "$1" in
     ;;
   agents) cat "$FAKE_DIR/agents.json" ;;
   stop) echo "stopped $2" ;;
+  rm) echo "removed $2" ;;
   attach) echo "attached $2" ;;
 esac
 "#;
@@ -302,6 +303,63 @@ fn start_hooks_sync_stop_forget() {
             "{want} missing from {actions:?}"
         );
     }
+}
+
+#[test]
+fn archive_write_to_unarchive_then_delete() {
+    let e = Env::new();
+    let a = e.json(&[
+        "agent",
+        "start",
+        "--game",
+        "boat-race",
+        "--task",
+        "Add a shop",
+    ]);
+    let id = a["id"].as_i64().unwrap();
+    let ids = |v: serde_json::Value| -> Vec<i64> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["id"].as_i64().unwrap())
+            .collect()
+    };
+
+    // Archiving a running agent stops it first, and takes it out of the list.
+    let arch = e.json(&["agent", "archive", &id.to_string()]);
+    assert_eq!(arch["state"], "stopped");
+    assert!(arch["archived_at"].is_i64());
+    assert!(e.calls().contains("stop bg-boat-race-1"));
+    assert!(ids(e.json(&["agent", "list", "--no-sync"])).is_empty());
+    assert_eq!(ids(e.json(&["agent", "list", "--archived"])), vec![id]);
+    assert_eq!(
+        ids(e.json(&["agent", "list", "--all", "--no-sync"])),
+        vec![id]
+    );
+
+    // Writing to it (its session resumed) brings it back.
+    e.hook(
+        Some(id),
+        serde_json::json!({"hook_event_name":"UserPromptSubmit","session_id":"s"}),
+    );
+    let back = e.json(&["agent", "show", &id.to_string()]);
+    assert!(back["archived_at"].is_null());
+    assert_eq!(back["state"], "working");
+
+    // By hand both ways.
+    e.json(&["agent", "stop", &id.to_string()]);
+    e.json(&["agent", "archive", &id.to_string()]);
+    let u = e.json(&["agent", "unarchive", &id.to_string()]);
+    assert!(u["archived_at"].is_null());
+
+    // Delete: off Claude's background list and out of RoVibe, files too.
+    let d = e.json(&["agent", "delete", &id.to_string()]);
+    assert_eq!(d["deleted"], id);
+    assert!(e.calls().contains("rm bg-boat-race-1"));
+    assert!(ids(e.json(&["agent", "list", "--all", "--no-sync"])).is_empty());
+    assert!(!e.home.path().join(format!("state/agents/{id}")).exists());
+    let (ok, _, _) = e.run(&["agent", "show", &id.to_string()]);
+    assert!(!ok);
 }
 
 #[test]

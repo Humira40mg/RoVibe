@@ -268,6 +268,10 @@ ALTER TABLE lock ADD COLUMN idle_s INTEGER NOT NULL DEFAULT 0;
     r#"
 ALTER TABLE game ADD COLUMN color TEXT;
 "#,
+    // 10 — archived agents: out of the sidebar's list, under its "Archived" fold (NULL: not archived).
+    r#"
+ALTER TABLE agent ADD COLUMN archived_at INTEGER;
+"#,
 ];
 
 /// Opens the database, sets the connection pragmas and runs pending migrations.
