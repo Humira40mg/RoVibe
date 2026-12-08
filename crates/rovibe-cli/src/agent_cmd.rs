@@ -202,6 +202,7 @@ pub fn agent_cmd(c: AgentCmd, json: bool) -> anyhow::Result<()> {
                     backend,
                     cli,
                     cwd,
+                    resume: None,
                 },
                 &rovibe_exe(),
             )?;
@@ -458,6 +459,12 @@ fn hook(agent: Option<i64>) -> anyhow::Result<()> {
         return Ok(());
     }
     let effect = agents::apply_hook(&ctx.db, &v, agent, now())?;
+    // The orchestrator reads the whole answer, not only its first line.
+    if let (Some(e), Some(text)) = (&effect, v["last_assistant_message"].as_str()) {
+        if v["hook_event_name"] == "Stop" {
+            agents::save_last_answer(&ctx.paths, e.agent.id, text);
+        }
+    }
     if v["hook_event_name"] == "SessionStart" {
         session_briefing(&ctx, &v, agent, effect.as_ref().map(|e| &e.agent));
     }

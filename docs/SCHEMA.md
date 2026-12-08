@@ -15,6 +15,7 @@ Migrations live in `crates/rovibe-core/src/db.rs` (`MIGRATIONS`) and are applied
 | `generation_override` | "Generate anyway" tickets of the anti-regeneration barrier | 3 |
 | `gateway_instance` | MCP servers started by `rovibe gateway` (pid + start time, VRAM), used by `liberer_vram` | 3 |
 | `memory_note`, `memory_fts`, `memory_link` | Index of the game memory vault (the Markdown files are the source of truth): one row per note with its front matter and body, file mtime and size; FTS5 over title, tags and body (triggers); wikilinks with their resolved target (`dst`, NULL when no note matches yet) | 5 |
+| `agent_outbox` | Messages the Discord orchestrator gave a Claude Code background agent while it was working, delivered when its turn ends ([DISCORD.md](DISCORD.md)) | 13 |
 | `stat_point`, `annotation`, `stat_fetch` | Daily Open Cloud analytics values per game, metric, day and breakdown (`AcquisitionSource=Search`…) with their status (empty, `Projected` or `NotStatisticallySignificant`); chart annotations; the last fetch of each game and the series that failed | 6 |
 
 Migration 4 (phase 3) adds `asset.stored` (`0` = file indexed in place in a game folder, never deleted by
