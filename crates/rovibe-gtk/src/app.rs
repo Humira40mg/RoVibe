@@ -1,7 +1,7 @@
 //! Main window: sidebar (games and their terminals), tabbed main area, permanent status bar.
 //!
 //! ```text
-//! ┌ header: [env ▾]        Agents | Assets | Stats | Studio & locks | MCP Control        [≡] ┐
+//! ┌ header: [logo][env ▾]   Agents | Assets | Stats | Studio & locks | MCP Control  [avatar][≡] ┐
 //! │ sidebar: games ▸ terminals │ page                                                         │
 //! ├ status bar: env · Studio holder · GPU holder · queue ─────────────────────────────────────┤
 //! ```
@@ -129,6 +129,7 @@ impl App {
             .model(&env_model)
             .tooltip_text("Environment")
             .build();
+        header.pack_start(&crate::account_button::logo());
         header.pack_start(&env_drop);
         let menu = gio::Menu::new();
         menu.append(Some("Command palette"), Some("app.palette"));
@@ -144,6 +145,7 @@ impl App {
             .menu_model(&menu)
             .build();
         header.pack_end(&menu_button);
+        header.pack_end(&crate::account_button::AccountButton::new(ctx.clone()).button);
         let tile_button = gtk::ToggleButton::builder()
             .child(
                 &adw::ButtonContent::builder()

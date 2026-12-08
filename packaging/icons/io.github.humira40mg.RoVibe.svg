@@ -1,16 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <!-- RoVibe: a lowercase "r" whose arm runs into a "v", red-to-orange gradient on a dark tile -->
+  <!-- RoVibe: a tilted red-to-orange tile with an upright V cut through it -->
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#1d1a1c"/>
-      <stop offset="1" stop-color="#0e0c0d"/>
-    </linearGradient>
-    <linearGradient id="rv" gradientUnits="userSpaceOnUse" x1="24" y1="0" x2="104" y2="0">
+    <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="20" y1="20" x2="108" y2="108">
       <stop offset="0" stop-color="#e0102f"/>
       <stop offset="1" stop-color="#ff8a3d"/>
     </linearGradient>
+    <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
+      <rect width="128" height="128" fill="#fff"/>
+      <path d="M43 45 L64 86 L85 45" fill="none" stroke="#000" stroke-width="16"
+            stroke-linecap="round" stroke-linejoin="round"/>
+    </mask>
   </defs>
-  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#bg)"/>
-  <path d="M29 87 V43 M29 59 C29 48 38 41 51 41 H57 L77 87 L99 41"
-        fill="none" stroke="url(#rv)" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <g mask="url(#m)">
+    <rect x="18" y="18" width="92" height="92" rx="14" fill="url(#g)" transform="rotate(15 64 64)"/>
+  </g>
 </svg>
