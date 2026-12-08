@@ -140,6 +140,11 @@ an error. Hooks set the state on their own; this tool is for what hooks cannot s
 { "state": "waiting", "note": "Needs the Open Cloud key to upload the new sounds" }
 ```
 
+### Orchestrator tools (`rovibe mcp --orchestrator`)
+
+Only the Discord bot's orchestrator gets this server, never an agent: `agents_overview`, `agent_read`,
+`agent_start`, `agent_send`, `agent_stop`. See [DISCORD.md](DISCORD.md#how-it-works).
+
 ## Memory
 
 The game memory vault ([MEMORY.md](MEMORY.md)). Searches cover every game unless one is given: reusing a system

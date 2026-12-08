@@ -347,6 +347,16 @@ CREATE TABLE live_poll (
     r#"
 ALTER TABLE studio_session ADD COLUMN holder TEXT;
 "#,
+    // 13 — messages the orchestrator gave an agent while it was working (Discord bot, orchestrator.rs):
+    // delivered as soon as its turn ends.
+    r#"
+CREATE TABLE agent_outbox (
+  id INTEGER PRIMARY KEY,
+  agent_id INTEGER NOT NULL REFERENCES agent(id) ON DELETE CASCADE,
+  text TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+"#,
 ];
 
 /// Opens the database, sets the connection pragmas and runs pending migrations.

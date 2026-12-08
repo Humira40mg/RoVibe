@@ -16,6 +16,7 @@ mod backup_cmd;
 mod blender_cmd;
 mod cloud_cmd;
 mod daily_timer;
+mod discord_cmd;
 mod live_cmd;
 mod locks_cmd;
 mod memory_cmd;
@@ -101,7 +102,14 @@ enum Cmd {
     #[command(subcommand, name = "mcp-servers")]
     McpServers(assets_cmd::ServersCmd),
     /// Run the MCP server for agents on stdin/stdout.
-    Mcp,
+    Mcp {
+        /// The orchestrator's tools instead (start agents, give them tasks): for the Discord bot.
+        #[arg(long)]
+        orchestrator: bool,
+    },
+    /// The Discord bot: talk to an orchestrator that runs your agents, from anywhere.
+    #[command(subcommand)]
+    Discord(discord_cmd::DiscordCmd),
     /// RoVibe's MCP gateway on stdin/stdout (servers registered with `rovibe mcp-servers add`).
     Gateway {
         #[command(subcommand)]
@@ -319,7 +327,11 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         return open_window();
     };
     match cmd {
-        Cmd::Mcp => rovibe_mcp::serve_stdio(Ctx::open()?),
+        Cmd::Mcp {
+            orchestrator: false,
+        } => rovibe_mcp::serve_stdio(Ctx::open()?),
+        Cmd::Mcp { orchestrator: true } => rovibe_mcp::orchestrator::serve_stdio(Ctx::open()?),
+        Cmd::Discord(c) => discord_cmd::discord_cmd(c, json),
         Cmd::Gateway { cmd: None } => rovibe_mcp::gateway::serve(Ctx::open()?),
         Cmd::Gateway { cmd: Some(c) } => {
             let ctx = Ctx::open()?;

@@ -72,7 +72,10 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 - backups: `rovibe backup now` (database, config, game memory, optionally the asset libraries), a daily timer,
   pruning, and a restore that first saves what it replaces ([`docs/BACKUP.md`](docs/BACKUP.md));
 - voice: Claude Code's `/voice` in agent sessions, and an optional local push-to-talk with whisper.cpp
-  ([`docs/VOICE.md`](docs/VOICE.md)).
+  ([`docs/VOICE.md`](docs/VOICE.md));
+- a Discord bot of your own (outgoing connections only, answers its owner alone): an orchestrator you talk to
+  from anywhere starts agents on your games, gives them their next tasks and reports when they finish
+  ([`docs/DISCORD.md`](docs/DISCORD.md)).
 
 The roadmap is in [`docs/PLAN.md`](docs/PLAN.md); measurements are in [`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md).
 

@@ -23,6 +23,10 @@ zstd = "0.13"
 symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "ogg", "vorbis", "mp3", "flac", "adpcm"] }
 # Open Cloud (stats). Blocking client, rustls: no OpenSSL, no async runtime in the CLI.
 ureq = { version = "3.1", features = ["json"] }
+# Discord gateway (discord.rs): a plain WebSocket over the same rustls as ureq.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+rustls = "0.23"
+webpki-roots = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "tga"] }
 
 [dev-dependencies]

@@ -994,6 +994,9 @@ pub struct StartOptions {
     pub cli: Option<String>,
     /// Start somewhere else than the game's code folder.
     pub cwd: Option<PathBuf>,
+    /// Continue this Claude Code session (`--resume`) instead of starting a new conversation; `task` is
+    /// then the next message.
+    pub resume: Option<String>,
 }
 
 /// A command line: program, arguments, folder, and the session's environment (`ROVIBE_*`), which goes
@@ -1104,7 +1107,9 @@ pub fn plan_launch(
         crate::util::write_atomic(&f, serde_json::to_string_pretty(&m)?.as_bytes())?;
         claude.extend(["--mcp-config".into(), f.to_string_lossy().into_owned()]);
     }
-    if let (Some(sid), "tmux") = (
+    if let Some(sid) = &o.resume {
+        claude.extend(["--resume".into(), sid.clone()]);
+    } else if let (Some(sid), "tmux") = (
         &a.session_id,
         o.backend.as_deref().unwrap_or(&cfg.agents.backend),
     ) {
@@ -1634,6 +1639,253 @@ pub fn delete(conn: &Connection, paths: &Paths, a: &Agent) -> anyhow::Result<Vec
     Ok(notes)
 }
 
+// ---------------------------------------------------------------------------------------------
+// Talking to a running agent, reading what it shows (the orchestrator, docs/DISCORD.md)
+
+/// What happened to a message for an agent.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub enum Delivery {
+    /// Typed into its session.
+    Typed,
+    /// Its session had ended or was idle: resumed with the message as the next prompt.
+    Resumed,
+}
+
+/// Puts `text` into a tmux session as a paste (line breaks do not send it early), then presses Enter.
+fn tmux_paste(session: &str, text: &str) -> anyhow::Result<()> {
+    let buf = format!("rovibe-msg-{}", std::process::id());
+    let mut load = Command::new("tmux")
+        .args(["load-buffer", "-b", &buf, "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("running tmux")?;
+    if let Some(mut i) = load.stdin.take() {
+        use std::io::Write;
+        i.write_all(text.as_bytes())?;
+    }
+    anyhow::ensure!(load.wait()?.success(), "tmux load-buffer failed");
+    for args in [
+        vec!["paste-buffer", "-p", "-d", "-b", &buf, "-t", session],
+        vec!["send-keys", "-t", session, "Enter"],
+    ] {
+        let st = Command::new("tmux")
+            .args(&args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?;
+        anyhow::ensure!(st.success(), "tmux {} failed", args[0]);
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    Ok(())
+}
+
+/// Gives `text` to agent `a` as its next prompt.
+///
+/// A tmux session that runs gets it typed in (the CLI queues it if it is busy). A Claude Code
+/// background session cannot be typed into from outside: it is stopped and resumed with the message
+/// (`claude --bg --resume`), its conversation kept. Do not call this while such a session is working:
+/// it would be interrupted (the orchestrator queues those messages until the agent's turn ends).
+pub fn deliver(
+    conn: &Connection,
+    cfg: &Config,
+    paths: &Paths,
+    a: &Agent,
+    text: &str,
+    rovibe: &Path,
+) -> anyhow::Result<(Agent, Delivery)> {
+    let text = text.trim();
+    anyhow::ensure!(!text.is_empty(), "empty message");
+    if uses_tmux(&a.backend) {
+        if let Some(h) = a.handle.as_deref().filter(|h| tmux_has(h)) {
+            tmux_paste(h, text)?;
+            let c = Change {
+                state: Some("working".into()),
+                waiting_for: Some(None),
+                unarchive: true,
+                ..Change::default()
+            };
+            let a = update(conn, a.id, &c, now())?.unwrap_or_else(|| a.clone());
+            journal_send(conn, &a, text, "typed")?;
+            return Ok((a, Delivery::Typed));
+        }
+        anyhow::ensure!(
+            a.backend == "tmux",
+            "« {} »'s {} session has ended: start a new agent for this game",
+            a.name,
+            a.backend
+        );
+    }
+    let sid = a.session_id.clone().with_context(|| {
+        format!(
+            "« {} » has no Claude Code session id yet: wait until it has started",
+            a.name
+        )
+    })?;
+    let gid = a
+        .game_id
+        .with_context(|| format!("« {} » belongs to no game", a.name))?;
+    let g = games::get(conn, &gid.to_string())?;
+    let cwd = a
+        .cwd
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|d| d.is_dir())
+        .with_context(|| format!("the folder of « {} » is gone", a.name))?;
+    // An idle background session still runs: stop it so the resume continues it, not a copy.
+    if a.backend == "claude-bg" {
+        if let Some(h) = &a.handle {
+            let mut c = Command::new(claude_bin());
+            c.args(["stop", h]).current_dir(&cwd);
+            let _ = run_with_timeout(c, Duration::from_secs(30));
+        }
+    }
+    let o = StartOptions {
+        task: text.to_string(),
+        model: a.model.clone(),
+        backend: Some(a.backend.clone()),
+        resume: Some(sid),
+        ..StartOptions::default()
+    };
+    let launch = plan_launch(cfg, paths, &g, a, &o, rovibe, &cwd)?;
+    let (ok, out) = run_with_timeout(launch.command(), Duration::from_secs(60))?;
+    anyhow::ensure!(
+        ok,
+        "could not resume « {} »: {}",
+        a.name,
+        if out.trim().is_empty() {
+            "claude exited with an error"
+        } else {
+            out.trim()
+        }
+    );
+    let handle = if uses_tmux(&a.backend) {
+        Some(tmux_session(a))
+    } else {
+        parse_backgrounded(&out)
+    };
+    let c = Change {
+        state: Some("working".into()),
+        waiting_for: Some(None),
+        handle,
+        unarchive: true,
+        ..Change::default()
+    };
+    let a = update(conn, a.id, &c, now())?.unwrap_or_else(|| a.clone());
+    journal_send(conn, &a, text, "resumed")?;
+    Ok((a, Delivery::Resumed))
+}
+
+fn journal_send(conn: &Connection, a: &Agent, text: &str, how: &str) -> anyhow::Result<()> {
+    crate::journal::log(
+        conn,
+        "orchestrator",
+        a.game_id,
+        "agent.message",
+        &json!({ "agent": a.id, "name": a.name, "how": how, "message": summary(text) }),
+    )
+}
+
+/// Runs `c` and returns its output, killed after `limit`. Reads while it runs (long outputs).
+fn run_capture(mut c: Command, limit: Duration) -> anyhow::Result<String> {
+    c.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = c.spawn().context("starting the command")?;
+    let pid = child.id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    match rx.recv_timeout(limit) {
+        Ok(out) => {
+            let out = out?;
+            let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
+            if !out.status.success() {
+                s.push_str(&String::from_utf8_lossy(&out.stderr));
+            }
+            Ok(strip_ansi(&s))
+        }
+        Err(_) => {
+            unsafe {
+                libc::kill(pid as i32, libc::SIGKILL);
+            }
+            bail!("no answer after {} s", limit.as_secs())
+        }
+    }
+}
+
+/// The last `lines` lines an agent's session shows (`claude logs`, or the tmux pane).
+pub fn screen(a: &Agent, lines: usize) -> anyhow::Result<String> {
+    let lines = lines.clamp(5, 400);
+    let h = a
+        .handle
+        .clone()
+        .with_context(|| format!("« {} » has no session yet", a.name))?;
+    let mut c;
+    if uses_tmux(&a.backend) {
+        anyhow::ensure!(tmux_has(&h), "« {} »'s session has ended", a.name);
+        c = Command::new("tmux");
+        c.args([
+            "capture-pane",
+            "-p",
+            "-J",
+            "-t",
+            &h,
+            "-S",
+            &format!("-{lines}"),
+        ]);
+    } else {
+        c = Command::new(claude_bin());
+        c.args(["logs", &h]);
+        if let Some(d) = a.cwd.as_deref().filter(|d| Path::new(d).is_dir()) {
+            c.current_dir(d);
+        }
+    }
+    let out = run_capture(c, Duration::from_secs(20))?;
+    let all: Vec<&str> = out.lines().map(str::trim_end).collect();
+    // Trailing blank lines of a terminal screen say nothing.
+    let end = all.iter().rposition(|l| !l.is_empty()).map_or(0, |i| i + 1);
+    let start = end.saturating_sub(lines);
+    Ok(all[start..end].join("\n"))
+}
+
+/// Where the hook keeps an agent's last full answer.
+pub fn last_answer_file(paths: &Paths, id: i64) -> PathBuf {
+    paths
+        .state_dir
+        .join("agents")
+        .join(id.to_string())
+        .join("last_answer.md")
+}
+
+/// Keeps an agent's last full answer (the `Stop` hook), at most 20 000 characters (the end).
+pub fn save_last_answer(paths: &Paths, id: i64, text: &str) {
+    let text = text.trim();
+    if text.is_empty() {
+        return;
+    }
+    let n = text.chars().count();
+    let kept: String = if n > 20_000 {
+        format!("…{}", text.chars().skip(n - 20_000).collect::<String>())
+    } else {
+        text.to_string()
+    };
+    let f = last_answer_file(paths, id);
+    if let Some(d) = f.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = crate::util::write_atomic(&f, kept.as_bytes());
+}
+
+/// The agent's last full answer, when the hook saw one.
+pub fn last_answer(paths: &Paths, id: i64) -> Option<String> {
+    std::fs::read_to_string(last_answer_file(paths, id))
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+}
+
 /// One entry of `claude agents --json`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct BgEntry {
@@ -1805,6 +2057,24 @@ pub fn reconcile(
         }
     }
     Ok(changed)
+}
+
+/// Brings the recorded states in line with Claude Code and tmux (quietly keeps the recorded states
+/// when Claude Code cannot be asked). Returns the agents that changed.
+pub fn sync_all(conn: &Connection) -> anyhow::Result<Vec<Agent>> {
+    let rows: Vec<Agent> = list(conn, true, None)?
+        .into_iter()
+        .filter(|a| !a.is_archived() || a.is_active())
+        .collect();
+    if rows.is_empty() {
+        return Ok(vec![]);
+    }
+    let sessions = if rows.iter().any(|a| a.backend == "claude-bg") {
+        claude_sessions().ok()
+    } else {
+        None
+    };
+    reconcile(conn, sessions.as_deref(), &tmux_has, now())
 }
 
 /// True when tmux has a session of that name.

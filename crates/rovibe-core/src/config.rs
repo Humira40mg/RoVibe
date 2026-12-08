@@ -56,6 +56,9 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "RobloxSettings::is_default")]
     pub roblox: RobloxSettings,
 
+    #[serde(default)]
+    pub discord: DiscordSettings,
+
     #[serde(default, rename = "mcp_server", skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<McpServerEntry>,
 }
@@ -773,6 +776,44 @@ impl RobloxSettings {
     }
 }
 
+/// The Discord bot and its orchestrator (discord.rs, orchestrator.rs, docs/DISCORD.md). Off by default.
+/// The bot token is a key (`rovibe key set discord-bot`), never here.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct DiscordSettings {
+    /// Run the bot (as the `rovibe-discord` systemd user service, so it keeps running without the window).
+    pub enabled: bool,
+    /// The only Discord user the bot listens to (Developer Mode › right-click your name › Copy User ID).
+    pub owner_id: String,
+    /// Claude model of the orchestrator; empty: Claude Code's default.
+    pub model: Option<String>,
+    /// What the bot does when an agent finishes, waits or fails: `orchestrator` (the orchestrator reads it
+    /// and reports, and may give the agent a next task), `notify` (a plain message) or `off`.
+    pub events: String,
+    /// Orchestrator turns in a row on agent events alone, without a message from you; past it, plain
+    /// messages until you write again (keeps agents from bouncing work forever).
+    pub max_auto_turns: u32,
+    /// Longest orchestrator turn, in minutes.
+    pub turn_timeout_min: u64,
+    /// Permission mode of agents the orchestrator starts; empty: `[agents] permission_mode`. Nobody is
+    /// at the computer to answer a prompt, so `acceptEdits` or `auto` keep them going.
+    pub agent_permission_mode: Option<String>,
+}
+
+impl Default for DiscordSettings {
+    fn default() -> Self {
+        DiscordSettings {
+            enabled: false,
+            owner_id: String::new(),
+            model: None,
+            events: "orchestrator".into(),
+            max_auto_turns: 6,
+            turn_timeout_min: 15,
+            agent_permission_mode: None,
+        }
+    }
+}
+
 /// Optional local push-to-talk with whisper.cpp (docs/VOICE.md). Off by default.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -907,6 +948,16 @@ impl Config {
                 "agents.mcp « {} » is not one of auto, always, never",
                 self.agents.mcp
             );
+        }
+        if !["orchestrator", "notify", "off"].contains(&self.discord.events.as_str()) {
+            bail!(
+                "discord.events « {} » is not one of orchestrator, notify, off",
+                self.discord.events
+            );
+        }
+        let owner = self.discord.owner_id.trim();
+        if !owner.is_empty() && (owner.len() < 15 || !owner.chars().all(|c| c.is_ascii_digit())) {
+            bail!("discord.owner_id « {owner} » is not a Discord user id (a long number)");
         }
         if let Some(a) = &self.active_environment {
             if !self.environments.iter().any(|e| &e.name == a) {
