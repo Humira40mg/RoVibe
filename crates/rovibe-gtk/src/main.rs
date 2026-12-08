@@ -58,6 +58,7 @@ fn main() -> gtk::glib::ExitCode {
                 let a2 = a.clone();
                 a.window.connect_close_request(move |_| {
                     a2.release_own_locks();
+                    discord::stop();
                     gtk::glib::Propagation::Proceed
                 });
                 a.window.present()
@@ -68,5 +69,6 @@ fn main() -> gtk::glib::ExitCode {
             }
         }
     });
+    app.connect_shutdown(|_| discord::stop());
     app.run()
 }

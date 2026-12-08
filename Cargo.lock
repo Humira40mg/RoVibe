@@ -1984,6 +1984,7 @@ dependencies = [
  "gtk4",
  "image",
  "libadwaita",
+ "libc",
  "rovibe-core",
  "serde_json",
  "tempfile",

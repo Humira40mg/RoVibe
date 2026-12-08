@@ -9,15 +9,92 @@ use crate::studio_page::run_rovibe;
 
 const KEY: &str = "discord-bot";
 
+thread_local! {
+    /// The bot this window started (`rovibe discord run --window <pid>`).
+    static BOT: std::cell::RefCell<Option<std::process::Child>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Starts the bot when it is turned on and set up. It runs while the window is open: it stops when
+/// the window closes (`stop`), and with the window's process however it ends.
+pub fn start_if_enabled(ctx: &Shared) {
+    let (on, paths) = {
+        let c = ctx.borrow();
+        (
+            c.config.discord.enabled && !c.config.discord.owner_id.trim().is_empty(),
+            c.paths.clone(),
+        )
+    };
+    if !on || secrets::get(&paths, KEY).ok().flatten().is_none() {
+        return;
+    }
+    let log = std::fs::create_dir_all(paths.logs_dir())
+        .and_then(|_| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(paths.logs_dir().join("discord.log"))
+        })
+        .ok();
+    let mut c = std::process::Command::new(crate::studio_page::rovibe_bin());
+    c.args([
+        "discord",
+        "run",
+        "--window",
+        &std::process::id().to_string(),
+    ])
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::null());
+    if let Some(f) = log {
+        c.stderr(f);
+    }
+    // SAFETY: die_with_parent only calls prctl.
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        c.pre_exec(orchestrator::die_with_parent);
+    }
+    match c.spawn() {
+        Ok(child) => BOT.with(|b| *b.borrow_mut() = Some(child)),
+        Err(e) => eprintln!("rovibe-app: Discord bot: {e}"),
+    }
+}
+
+/// Stops the bot this window started.
+pub fn stop() {
+    BOT.with(|b| {
+        if let Some(mut child) = b.borrow_mut().take() {
+            // SIGTERM: its orchestrator turn ends with it.
+            // SAFETY: plain kill(2) on our own child.
+            unsafe {
+                libc::kill(child.id() as i32, libc::SIGTERM);
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while std::time::Instant::now() < deadline {
+                if child.try_wait().ok().flatten().is_some() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    });
+}
+
+/// Stops and starts the bot again (after its settings changed).
+pub fn restart(ctx: &Shared) {
+    stop();
+    start_if_enabled(ctx);
+}
+
 /// What the bot is doing, in one line.
 fn status_line(ctx: &Shared) -> String {
-    let paths = ctx.borrow().paths.clone();
-    let service = orchestrator::service_state();
-    let bot = orchestrator::read_status(&paths);
-    match (service.as_str(), bot) {
-        ("not installed", _) => "Off".into(),
-        ("active", Some(b)) if b.connected => format!(
-            "Running, connected{}{}",
+    let (on, paths) = {
+        let c = ctx.borrow();
+        (c.config.discord.enabled, c.paths.clone())
+    };
+    match orchestrator::running_bot(&paths) {
+        Some(b) if b.connected => format!(
+            "Running while RoVibe is open, connected{}{}",
             b.bot_name.map(|n| format!(" as {n}")).unwrap_or_default(),
             if b.busy {
                 " · the orchestrator is answering"
@@ -25,15 +102,15 @@ fn status_line(ctx: &Shared) -> String {
                 ""
             }
         ),
-        ("active", Some(b)) => format!(
+        Some(b) => format!(
             "Running, not connected{}",
             b.error.map(|e| format!(": {e}")).unwrap_or_default()
         ),
-        ("active", None) => "Starting…".into(),
-        (s, Some(b)) if b.error.is_some() => {
-            format!("Stopped ({s}): {}", b.error.unwrap_or_default())
-        }
-        (s, _) => format!("Stopped ({s})"),
+        None if !on => "Off".into(),
+        None => match orchestrator::read_status(&paths).and_then(|b| b.error) {
+            Some(e) => format!("Stopped: {e}"),
+            None => "Stopped".into(),
+        },
     }
 }
 
@@ -102,7 +179,7 @@ pub fn settings(parent: &gtk::Widget, ctx: Shared, toast: impl Fn(String) + 'sta
         .build();
     let enabled = adw::SwitchRow::builder()
         .title("Run the bot")
-        .subtitle("Keeps running when RoVibe is closed and starts with your session (systemd user service)")
+        .subtitle("While RoVibe is open: it starts with the window and stops when you close it")
         .active(cfg.enabled)
         .build();
     group.add(&token_state);
@@ -208,7 +285,6 @@ pub fn settings(parent: &gtk::Widget, ctx: Shared, toast: impl Fn(String) + 'sta
         if on && owner_id.is_empty() {
             return fail("Your Discord user id is needed: the bot answers only you.".into());
         }
-        let was_on = ctx.borrow().config.discord.enabled;
         let r = {
             let mut c = ctx.borrow_mut();
             let mut s = c.config.discord.clone();
@@ -226,18 +302,16 @@ pub fn settings(parent: &gtk::Widget, ctx: Shared, toast: impl Fn(String) + 'sta
             return fail(format!("{e:#}"));
         }
         d.close();
-        // (Re)start after any change while on: the bot reads its settings when it starts.
-        if on || was_on || orchestrator::service_state() != "not installed" {
-            let t = toast.clone();
-            let verb = if on { "enable" } else { "disable" };
-            run_rovibe(vec!["discord".into(), verb.into()], move |r| match r {
-                Ok(_) if on => (*t)("Discord bot running: write to it on Discord".into()),
-                Ok(_) => (*t)("Discord bot stopped".into()),
-                Err(e) => (*t)(format!("Discord bot: {e}")),
-            });
-        } else {
-            (*toast)("Discord settings saved".into());
-        }
+        // The bot reads its settings when it starts: start it again with the new ones.
+        restart(&ctx);
+        (*toast)(
+            if on {
+                "Discord bot running while RoVibe is open: write to it on Discord"
+            } else {
+                "Discord bot off"
+            }
+            .into(),
+        );
     });
     dialog.present(Some(parent));
 }

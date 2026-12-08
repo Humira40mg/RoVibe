@@ -22,6 +22,7 @@ from your phone.
    write to people it shares a server with.
 3. In Discord: **Settings › Advanced › Developer Mode**, then right-click your name › **Copy User ID**.
 4. In RoVibe: menu › **Discord bot…**: paste the token and your user id, turn on **Run the bot**, Save.
+   The bot runs **while RoVibe's window is open**: it starts with the window and stops when you close it.
    **Send me a test** checks everything: you get a direct message from the bot.
 
 Then write to the bot in a direct message.
@@ -30,14 +31,16 @@ From a terminal instead:
 
 ```sh
 rovibe discord setup --owner <your user id> --token-stdin   # paste the token, then Ctrl+D
-rovibe discord enable      # installs and starts the systemd user service
+rovibe discord enable      # the window runs the bot while it is open
 rovibe discord test        # the bot sends you a direct message
 rovibe discord status
 ```
 
-The bot runs as the systemd user service `rovibe-discord.service`, so it keeps running when the window is
-closed and starts again with your session. `rovibe discord disable` stops it and removes the service.
-`rovibe discord run` runs it in a terminal instead (what the service runs).
+The window starts the bot (`rovibe discord run --window <its pid>`) when it opens and stops it when it closes;
+the kernel also ends the bot if the window's process dies. Only one bot runs at a time. Agents keep working
+when the window closes; you just stop hearing from Discord until you open it again. `rovibe discord run` runs
+the bot in a terminal instead, without the window (stop it with Ctrl+C). Its log is
+`~/.local/state/rovibe/logs/discord.log` when the window runs it.
 
 ## In Discord
 
@@ -94,13 +97,13 @@ turn_timeout_min = 15
 # agent_permission_mode = "acceptEdits"
 ```
 
-The bot reads its settings when it starts: saving them in the window restarts it.
+The bot reads its settings when it starts: saving them in the window restarts it. With `enabled = false` a
+bot started by the window stops within 20 s.
 
 ## Troubleshooting
 
-- `rovibe discord status` shows the service, the connection and the last error.
+- `rovibe discord status` shows whether the bot runs, the connection and the last error.
 - *Discord refused the bot token*: reset it in the Developer Portal and paste it again.
 - No direct message from the bot: it must share a server with you (step 2).
 - The orchestrator answers "Not logged in" or similar: `claude` must be signed in for your user (run `claude`
-  once in a terminal). The service gets the `PATH` of whoever enabled it, so `claude` is found the same way.
-- `journalctl --user -u rovibe-discord` shows the bot's log.
+  once in a terminal). The bot uses the window's `PATH` to find `claude`.

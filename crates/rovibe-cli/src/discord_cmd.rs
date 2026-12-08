@@ -29,14 +29,18 @@ pub enum DiscordCmd {
         #[arg(long)]
         token_stdin: bool,
     },
-    /// Install and start the bot as a systemd user service (it keeps running without the window).
+    /// Turn the bot on: RoVibe's window runs it while it is open.
     Enable,
-    /// Stop the bot and remove its service.
+    /// Turn the bot off (a running bot stops at its next check).
     Disable,
-    /// Settings, service and connection state.
+    /// Settings and connection state.
     Status,
-    /// Run the bot in this terminal (what the service runs).
-    Run,
+    /// Run the bot in this terminal (the window runs it this way while it is open).
+    Run {
+        /// Stop when this process (the window) ends.
+        #[arg(long)]
+        window: Option<u32>,
+    },
     /// Send yourself a direct message from the bot (checks the token, your id and the shared server).
     Test {
         #[arg(default_value = "RoVibe test message: the bot can reach you.")]
@@ -70,7 +74,7 @@ fn owner(ctx: &Ctx) -> anyhow::Result<String> {
 
 pub fn discord_cmd(c: DiscordCmd, json_out: bool) -> anyhow::Result<()> {
     match c {
-        DiscordCmd::Run => run(),
+        DiscordCmd::Run { window } => run(window),
         DiscordCmd::Setup { owner, token_stdin } => {
             let mut ctx = Ctx::open()?;
             if let Some(o) = owner {
@@ -94,16 +98,11 @@ pub fn discord_cmd(c: DiscordCmd, json_out: bool) -> anyhow::Result<()> {
             owner(&ctx)?;
             ctx.config.discord.enabled = true;
             ctx.save_config()?;
-            orchestrator::service_enable(&rovibe_exe())?;
             if json_out {
-                println!(
-                    "{}",
-                    json!({ "enabled": true, "service": orchestrator::UNIT })
-                );
+                println!("{}", json!({ "enabled": true }));
             } else {
                 println!(
-                    "Discord bot started ({}); it starts again with your session",
-                    orchestrator::UNIT
+                    "Discord bot on: it runs while RoVibe's window is open (reopen the window if it is open)"
                 );
             }
             Ok(())
@@ -112,11 +111,10 @@ pub fn discord_cmd(c: DiscordCmd, json_out: bool) -> anyhow::Result<()> {
             let mut ctx = Ctx::open()?;
             ctx.config.discord.enabled = false;
             ctx.save_config()?;
-            orchestrator::service_disable()?;
             if json_out {
                 println!("{}", json!({ "enabled": false }));
             } else {
-                println!("Discord bot stopped");
+                println!("Discord bot off (reopen the window if it is open)");
             }
             Ok(())
         }
@@ -129,7 +127,7 @@ pub fn discord_cmd(c: DiscordCmd, json_out: bool) -> anyhow::Result<()> {
                 "enabled": ctx.config.discord.enabled,
                 "owner_id": ctx.config.discord.owner_id,
                 "token": tok.as_ref().map(|t| secrets::masked(&t.0)),
-                "service": orchestrator::service_state(),
+                "running": orchestrator::running_bot(&ctx.paths).is_some(),
                 "bot": st,
                 "conversation": state.session_id,
                 "events": ctx.config.discord.events,
@@ -152,16 +150,18 @@ pub fn discord_cmd(c: DiscordCmd, json_out: bool) -> anyhow::Result<()> {
                 tok.map(|t| secrets::masked(&t.0))
                     .unwrap_or_else(|| "(not set)".into())
             );
-            println!("service       {}", orchestrator::service_state());
             if let Some(s) = st {
+                let running = orchestrator::running_bot(&ctx.paths).is_some();
                 println!(
-                    "bot           {}{}",
-                    if s.connected {
-                        "connected"
-                    } else {
-                        "not connected"
-                    },
-                    s.bot_name.map(|n| format!(" as {n}")).unwrap_or_default()
+                    "bot           {}",
+                    match (running, s.connected) {
+                        (false, _) => "not running (it runs while RoVibe's window is open)".into(),
+                        (true, true) => format!(
+                            "running, connected{}",
+                            s.bot_name.map(|n| format!(" as {n}")).unwrap_or_default()
+                        ),
+                        (true, false) => "running, not connected".to_string(),
+                    }
                 );
                 if let Some(e) = s.error {
                     println!("last error    {e}");
@@ -307,9 +307,14 @@ struct Running {
     typing_at: Instant,
 }
 
-fn run() -> anyhow::Result<()> {
+fn run(window: Option<u32>) -> anyhow::Result<()> {
     let ctx = Ctx::open()?;
     let paths = ctx.paths.clone();
+    // One bot at a time (two would answer every message twice).
+    let Some(_lock) = orchestrator::lock_bot(&paths)? else {
+        eprintln!("rovibe discord: a bot is already running");
+        return Ok(());
+    };
     let mut status = BotStatus {
         pid: std::process::id(),
         updated_at: now(),
@@ -372,6 +377,17 @@ fn run() -> anyhow::Result<()> {
     let mut last_sync = Instant::now();
 
     loop {
+        // The window closed: the bot goes with it.
+        if window.is_some_and(|pid| !orchestrator::alive(pid)) {
+            if let Some(mut r) = running.take() {
+                r.turn.kill();
+            }
+            status.connected = false;
+            status.busy = false;
+            orchestrator::write_status(&paths, &status);
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            return Ok(());
+        }
         match rx.recv_timeout(Duration::from_millis(500)) {
             Ok(Event::Ready { bot_name, .. }) => {
                 status.connected = true;
@@ -460,6 +476,17 @@ fn run() -> anyhow::Result<()> {
             last_tick = Instant::now();
             if last_sync.elapsed() >= Duration::from_secs(20) {
                 last_sync = Instant::now();
+                // Turned off meanwhile (window or `rovibe discord disable`): stop.
+                let cfg = rovibe_core::Config::load_or_default(&paths.config_file());
+                if cfg.is_ok_and(|c| !c.discord.enabled) && window.is_some() {
+                    if let Some(mut r) = running.take() {
+                        r.turn.kill();
+                    }
+                    status.connected = false;
+                    orchestrator::write_status(&paths, &status);
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    return Ok(());
+                }
                 let _ = agents::sync_all(&ctx.db);
             }
             if let Ok(list) = agents::list(&ctx.db, true, None) {
