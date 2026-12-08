@@ -421,6 +421,27 @@ pub fn view_file(
     render(cfg, paths, LIBRARY_SCENE, views, None, None, None)
 }
 
+/// A label as a file name the page shows back: letters of any language, digits and spaces are kept.
+fn label_name(label: &str) -> String {
+    let out: String = label
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || " _.-()".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect();
+    if out.trim().is_empty() {
+        "image".into()
+    } else {
+        out
+    }
+}
+
 /// Largest side of an image `show` puts on the page (bigger ones are scaled down for it).
 const SHOW_MAX: u32 = 2048;
 
@@ -472,7 +493,7 @@ pub fn show(
             Some(l) => format!("{l} {stem}"),
             None => stem,
         };
-        let name = safe_name(&name);
+        let name = label_name(&name);
         // Files sort by modification time; distinct names keep every image of one call.
         let file = folder.join(format!("{}-{name}.png", start + i as u128));
         let tmp = file.with_extension("png.tmp");
@@ -555,8 +576,14 @@ mod tests {
         assert_eq!(shown.get_pixel(0, 0)[3], 255);
         assert_eq!(shown.get_pixel(4, 4), &image::Rgba([255, 255, 255, 255]));
 
-        let r = show(&paths, "boat-1", &[r[1].file.clone()], Some("QA sheet")).unwrap();
-        assert_eq!(r[0].view, "QA_sheet");
+        let r = show(
+            &paths,
+            "boat-1",
+            &[r[1].file.clone()],
+            Some("Fumée v2 / 4x4"),
+        )
+        .unwrap();
+        assert_eq!(r[0].view, "Fumée v2 _ 4x4");
         assert!(show(&paths, "boat-1", &[d.path().join("nope.png")], None).is_err());
         assert!(show(&paths, "boat-1", &[], None).is_err());
     }
