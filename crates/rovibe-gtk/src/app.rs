@@ -136,6 +136,7 @@ impl App {
         menu.append(Some("Agent settings…"), Some("app.agent-settings"));
         menu.append(Some("New environment…"), Some("app.add-env"));
         menu.append(Some("API keys…"), Some("app.api-keys"));
+        menu.append(Some("Discord bot…"), Some("app.discord"));
         menu.append(Some("Publish to players…"), Some("app.publish"));
         menu.append(Some("Back up now"), Some("app.backup"));
         menu.append(Some("Quit"), Some("app.quit"));
@@ -488,6 +489,9 @@ impl App {
         }
         if std::env::var_os("ROVIBE_AGENT_SETTINGS").is_some() {
             a.agent_settings();
+        }
+        if std::env::var_os("ROVIBE_DISCORD_DIALOG").is_some() {
+            a.discord_settings();
         }
         // Same, for screenshots: start on a page (agents, assets, stats, studio, mcp).
         if let Ok(p) = std::env::var("ROVIBE_PAGE") {
@@ -857,6 +861,7 @@ impl App {
         self.action(app, "new-agent", &["<Ctrl><Shift>a"], |a| a.new_agent());
         self.action(app, "new-agent-form", &[], |a| a.new_agent_form());
         self.action(app, "agent-settings", &[], |a| a.agent_settings());
+        self.action(app, "discord", &[], |a| a.discord_settings());
         self.action(app, "publish", &["<Ctrl><Shift>p"], |a| a.publish());
         let w = self.window.clone();
         self.action(app, "quit", &["<Ctrl><Shift>q"], move |_| w.close());
@@ -1065,6 +1070,11 @@ impl App {
             Command::new("Import games from a folder…", "", "app.import-games"),
             Command::new("New environment…", "", "app.add-env"),
             Command::new("API keys…", "", "app.api-keys"),
+            Command::new(
+                "Discord bot (talk to your agents from anywhere)…",
+                "",
+                "app.discord",
+            ),
             Command::new(
                 "Back up now (database, config, game memory)",
                 "",
@@ -1779,6 +1789,13 @@ impl App {
             self.selected_game.borrow().clone(),
             Rc::new(move |req, done| me.start_agent(req, done)),
         );
+    }
+
+    fn discord_settings(self: &Rc<Self>) {
+        let me = self.clone();
+        crate::discord::settings(self.window.upcast_ref(), self.ctx.clone(), move |m| {
+            me.toast(&m)
+        });
     }
 
     fn agent_settings(self: &Rc<Self>) {

@@ -14,7 +14,7 @@ use anyhow::{Context, bail};
 use crate::paths::Paths;
 
 /// Purposes a key can serve (one key per purpose, with only the permissions it needs).
-pub const KEYS: [(&str, &str); 5] = [
+pub const KEYS: [(&str, &str); 6] = [
     (
         "analytics",
         "universe.analytics:read — read the games' analytics",
@@ -36,6 +36,10 @@ pub const KEYS: [(&str, &str); 5] = [
         "agent-cloud",
         "luau-execution, game events, assets — agents run Luau tests in the cloud and manage events and \
          thumbnails, asking you each time (optional)",
+    ),
+    (
+        "discord-bot",
+        "Discord bot token — talk to RoVibe's orchestrator from Discord (optional, docs/DISCORD.md)",
     ),
 ];
 

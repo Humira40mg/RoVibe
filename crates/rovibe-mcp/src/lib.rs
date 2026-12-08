@@ -9,6 +9,7 @@
 
 pub mod gateway;
 pub mod ops;
+pub mod orchestrator;
 pub mod studio_client;
 
 use std::sync::{Arc, Mutex};
