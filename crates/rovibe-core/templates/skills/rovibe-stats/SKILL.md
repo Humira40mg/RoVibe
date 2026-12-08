@@ -7,13 +7,17 @@ description: Measure what players do in this game with the RoVibe Stats module (
 # Game stats with the RoVibe Stats module
 
 The game has a server module `RoVibe/Stats` in ServerScriptService (Luau: `RoVibe/Stats.luau`,
-roblox-ts: `rovibe/stats.ts`). It is the only place that talks to `AnalyticsService`. RoVibe reads
-the results every day through Roblox Open Cloud and shows them on its Stats page.
+roblox-ts: `rovibe/stats.ts`). It is the only place that talks to `AnalyticsService`. Each call goes
+to two places: Roblox's analytics (RoVibe reads them once a day) and RoVibe's **live stats**, through
+the `Live` module next to it, seen in RoVibe about 15 seconds later.
 
-## Do not measure what Roblox already measures
+## Do not measure what is already measured
 
-Retention (D1/D7/D30), playtime, session length, daily players, visits, revenue, paying players and
-where players come from are recorded by Roblox for every game. Never log them again.
+`Live` (with `LiveAuto`) records every session, start and end, and how many players each server has:
+RoVibe computes players online, sessions, session length, playtime, new players, bounce and D1/D7
+retention from them, in real time. Roblox also records retention, playtime, daily players, visits,
+revenue and traffic sources. Never log any of these again, and never call `Live` directly from game
+code: go through `Stats`.
 
 ## What to measure
 
@@ -39,12 +43,16 @@ where players come from are recorded by Roblox for every game. Never log them ag
 
 - Server only. Client actions reach the server through a `RemoteEvent`; check them on the server
   before logging (never trust a step number sent by a client).
-- Events are not sent from Studio (the module prints them in the Output instead): test there by
-  reading the Output, real numbers appear a day after a published session.
+- Events are not sent from Studio (the modules print them in the Output instead): test there by
+  reading the Output. From a published server, live numbers appear within seconds (`live_summary`),
+  Roblox's a day later (`stats_summary`).
+- Leave `Live.luau` / `live.ts` and `LiveAuto` as they are: RoVibe reads exactly what they send. If the
+  game already uses MemoryStore or DataStore, the names `RoVibeLive` are RoVibe's; do not reuse them.
 - Keep the calls next to the code they measure, one line each; never let analytics break gameplay
   (the module already wraps every call).
 - When you add or change what is measured, record it in the game memory with `memory_write`
   (kind `system`, note "Stats instrumentation"): which steps, events and currencies exist, and where
   they are logged. After a release that changes gameplay, write a note of kind `update`: RoVibe shows
   it on the charts so its effect on the numbers can be read.
-- Read the numbers with the `stats_summary` tool of RoVibe.
+- Read the numbers with RoVibe's tools: `live_summary` (today, real time: right after a publish or a
+  change) and `stats_summary` (Roblox's daily history and trends).

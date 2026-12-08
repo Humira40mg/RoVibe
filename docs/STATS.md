@@ -6,7 +6,9 @@ sources, and the game's own events, economy and funnels. Days are annotated with
 update, an ad campaign, a new thumbnail) so the effect of a change can be read on the chart.
 
 The numbers come from the [Open Cloud Analytics Query API](https://create.roblox.com/docs/cloud/guides/analytics),
-read-only. RoVibe never writes to your experience.
+read-only, and arrive a day late. Above them, the **Live** section shows RoVibe's own real-time numbers (players
+online, sessions, new players, bounce, D1/D7, today's funnels), computed from what the game sends: see
+[LIVE.md](LIVE.md).
 
 ## 1. An API key
 
@@ -108,7 +110,8 @@ agent that records a release in memory annotates the chart at the same time.
 
 ## 5. Agents
 
-Agents read the numbers with the `stats_summary` MCP tool (about ten lines of text, allowed without a prompt) and
+Agents read the numbers with the `stats_summary` MCP tool (about ten lines of text, allowed without a prompt; today's
+live numbers with `live_summary`) and
 add the game's own measurements with the RoVibe Stats module: [INSTRUMENT.md](INSTRUMENT.md).
 
 ## Configuration
@@ -127,5 +130,5 @@ instrument_on_import = true # add the Stats module after `game import-place`
   treats a series whose values all stay within 0–1 as fractions.
 - A user-owned key works for experiences of a group where you have a role; group-owned keys do not offer the
   analytics permission (December 2026).
-- Data store reading (`universe-datastores.objects:read`) is not used: everything above comes from Roblox's own
-  analytics, which need no change to how a game saves its data.
+- Data store reading is not used for these numbers: everything above comes from Roblox's own analytics. Live
+  stats only read (and delete) the entries of the `RoVibeLive` data store the Live module writes.

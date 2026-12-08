@@ -14,10 +14,15 @@ use anyhow::{Context, bail};
 use crate::paths::Paths;
 
 /// Purposes a key can serve (one key per purpose, with only the permissions it needs).
-pub const KEYS: [(&str, &str); 4] = [
+pub const KEYS: [(&str, &str); 5] = [
     (
         "analytics",
         "universe.analytics:read — read the games' analytics",
+    ),
+    (
+        "live",
+        "memory-store (queue dequeue + discard, sorted map write), universe-datastores (list, read, delete) — \
+         real-time stats; without it the analytics key is used, with these permissions added",
     ),
     (
         "datastore",

@@ -344,6 +344,39 @@ pub fn explain_refusal(introspection: &Value, status: u16) -> String {
     }
 }
 
+/// Status and JSON body of an Open Cloud answer, or the error Roblox gave.
+pub(crate) fn answer(
+    r: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+) -> Result<(u16, Value), ApiError> {
+    let mut r = r.map_err(|e| ApiError {
+        status: 0,
+        code: None,
+        message: format!("cannot reach Roblox: {e}"),
+    })?;
+    let status = r.status().as_u16();
+    let text = r.body_mut().read_to_string().unwrap_or_default();
+    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if status >= 400 {
+        // `{error: {code, message}}`, `{errors: [{code, message}]}` (403 "Scope not authorized.") or flat.
+        let e = if v["error"].is_object() {
+            &v["error"]
+        } else if v["errors"][0].is_object() {
+            &v["errors"][0]
+        } else {
+            &v
+        };
+        return Err(ApiError {
+            status,
+            code: e["code"].as_i64(),
+            message: e["message"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| text.chars().take(200).collect()),
+        });
+    }
+    Ok((status, v))
+}
+
 pub struct Client {
     base: String,
     key: String,
@@ -382,33 +415,7 @@ impl Client {
         &self,
         r: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
     ) -> Result<(u16, Value), ApiError> {
-        let mut r = r.map_err(|e| ApiError {
-            status: 0,
-            code: None,
-            message: format!("cannot reach Roblox: {e}"),
-        })?;
-        let status = r.status().as_u16();
-        let text = r.body_mut().read_to_string().unwrap_or_default();
-        let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        if status >= 400 {
-            // `{error: {code, message}}`, `{errors: [{code, message}]}` (403 "Scope not authorized.") or flat.
-            let e = if v["error"].is_object() {
-                &v["error"]
-            } else if v["errors"][0].is_object() {
-                &v["errors"][0]
-            } else {
-                &v
-            };
-            return Err(ApiError {
-                status,
-                code: e["code"].as_i64(),
-                message: e["message"]
-                    .as_str()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| text.chars().take(200).collect()),
-            });
-        }
-        Ok((status, v))
+        answer(r)
     }
 
     /// What Roblox says about this key (`POST /api-keys/v1/introspect`): name, owner, scopes, enabled, expired.

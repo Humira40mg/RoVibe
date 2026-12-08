@@ -17,13 +17,18 @@ rovibe stats instrument --print --language luau   # just print the files, to add
 
 | Language | Files (in the game's code folder) | Module |
 |---|---|---|
-| Luau (Rojo) | `<folder mapped to ServerScriptService>/RoVibe/Stats.luau`, `StatsAuto.server.luau` | `ServerScriptService.RoVibe.Stats` |
-| roblox-ts | `src/server/rovibe/stats.ts`, `stats-auto.server.ts` | `ServerScriptService.TS.rovibe.stats` with the default mapping (`import { event } from "./rovibe/stats"`) |
+| Luau (Rojo) | `<folder mapped to ServerScriptService>/RoVibe/Stats.luau`, `StatsAuto.server.luau`, `Live.luau`, `LiveAuto.server.luau` | `ServerScriptService.RoVibe.Stats` |
+| roblox-ts | `src/server/rovibe/stats.ts`, `stats-auto.server.ts`, `live.ts`, `live-auto.server.ts` | `ServerScriptService.TS.rovibe.stats` with the default mapping (`import { event } from "./rovibe/stats"`) |
 
 - **`Stats`** is the only place that calls `AnalyticsService`. It declares the game's events and funnels in three
   tables (`EVENTS`, `ONBOARDING`, `FUNNELS`) and exposes one-line calls: `event`, `onboarding`, `funnel`, `earn`,
   `spend`, `progress`. Every call is wrapped (analytics never breaks gameplay), undeclared names are refused with a
   warning, and in Studio events are printed to the Output instead of being sent.
+- **`Live`** and **`LiveAuto`** send RoVibe's live stats: every session and the players of each server, and a
+  copy of every `Stats` call, seen in RoVibe within seconds ([LIVE.md](LIVE.md)). Games instrumented before live
+  stats get these two files when `instrument` runs again; their older `Stats` file does not forward its events
+  to `Live` (sessions, players online and retention work anyway): ask an agent to add the `live(...)` lines of
+  the new template, or delete `Stats` first to get the new one (and re-declare its tables).
 - **`StatsAuto`** logs step 1 of the onboarding funnel (`Joined`) for every player: the funnel has a starting point
   from the first published session, before any agent has touched it.
 - The **`rovibe-stats` skill** (`.claude/skills/rovibe-stats/SKILL.md`) tells agents what to measure and how.
@@ -69,6 +74,7 @@ nothing Roblox already measures, one line next to the code it measures, and a me
 
 ## Seeing the results
 
-Events are only sent from published servers, and Roblox shows them about a day later: the **Funnels**, **Game
-events** and **Economy** sections of the Stats page fill in after the first day of play. In Studio, playtest and read
-the `[RoVibe stats]` lines in the Output to check the calls. Agents read the results with `stats_summary`.
+Events are only sent from published servers. The **Live** section of the Stats page shows today's funnels,
+events and currencies within seconds; Roblox's **Funnels**, **Game events** and **Economy** sections fill in after
+the first day of play. In Studio, playtest and read
+the `[RoVibe stats]` lines in the Output to check the calls. Agents read the results with `live_summary` (today) and `stats_summary` (Roblox's history).
