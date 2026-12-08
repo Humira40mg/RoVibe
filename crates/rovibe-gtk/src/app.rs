@@ -7,6 +7,7 @@
 //! ```
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -28,6 +29,8 @@ enum SideRow {
     Game(String),
     Terminal(vte::Terminal),
     Agent(i64),
+    /// A game's "Archived" fold (its slug).
+    Archived(String),
 }
 
 pub struct App {
@@ -48,6 +51,8 @@ pub struct App {
     /// A game's menu is open: rebuilding the sidebar now would close it (done when it closes).
     side_menu_open: Cell<bool>,
     side_stale: Cell<bool>,
+    /// Games whose "Archived" fold is open (closed by default).
+    archive_open: RefCell<HashSet<String>>,
     selected_game: RefCell<Option<String>>,
     status_env: gtk::Label,
     status_studio: gtk::Label,
@@ -418,6 +423,7 @@ impl App {
             rebuilding_sidebar: Cell::new(false),
             side_menu_open: Cell::new(false),
             side_stale: Cell::new(false),
+            archive_open: RefCell::default(),
             selected_game: RefCell::default(),
             status_env,
             status_studio,
@@ -469,6 +475,13 @@ impl App {
             for id in ids.split(',').filter_map(|s| s.trim().parse::<i64>().ok()) {
                 a.open_agent(id);
             }
+        }
+        // Same, for screenshots: open the "Archived" fold of these games (comma-separated slugs).
+        if let Ok(v) = std::env::var("ROVIBE_OPEN_ARCHIVED") {
+            a.archive_open
+                .borrow_mut()
+                .extend(v.split(',').map(|s| s.trim().to_string()));
+            a.refresh_sidebar();
         }
         if std::env::var_os("ROVIBE_NEW_AGENT_DIALOG").is_some() {
             a.new_agent_form();
@@ -616,6 +629,7 @@ impl App {
                 SideRow::Game(s) => SideRow::Game(s.clone()),
                 SideRow::Terminal(t) => SideRow::Terminal(t.clone()),
                 SideRow::Agent(id) => SideRow::Agent(*id),
+                SideRow::Archived(s) => SideRow::Archived(s.clone()),
             });
             match kind {
                 Some(SideRow::Game(slug)) => *me.selected_game.borrow_mut() = Some(slug),
@@ -624,6 +638,17 @@ impl App {
                     me.terminals.select_terminal(&t);
                 }
                 Some(SideRow::Agent(id)) => me.open_agent(id),
+                Some(SideRow::Archived(slug)) => {
+                    {
+                        let mut open = me.archive_open.borrow_mut();
+                        if !open.remove(&slug) {
+                            open.insert(slug);
+                        }
+                    }
+                    // Not from inside the row's own activation.
+                    let me = me.clone();
+                    glib::idle_add_local_once(move || me.refresh_sidebar());
+                }
                 None => {}
             }
         });
@@ -652,6 +677,7 @@ impl App {
         self.palette.set_provider(move || me.commands());
 
         self.install_actions(app);
+        self.schedule_auto_archive();
     }
 
     fn action(
@@ -837,7 +863,9 @@ impl App {
         for (name, f) in [
             ("open-agent", App::open_agent as fn(&Rc<App>, i64)),
             ("stop-agent", App::stop_agent),
-            ("forget-agent", App::forget_agent),
+            ("archive-agent", App::archive_agent),
+            ("unarchive-agent", App::unarchive_agent),
+            ("delete-agent", App::delete_agent),
         ] {
             let a = gio::SimpleAction::new(name, Some(glib::VariantTy::INT64));
             let me = self.clone();
@@ -1088,12 +1116,40 @@ impl App {
                     Command::new(format!("Open agent {}", a.name), "", "app.open-agent")
                         .with_target(a.id),
                 );
-                let (label, action) = if a.is_active() {
-                    ("Stop agent", "app.stop-agent")
-                } else {
-                    ("Forget agent", "app.forget-agent")
-                };
-                c.push(Command::new(format!("{label} {}", a.name), "", action).with_target(a.id));
+                if a.is_active() {
+                    c.push(
+                        Command::new(format!("Stop agent {}", a.name), "", "app.stop-agent")
+                            .with_target(a.id),
+                    );
+                }
+                c.push(
+                    Command::new(format!("Archive agent {}", a.name), "", "app.archive-agent")
+                        .with_target(a.id),
+                );
+                c.push(
+                    Command::new(format!("Delete agent {}…", a.name), "", "app.delete-agent")
+                        .with_target(a.id),
+                );
+            }
+        }
+        if let Ok(list) = rovibe_core::agents::archived(&ctx.db, None) {
+            for a in list {
+                c.push(
+                    Command::new(
+                        format!("Open archived agent {}", a.name),
+                        "",
+                        "app.open-agent",
+                    )
+                    .with_target(a.id),
+                );
+                c.push(
+                    Command::new(
+                        format!("Restore archived agent {}", a.name),
+                        "",
+                        "app.unarchive-agent",
+                    )
+                    .with_target(a.id),
+                );
             }
         }
         for (i, t) in self.terminals.tabs().iter().enumerate() {
@@ -1233,8 +1289,17 @@ impl App {
                 .map(|g| (g.slug.clone(), g.color()))
                 .collect::<Vec<_>>(),
         );
+        // Agents idle for `archive_after_h` move to their game's "Archived" fold, except those open here.
+        let keep: Vec<i64> = tabs.iter().filter_map(|t| t.agent).collect();
+        let _ = rovibe_core::agents::archive_idle(
+            &ctx.db,
+            i64::from(ctx.config.agents.archive_after_h) * 3600,
+            &keep,
+            rovibe_core::util::now(),
+        );
         let mut agents = rovibe_core::agents::list(&ctx.db, false, None).unwrap_or_default();
         agents.reverse(); // oldest first under each game
+        let archived = rovibe_core::agents::archived(&ctx.db, None).unwrap_or_default();
         self.agents_sig.set(rovibe_core::agents::signature(&ctx.db));
 
         if list.is_empty() {
@@ -1304,23 +1369,7 @@ impl App {
                 .build();
             more.add_css_class("flat");
             more.add_css_class("rv-game-more");
-            if let Some(pop) = more.popover() {
-                let me = Rc::downgrade(self);
-                pop.connect_show(move |_| {
-                    if let Some(me) = me.upgrade() {
-                        me.side_menu_open.set(true);
-                    }
-                });
-                let me = Rc::downgrade(self);
-                pop.connect_closed(move |_| {
-                    let Some(me) = me.upgrade() else { return };
-                    me.side_menu_open.set(false);
-                    if me.side_stale.replace(false) {
-                        // After the menu's action ran.
-                        glib::idle_add_local_once(move || me.refresh_sidebar());
-                    }
-                });
-            }
+            self.guard_side_menu(&more);
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
             let stripe = gtk::Box::new(gtk::Orientation::Vertical, 0);
             stripe.add_css_class("rv-gbar");
@@ -1347,13 +1396,27 @@ impl App {
             {
                 rows.push(self.terminal_row(t));
             }
+            // Last under the game: the "Archived" fold, closed by default.
+            let arch: Vec<_> = archived
+                .iter()
+                .filter(|a| a.game_id == Some(g.id))
+                .collect();
+            if !arch.is_empty() {
+                let open = self.archive_open.borrow().contains(&g.slug);
+                rows.push(self.archive_fold(&g.slug, arch.len(), open));
+                if open {
+                    for a in arch {
+                        rows.push(self.agent_row(a));
+                    }
+                }
+            }
         }
         let loose: Vec<_> = tabs
             .iter()
             .filter(|t| {
                 (t.game.is_none() || !list.iter().any(|g| Some(&g.slug) == t.game.as_ref()))
                     && !t.agent.is_some_and(|id| {
-                        agents.iter().any(|a| {
+                        agents.iter().chain(archived.iter()).any(|a| {
                             a.id == id
                                 && a.game_id
                                     .is_some_and(|gid| list.iter().any(|g| g.id == gid))
@@ -1425,6 +1488,53 @@ impl App {
             stop.set_action_target_value(Some(&a.id.to_variant()));
             b.append(&stop);
         }
+        // Its menu: the ⋯ button (shown under the pointer), or a right-click on the row.
+        let menu = gio::Menu::new();
+        let items: [(&str, &str); 3] = if a.is_archived() {
+            [
+                ("Open its session", "open-agent"),
+                ("Back to the list", "unarchive-agent"),
+                ("Delete…", "delete-agent"),
+            ]
+        } else {
+            [
+                ("Open its session", "open-agent"),
+                ("Archive", "archive-agent"),
+                ("Delete…", "delete-agent"),
+            ]
+        };
+        for (label, action) in items {
+            let item = gio::MenuItem::new(Some(label), None);
+            item.set_action_and_target_value(
+                Some(&format!("app.{action}")),
+                Some(&a.id.to_variant()),
+            );
+            menu.append_item(&item);
+        }
+        let more = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .menu_model(&menu)
+            .valign(gtk::Align::Center)
+            .tooltip_text(if a.is_archived() {
+                "Back to the list, delete…"
+            } else {
+                "Archive, delete…"
+            })
+            .build();
+        more.add_css_class("flat");
+        more.add_css_class("rv-agent-more");
+        self.guard_side_menu(&more);
+        b.append(&more);
+        let right = gtk::GestureClick::builder()
+            .button(3)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        let m2 = more.clone();
+        right.connect_pressed(move |_, _, _, _| m2.popup());
+        b.add_controller(right);
+        if a.is_archived() {
+            b.add_css_class("rv-archived");
+        }
         let mut tip = format!("{} · {}", a.name, a.state);
         if let Some(t) = &a.task {
             tip.push_str(&format!("\nTask: {t}"));
@@ -1435,10 +1545,80 @@ impl App {
         if let Some(w) = a.worktree.as_ref().or(a.cwd.as_ref()) {
             tip.push_str(&format!("\n{w}"));
         }
-        tip.push_str("\nClick to open its session");
+        if a.is_archived() {
+            tip.push_str("\nArchived: write to it to bring it back to the list");
+        }
+        tip.push_str("\nClick to open its session · right-click: archive, delete…");
         b.set_tooltip_text(Some(&tip));
         self.sidebar.append(&b);
         SideRow::Agent(a.id)
+    }
+
+    /// The "▸ Archived (n)" row at the bottom of a game: a click opens or closes it.
+    fn archive_fold(&self, slug: &str, n: usize, open: bool) -> SideRow {
+        let b = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        b.add_css_class("rv-agent");
+        b.add_css_class("rv-archive-fold");
+        let arrow = gtk::Image::from_icon_name(if open {
+            "pan-down-symbolic"
+        } else {
+            "pan-end-symbolic"
+        });
+        let l = gtk::Label::new(Some(&format!("Archived ({n})")));
+        l.set_xalign(0.0);
+        b.append(&arrow);
+        b.append(&l);
+        b.set_tooltip_text(Some(
+            "Agents you archived, or idle for a day (Agent settings…). Write to one to bring it back.",
+        ));
+        self.sidebar.append(&b);
+        SideRow::Archived(slug.to_string())
+    }
+
+    /// While a sidebar popover is open the sidebar is not rebuilt (it would close the menu); it is
+    /// rebuilt once the menu closes, after its action ran.
+    fn guard_side_menu(self: &Rc<Self>, more: &gtk::MenuButton) {
+        let Some(pop) = more.popover() else { return };
+        let me = Rc::downgrade(self);
+        pop.connect_show(move |_| {
+            if let Some(me) = me.upgrade() {
+                me.side_menu_open.set(true);
+            }
+        });
+        let me = Rc::downgrade(self);
+        pop.connect_closed(move |_| {
+            let Some(me) = me.upgrade() else { return };
+            me.side_menu_open.set(false);
+            if me.side_stale.replace(false) {
+                glib::idle_add_local_once(move || me.refresh_sidebar());
+            }
+        });
+    }
+
+    /// Every 10 minutes, moves agents idle for `[agents] archive_after_h` to the "Archived" fold
+    /// (the sidebar also does it each time it is rebuilt).
+    fn schedule_auto_archive(self: &Rc<Self>) {
+        let me = Rc::downgrade(self);
+        glib::timeout_add_seconds_local(600, move || {
+            let Some(me) = me.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let keep: Vec<i64> = me.terminals.tabs().iter().filter_map(|t| t.agent).collect();
+            let n = {
+                let ctx = me.ctx.borrow();
+                rovibe_core::agents::archive_idle(
+                    &ctx.db,
+                    i64::from(ctx.config.agents.archive_after_h) * 3600,
+                    &keep,
+                    rovibe_core::util::now(),
+                )
+                .unwrap_or(0)
+            };
+            if n > 0 {
+                me.refresh_sidebar();
+            }
+            glib::ControlFlow::Continue
+        });
     }
 
     /// Rebuilds the sidebar when an agent changed (hooks write the database from other processes).
@@ -1452,8 +1632,7 @@ impl App {
     /// Asks Claude Code (and tmux) how the active agents really are. Hooks keep the states current;
     /// this catches what they cannot see (a session killed, a reboot).
     fn sync_agents(self: &Rc<Self>) {
-        let any = rovibe_core::agents::list(&self.ctx.borrow().db, false, None)
-            .is_ok_and(|l| l.iter().any(|a| a.is_active()));
+        let any = rovibe_core::agents::any_active(&self.ctx.borrow().db);
         if !any || self.syncing_agents.replace(true) {
             return;
         }
@@ -1466,8 +1645,7 @@ impl App {
 
     /// While the window is in front and some agent is active, sync every 10 s.
     fn schedule_agent_sync(self: &Rc<Self>) {
-        let any = rovibe_core::agents::list(&self.ctx.borrow().db, false, None)
-            .is_ok_and(|l| l.iter().any(|a| a.is_active()));
+        let any = rovibe_core::agents::any_active(&self.ctx.borrow().db);
         if !any || self.agent_tick.replace(true) {
             return;
         }
@@ -1683,13 +1861,18 @@ impl App {
         );
     }
 
-    fn forget_agent(self: &Rc<Self>, id: i64) {
+    /// Archives an agent (a running one is stopped first; its conversation is kept) and closes its tab.
+    fn archive_agent(self: &Rc<Self>, id: i64) {
         let me = self.clone();
         run_rovibe(
-            vec!["agent".into(), "forget".into(), id.to_string()],
+            vec!["agent".into(), "archive".into(), id.to_string()],
             move |r| {
-                if let Err(e) = r {
-                    me.toast(&e);
+                match r {
+                    Ok(v) => me.toast(&format!(
+                        "{} archived · under Archived at the bottom of its game; write to it to bring it back",
+                        v["name"].as_str().unwrap_or("agent")
+                    )),
+                    Err(e) => me.toast(&e),
                 }
                 if let Some(t) = me.terminals.of_agent(id) {
                     me.terminals.close(&t);
@@ -1697,6 +1880,76 @@ impl App {
                 me.refresh_sidebar();
             },
         );
+    }
+
+    fn unarchive_agent(self: &Rc<Self>, id: i64) {
+        let me = self.clone();
+        run_rovibe(
+            vec!["agent".into(), "unarchive".into(), id.to_string()],
+            move |r| {
+                if let Err(e) = r {
+                    me.toast(&e);
+                }
+                me.refresh_sidebar();
+            },
+        );
+    }
+
+    /// Asks, then deletes an agent for good.
+    fn delete_agent(self: &Rc<Self>, id: i64) {
+        let a = match rovibe_core::agents::get(&self.ctx.borrow().db, id) {
+            Ok(a) => a,
+            Err(e) => return self.toast(&format!("{e:#}")),
+        };
+        let d = adw::AlertDialog::new(
+            Some(&format!("Delete the agent « {} »?", a.name)),
+            Some(&format!(
+                "{}It leaves RoVibe and Claude Code's list of background sessions for good: this \
+                 cannot be undone. To only hide it, use Archive instead.\n\nClaude Code still keeps \
+                 the conversation's transcript in its own history (claude --resume).",
+                if a.is_active() {
+                    "It is still running: it is stopped first. "
+                } else {
+                    ""
+                }
+            )),
+        );
+        d.add_responses(&[("cancel", "Cancel"), ("delete", "Delete")]);
+        d.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+        d.set_default_response(Some("cancel"));
+        d.set_close_response("cancel");
+        let me = self.clone();
+        d.connect_response(None, move |_, r| {
+            if r != "delete" {
+                return;
+            }
+            let me = me.clone();
+            run_rovibe(
+                vec!["agent".into(), "delete".into(), id.to_string()],
+                move |r| {
+                    match r {
+                        Ok(v) => {
+                            let name = v["name"].as_str().unwrap_or("agent");
+                            let notes: Vec<&str> = v["notes"]
+                                .as_array()
+                                .map(|n| n.iter().filter_map(|x| x.as_str()).collect())
+                                .unwrap_or_default();
+                            if notes.is_empty() {
+                                me.toast(&format!("{name} deleted"));
+                            } else {
+                                me.toast(&format!("{name} deleted · {}", notes.join(" · ")));
+                            }
+                        }
+                        Err(e) => me.toast(&e),
+                    }
+                    if let Some(t) = me.terminals.of_agent(id) {
+                        me.terminals.close(&t);
+                    }
+                    me.refresh_sidebar();
+                },
+            );
+        });
+        d.present(Some(&self.window));
     }
 
     fn terminal_row(&self, t: &crate::terminals::TabInfo) -> SideRow {

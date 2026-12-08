@@ -254,6 +254,10 @@ pub struct AgentSettings {
     /// How "Side by side" lays sessions out: `grid` (balanced: 2 columns, then the left one splits, then
     /// 4 corners…), `columns` or `rows`. Tiles can then be resized by dragging between them.
     pub tile_layout: String,
+    /// Agents with nothing new for this many hours (finished, stopped or failed, and their session not
+    /// open in the window) move to the "Archived" fold under their game; 0: never. Writing to one
+    /// brings it back.
+    pub archive_after_h: u32,
 }
 
 /// How RoVibe starts an agent CLI other than Claude Code.
@@ -355,6 +359,7 @@ impl Default for AgentSettings {
             cli_args: vec![],
             clis: BTreeMap::new(),
             tile_layout: "grid".into(),
+            archive_after_h: 24,
         }
     }
 }

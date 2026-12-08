@@ -58,6 +58,8 @@ pub struct Agent {
     pub started_at: Option<i64>,
     pub updated_at: Option<i64>,
     pub ended_at: Option<i64>,
+    /// When it was archived (by hand, or idle for `[agents] archive_after_h`); `None`: in the list.
+    pub archived_at: Option<i64>,
 }
 
 impl Agent {
@@ -69,11 +71,15 @@ impl Agent {
     pub fn is_active(&self) -> bool {
         ACTIVE.contains(&self.state.as_str())
     }
+
+    pub fn is_archived(&self) -> bool {
+        self.archived_at.is_some()
+    }
 }
 
 const SELECT: &str = "SELECT a.id, a.name, a.game_id, g.slug, a.task, a.cwd, a.worktree, a.backend, \
      a.handle, a.claude_session_id, a.model, a.state, a.waiting_for, a.last_message, a.started_at, \
-     a.updated_at, a.ended_at FROM agent a LEFT JOIN game g ON g.id = a.game_id";
+     a.updated_at, a.ended_at, a.archived_at FROM agent a LEFT JOIN game g ON g.id = a.game_id";
 
 fn from_row(r: &Row) -> rusqlite::Result<Agent> {
     Ok(Agent {
@@ -94,20 +100,73 @@ fn from_row(r: &Row) -> rusqlite::Result<Agent> {
         started_at: r.get(14)?,
         updated_at: r.get(15)?,
         ended_at: r.get(16)?,
+        archived_at: r.get(17)?,
     })
 }
 
-/// Agents, newest first. Without `all`, those stopped or failed more than a day ago are left out.
+/// Agents, newest first. Without `all`, archived ones are left out.
 pub fn list(conn: &Connection, all: bool, game_id: Option<i64>) -> anyhow::Result<Vec<Agent>> {
-    let cutoff = if all { i64::MIN } else { now() - 86_400 };
     let sql = format!(
-        "{SELECT} WHERE (?1 IS NULL OR a.game_id = ?1) \
-         AND (a.state NOT IN ('stopped','failed') OR coalesce(a.updated_at, 0) >= ?2) \
+        "{SELECT} WHERE (?1 IS NULL OR a.game_id = ?1) AND (?2 OR a.archived_at IS NULL) \
          ORDER BY a.id DESC"
     );
     let mut st = conn.prepare(&sql)?;
-    let rows = st.query_map(params![game_id, cutoff], from_row)?;
+    let rows = st.query_map(params![game_id, all], from_row)?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Archived agents, most recently archived first.
+pub fn archived(conn: &Connection, game_id: Option<i64>) -> anyhow::Result<Vec<Agent>> {
+    let sql = format!(
+        "{SELECT} WHERE (?1 IS NULL OR a.game_id = ?1) AND a.archived_at IS NOT NULL \
+         ORDER BY a.archived_at DESC, a.id DESC"
+    );
+    let mut st = conn.prepare(&sql)?;
+    let rows = st.query_map(params![game_id], from_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// True when some agent (archived or not) may still change on its own.
+pub fn any_active(conn: &Connection) -> bool {
+    conn.query_row(
+        "SELECT 1 FROM agent WHERE state IN ('working','waiting','blocked') LIMIT 1",
+        [],
+        |_| Ok(()),
+    )
+    .optional()
+    .is_ok_and(|r| r.is_some())
+}
+
+/// Archives (`true`) or brings back (`false`) an agent. Returns it, unchanged when it already was.
+pub fn set_archived(conn: &Connection, id: i64, archived: bool, at: i64) -> anyhow::Result<Agent> {
+    conn.execute(
+        "UPDATE agent SET archived_at = CASE WHEN ?2 THEN coalesce(archived_at, ?3) ELSE NULL END \
+         WHERE id = ?1",
+        params![id, archived, at],
+    )?;
+    get(conn, id)
+}
+
+/// Archives the agents idle for `after_s` seconds: not working or waiting for you, and no change of
+/// state since (`updated_at`). `keep` are left alone (their session is open in the window). Returns
+/// how many were archived.
+pub fn archive_idle(
+    conn: &Connection,
+    after_s: i64,
+    keep: &[i64],
+    at: i64,
+) -> anyhow::Result<usize> {
+    if after_s <= 0 {
+        return Ok(0);
+    }
+    let keep = serde_json::to_string(keep)?;
+    Ok(conn.execute(
+        "UPDATE agent SET archived_at = ?1 WHERE archived_at IS NULL \
+           AND state NOT IN ('working','waiting','blocked') \
+           AND coalesce(updated_at, started_at, 0) <= ?2 \
+           AND id NOT IN (SELECT value FROM json_each(?3))",
+        params![at, at - after_s, keep],
+    )?)
 }
 
 pub fn get(conn: &Connection, id: i64) -> anyhow::Result<Agent> {
@@ -222,6 +281,8 @@ pub struct Change {
     pub worktree: Option<Option<String>>,
     pub handle: Option<String>,
     pub ended: bool,
+    /// Take it out of the archive (you wrote to it).
+    pub unarchive: bool,
 }
 
 impl Change {
@@ -253,6 +314,7 @@ impl Change {
                 .as_ref()
                 .is_none_or(|h| Some(h) == a.handle.as_ref())
             && (!self.ended || a.ended_at.is_some())
+            && (!self.unarchive || a.archived_at.is_none())
     }
 }
 
@@ -274,6 +336,7 @@ pub fn update(conn: &Connection, id: i64, c: &Change, at: i64) -> anyhow::Result
            worktree = CASE WHEN ?8 THEN ?9 ELSE worktree END, \
            handle = coalesce(?10, handle), \
            ended_at = CASE WHEN ?11 THEN coalesce(ended_at, ?12) WHEN ?13 THEN NULL ELSE ended_at END, \
+           archived_at = CASE WHEN ?14 THEN NULL ELSE archived_at END, \
            updated_at = ?12 \
          WHERE id = ?1",
         params![
@@ -290,6 +353,7 @@ pub fn update(conn: &Connection, id: i64, c: &Change, at: i64) -> anyhow::Result
             c.ended,
             at,
             reopened,
+            c.unarchive,
         ],
     )?;
     Ok(Some(get(conn, id)?))
@@ -301,7 +365,8 @@ pub fn signature(conn: &Connection) -> (i64, i64) {
     conn.query_row(
         "SELECT count(*), coalesce(group_concat(id || char(31) || state || char(31) || \
          coalesce(waiting_for, '') || char(31) || coalesce(last_message, '') || char(31) || \
-         coalesce(worktree, ''), char(30)), '') FROM (SELECT * FROM agent ORDER BY id)",
+         coalesce(worktree, '') || char(31) || coalesce(archived_at, ''), char(30)), '') \
+         FROM (SELECT * FROM agent ORDER BY id)",
         [],
         |r| {
             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -392,6 +457,8 @@ pub fn change_for_hook(a: &Agent, input: &Value) -> Option<(Change, Option<Strin
         "UserPromptSubmit" => {
             c.state = Some("working".into());
             c.waiting_for = Some(None);
+            // Writing to an archived agent brings it back to the list.
+            c.unarchive = true;
         }
         "PermissionRequest" => {
             c.state = Some("waiting".into());
@@ -1474,6 +1541,49 @@ pub fn stop(conn: &Connection, a: &Agent) -> anyhow::Result<Agent> {
     Ok(out)
 }
 
+/// Deletes an agent for good: stops its session when it runs, takes it off Claude Code's background
+/// list (`claude rm`, which also removes its worktree when nothing would be lost), then removes it from
+/// RoVibe with its files. Claude Code keeps the transcript in its own history (`claude --resume`).
+/// Returns what could not be cleaned up, for the user.
+pub fn delete(conn: &Connection, paths: &Paths, a: &Agent) -> anyhow::Result<Vec<String>> {
+    let mut notes = vec![];
+    if a.is_active() {
+        if let Err(e) = stop(conn, a) {
+            notes.push(format!("{e:#}"));
+        }
+    }
+    if !uses_tmux(&a.backend) {
+        if let Some(h) = &a.handle {
+            let mut c = Command::new(claude_bin());
+            c.args(["rm", h]);
+            if let Some(cwd) = a.cwd.as_deref().filter(|d| Path::new(d).is_dir()) {
+                c.current_dir(cwd);
+            }
+            match run_with_timeout(c, Duration::from_secs(30)) {
+                Ok((true, _)) => {}
+                // Already gone from Claude's list, or a Claude Code without `rm`: nothing to report.
+                Ok((false, out))
+                    if out.to_lowercase().contains("no ") || out.contains("unknown command") => {}
+                Ok((false, out)) => notes.push(format!(
+                    "Claude Code kept its background session: {}",
+                    out.trim()
+                )),
+                Err(e) => notes.push(format!("claude rm: {e:#}")),
+            }
+        }
+    }
+    forget(conn, a.id)?;
+    let _ = std::fs::remove_dir_all(paths.state_dir.join("agents").join(a.id.to_string()));
+    crate::journal::log(
+        conn,
+        "user",
+        a.game_id,
+        "agent.delete",
+        &json!({ "agent": a.id, "name": a.name, "notes": notes }),
+    )?;
+    Ok(notes)
+}
+
 /// One entry of `claude agents --json`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct BgEntry {
@@ -1603,7 +1713,11 @@ pub fn reconcile(
     at: i64,
 ) -> anyhow::Result<Vec<Agent>> {
     let mut changed = vec![];
-    for a in list(conn, false, None)? {
+    // Archived agents only while they may still change (one resumed from the archive).
+    for a in list(conn, true, None)?
+        .into_iter()
+        .filter(|a| !a.is_archived() || a.is_active())
+    {
         let c = match uses_tmux(&a.backend) {
             true => {
                 if !a.is_active() {
@@ -1795,6 +1909,88 @@ mod tests {
             100,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn archive_restore_and_lists() {
+        let (conn, _cfg, g, _d) = setup();
+        let a = agent(&conn, &g);
+        let b = agent_with(&conn, &g, "s-2");
+        let a2 = set_archived(&conn, a.id, true, 500).unwrap();
+        assert_eq!(a2.archived_at, Some(500));
+        // Archiving again keeps the first date.
+        assert_eq!(
+            set_archived(&conn, a.id, true, 900).unwrap().archived_at,
+            Some(500)
+        );
+        let ids = |l: Vec<Agent>| l.into_iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(ids(list(&conn, false, Some(g.id)).unwrap()), vec![b.id]);
+        assert_eq!(ids(list(&conn, true, None).unwrap()), vec![b.id, a.id]);
+        assert_eq!(ids(archived(&conn, Some(g.id)).unwrap()), vec![a.id]);
+        assert!(!set_archived(&conn, a.id, false, 600).unwrap().is_archived());
+        assert!(archived(&conn, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn archive_idle_skips_busy_recent_and_open() {
+        let (conn, _cfg, g, _d) = setup();
+        let day = 86_400;
+        let done_old = agent_with(&conn, &g, "s-1");
+        update(&conn, done_old.id, &Change::state("done"), 1_000).unwrap();
+        let stopped_old = agent_with(&conn, &g, "s-2");
+        update(&conn, stopped_old.id, &Change::state("stopped"), 1_000).unwrap();
+        let waiting_old = agent_with(&conn, &g, "s-3");
+        update(&conn, waiting_old.id, &Change::state("waiting"), 1_000).unwrap();
+        let done_recent = agent_with(&conn, &g, "s-4");
+        update(&conn, done_recent.id, &Change::state("done"), 1_000 + day).unwrap();
+        let open_old = agent_with(&conn, &g, "s-5");
+        update(&conn, open_old.id, &Change::state("done"), 1_000).unwrap();
+
+        let n = archive_idle(&conn, day, &[open_old.id], 1_000 + day + 10).unwrap();
+        assert_eq!(n, 2);
+        let arch: Vec<_> = archived(&conn, None)
+            .unwrap()
+            .iter()
+            .map(|a| a.id)
+            .collect();
+        assert!(arch.contains(&done_old.id) && arch.contains(&stopped_old.id));
+        assert_eq!(arch.len(), 2);
+        // 0 hours: never.
+        assert_eq!(archive_idle(&conn, 0, &[], i64::MAX / 2).unwrap(), 0);
+    }
+
+    #[test]
+    fn writing_to_an_archived_agent_brings_it_back() {
+        let (conn, _cfg, g, _d) = setup();
+        let a = agent(&conn, &g);
+        update(&conn, a.id, &Change::state("done"), 200).unwrap();
+        let a = set_archived(&conn, a.id, true, 300).unwrap();
+        // Resuming the session (opening it) leaves it archived.
+        let resume =
+            json!({"hook_event_name": "SessionStart", "session_id": "s-1", "source": "resume"});
+        apply_hook(&conn, &resume, Some(a.id), 400).unwrap();
+        assert!(get(&conn, a.id).unwrap().is_archived());
+        // Already working: the prompt still brings it back.
+        let prompt = json!({"hook_event_name": "UserPromptSubmit", "session_id": "s-1"});
+        let e = apply_hook(&conn, &prompt, Some(a.id), 500)
+            .unwrap()
+            .unwrap();
+        assert!(!e.agent.is_archived());
+        assert_eq!(e.agent.state, "working");
+    }
+
+    #[test]
+    fn delete_removes_the_row_and_its_files() {
+        let (conn, _cfg, g, d) = setup();
+        let paths = Paths::under(d.path());
+        let a = agent(&conn, &g);
+        let dir = paths.state_dir.join("agents").join(a.id.to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        update(&conn, a.id, &Change::state("done"), 200).unwrap();
+        let a = get(&conn, a.id).unwrap();
+        delete(&conn, &paths, &a).unwrap();
+        assert!(find(&conn, &a.name).unwrap().is_none());
+        assert!(!dir.exists());
     }
 
     #[test]
