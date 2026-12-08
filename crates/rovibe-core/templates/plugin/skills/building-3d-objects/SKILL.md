@@ -32,9 +32,11 @@ Adapted for RoVibe from [ohzw/roblox-dev-skills](https://github.com/ohzw/roblox-
 file and RoVibe's rules differ, RoVibe's rules win.
 
 - **Studio lock**: take the `studio` lock (`lock_acquire`) before the first Studio call and release it when the
-  build is done. Make sure Studio has this game's world open (`studio_switch` if needed).
+  build is done. Make sure Studio has this game's **world** open (`studio_switch` target `world`): never build in
+  the cloud place, since every upload rebuilds it from the world and erases what was built there (RoVibe then
+  refuses uploads). Open the cloud place only to upload assets, then insert them in the world.
 - **The tool** is the Roblox Studio MCP's `mcp__roblox-studio__execute_luau`, with `datamodel_type: "Edit"` and
-  the `studio_id` from `mcp__roblox-studio__list_roblox_studios`. It answers with the script's **return value
+  the `studio_id` that `studio_switch` returned (`lock_status` gives the current one as `studio_open`). It answers with the script's **return value
   only**: `print` goes to Studio's output, not to you. End every script that reads something with `return`
   (a string, or `HttpService:JSONEncode(t)`), as the validation scripts here do.
 - Studio is frozen while a script runs without yielding: build in chunks and call `task.wait()` once per chunk.

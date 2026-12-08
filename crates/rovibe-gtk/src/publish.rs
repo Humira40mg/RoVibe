@@ -111,6 +111,13 @@ fn publish_live(
     Ok((v, p))
 }
 
+/// What the dialog found before anything is sent.
+struct CheckState {
+    prepared: Prepared,
+    cloud: Option<rovibe_core::drift::Check>,
+    cloud_error: Option<String>,
+}
+
 /// One line on what will be sent.
 fn describe(p: &Prepared) -> String {
     let age = std::fs::metadata(&p.world)
@@ -193,6 +200,36 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
         info.add(&w);
     }
 
+    // Others at work on the game: the upload takes their unfinished code and world.
+    let busy = rovibe_core::drift::busy(&ctx.borrow().db, g.id, None, None).unwrap_or_default();
+    let busy_ok = gtk::CheckButton::with_label("Publish anyway");
+    if !busy.is_empty() {
+        let w = row(
+            &format!("At work on this game: {}", busy.join(", ")),
+            "Publishing sends the whole world and code folder, their unfinished work included.",
+        );
+        w.add_css_class("warning");
+        busy_ok.set_valign(gtk::Align::Center);
+        w.add_suffix(&busy_ok);
+        info.add(&w);
+    }
+    // Work saved only in the place on Roblox, that publishing the world would erase (filled below).
+    let cloud_row = row(
+        "Place on Roblox",
+        "checking for work the world does not have…",
+    );
+    info.add(&cloud_row);
+    let cloud_ok = gtk::CheckButton::with_label("Erase it");
+    cloud_ok.set_valign(gtk::Align::Center);
+    cloud_ok.set_visible(false);
+    cloud_row.add_suffix(&cloud_ok);
+    let lost_label = gtk::Label::new(None);
+    lost_label.set_wrap(true);
+    lost_label.set_xalign(0.0);
+    lost_label.set_selectable(true);
+    lost_label.add_css_class("caption");
+    lost_label.set_visible(false);
+
     let key = rovibe_core::secrets::get(&paths, KEY)
         .ok()
         .flatten()
@@ -219,6 +256,7 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
 
     let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
     body.append(&info);
+    body.append(&lost_label);
     body.append(&err);
     body.append(&spinner);
 
@@ -246,28 +284,105 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
 
     let ready = file.is_ok() && g.place_id.is_some() && key.is_some();
     ok.set_sensitive(false);
+    // What the check found (None until it ran, or when it is off).
+    let check: Rc<std::cell::RefCell<Option<CheckState>>> = Rc::default();
+    let update = {
+        let (ok, check, cloud_ok, busy_ok) =
+            (ok.clone(), check.clone(), cloud_ok.clone(), busy_ok.clone());
+        let has_busy = !busy.is_empty();
+        Rc::new(move || {
+            let st = check.borrow();
+            let allowed = match &*st {
+                None => false,
+                Some(CheckState { cloud, .. }) => {
+                    !cloud.as_ref().is_some_and(|c| c.blocked) || cloud_ok.is_active()
+                }
+            };
+            ok.set_sensitive(ready && allowed && (!has_busy || busy_ok.is_active()));
+        })
+    };
+    {
+        let u = update.clone();
+        cloud_ok.connect_toggled(move |_| u());
+        let u = update.clone();
+        busy_ok.connect_toggled(move |_| u());
+    }
     if file.is_ok() {
-        // Merging the code can take a second or two (rojo build): off the main thread.
-        let (paths, cfg, g, ok, file_row, err) = (
+        // Merging the code can take a second or two (rojo build), the cloud check longer: off the main thread.
+        let (paths, cfg, g, file_row, err) = (
             paths.clone(),
             cfg.clone(),
             g.clone(),
-            ok.clone(),
             file_row.clone(),
             err.clone(),
         );
+        let (cloud_row, cloud_ok, lost_label, check, update) = (
+            cloud_row.clone(),
+            cloud_ok.clone(),
+            lost_label.clone(),
+            check.clone(),
+            update.clone(),
+        );
         glib::spawn_future_local(async move {
-            let r = gio::spawn_blocking(move || place_build::prepare(&paths, &cfg, &g, None))
-                .await
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("the build thread stopped")));
+            let r = gio::spawn_blocking(move || -> anyhow::Result<CheckState> {
+                let p = place_build::prepare(&paths, &cfg, &g, None)?;
+                let cloud = rovibe_core::drift::run(&paths, &cfg, &g, &p.file);
+                Ok(CheckState {
+                    cloud: cloud.as_ref().ok().cloned().flatten(),
+                    cloud_error: cloud.err().map(|e| format!("{e:#}")),
+                    prepared: p,
+                })
+            })
+            .await
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("the build thread stopped")));
             match r {
-                Ok(p) => {
-                    file_row.set_subtitle(&describe(&p));
-                    ok.set_sensitive(ready);
+                Ok(st) => {
+                    file_row.set_subtitle(&describe(&st.prepared));
+                    match (&st.cloud, &st.cloud_error) {
+                        (Some(c), _) if c.blocked => {
+                            cloud_row
+                                .set_title("The place on Roblox has work the world does not have");
+                            cloud_row.set_subtitle(&format!(
+                                "{} Publishing erases it: redo it in the world first, or tick « Erase it ».",
+                                c.summary
+                            ));
+                            cloud_row.add_css_class("error");
+                            cloud_ok.set_visible(true);
+                            let mut lines: Vec<String> = c
+                                .lost
+                                .iter()
+                                .flatten()
+                                .take(30)
+                                .map(|l| format!("• {}", rovibe_core::drift::describe(l)))
+                                .collect();
+                            lines.extend(c.notes.iter().map(|n| format!("({n})")));
+                            if !lines.is_empty() {
+                                lost_label.set_text(&lines.join("\n"));
+                                lost_label.set_visible(true);
+                            }
+                        }
+                        (Some(c), _) => {
+                            let mut sub = c.summary.clone();
+                            for n in &c.notes {
+                                sub.push_str(&format!(" ({n})"));
+                            }
+                            cloud_row.set_subtitle(&sub);
+                        }
+                        (None, Some(e)) => {
+                            cloud_row.set_subtitle(&format!("not checked: {e}"));
+                            cloud_row.add_css_class("warning");
+                        }
+                        (None, None) => {
+                            cloud_row.set_subtitle("not checked ([sync] check = false)")
+                        }
+                    }
+                    *check.borrow_mut() = Some(st);
+                    update();
                 }
                 Err(e) => {
                     file_row.set_subtitle("cannot be sent (below)");
                     file_row.add_css_class("error");
+                    cloud_row.set_subtitle("not checked");
                     err.set_text(&format!("{e:#}"));
                     err.set_visible(true);
                 }
@@ -282,6 +397,7 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
     let dd = d.clone();
     ok.connect_clicked(move |b| {
         let key = key.clone();
+        let (check2, busy) = (check.clone(), busy.clone());
         err.set_visible(false);
         b.set_sensitive(false);
         spinner.start();
@@ -317,6 +433,18 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
                     });
                     if let Ok(bk) = &backup {
                         detail["backup"] = serde_json::json!(bk.path);
+                    }
+                    detail["world"] = serde_json::json!(p.world);
+                    detail["world_modified_at"] =
+                        serde_json::json!(rovibe_core::places::modified_at(&p.world));
+                    if let Some(st) = &*check2.borrow() {
+                        detail["cloud"] = serde_json::to_value(&st.cloud).unwrap_or_default();
+                        if st.cloud.as_ref().is_some_and(|c| c.blocked) {
+                            detail["overwrote_cloud"] = serde_json::json!(true);
+                        }
+                    }
+                    if !busy.is_empty() {
+                        detail["while_agents_work"] = serde_json::json!(busy);
                     }
                     let _ = rovibe_core::journal::log(
                         &c.db,

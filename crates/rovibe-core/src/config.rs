@@ -27,6 +27,9 @@ pub struct Config {
     pub locks: LockSettings,
 
     #[serde(default)]
+    pub sync: SyncSettings,
+
+    #[serde(default)]
     pub assets: AssetSettings,
 
     #[serde(default)]
@@ -482,6 +485,30 @@ impl Default for LockSettings {
             studio_grace_s: 15,
             studio_idle_min: 5,
             studio_enforce: true,
+        }
+    }
+}
+
+/// The world file is the game's only source (drift.rs, place_build.rs).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SyncSettings {
+    /// Before each upload, look for work saved in the place on Roblox that the world does not have, and
+    /// refuse the upload when it would be erased.
+    pub check: bool,
+    /// The key used to read the place's versions (asset, read) and download them (legacy-asset, manage).
+    pub key: String,
+    /// When RoVibe opens a game's world in Studio, put the scripts of its code folder into it first, so a
+    /// test in the world runs the current code (the world is backed up before).
+    pub inject_code: bool,
+}
+
+impl Default for SyncSettings {
+    fn default() -> Self {
+        SyncSettings {
+            check: true,
+            key: "agent-save".into(),
+            inject_code: true,
         }
     }
 }

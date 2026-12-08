@@ -5,13 +5,27 @@ use std::path::PathBuf;
 use anyhow::Context;
 use clap::{Args, Subcommand};
 use rovibe_core::cloud::{self, Api, EventInput, Preview};
-use rovibe_core::{Ctx, games, journal};
+use rovibe_core::{Ctx, drift, games, journal};
 use serde_json::json;
 
 use crate::print_json;
 
 #[derive(Subcommand)]
 pub enum CloudCmd {
+    /// Is there work in the place on Roblox that the world file does not have (and an upload would
+    /// erase)? Versions saved outside RoVibe, what they hold, Studio sessions opened on the cloud place.
+    Check {
+        #[arg(long)]
+        game: String,
+    },
+    /// Accept the place on Roblox as it is: its newest version (or --version) stops blocking uploads,
+    /// and what only it holds will be erased by the next one. Only you can do this.
+    Accept {
+        #[arg(long)]
+        game: String,
+        #[arg(long)]
+        version: Option<i64>,
+    },
     /// Run Luau on the game's place in a headless server in the cloud; prints its output and results.
     Luau {
         #[arg(long)]
@@ -143,9 +157,96 @@ pub enum ThumbsCmd {
     },
 }
 
+fn check(ctx: &Ctx, g: &games::Game, json_out: bool) -> anyhow::Result<()> {
+    // Compared with what an upload would send now.
+    let p = rovibe_core::place_build::prepare(&ctx.paths, &ctx.config, g, None)?;
+    let mut cfg = ctx.config.clone();
+    cfg.sync.check = true;
+    let c = drift::run(&ctx.paths, &cfg, g, &p.file)?.context("no check")?;
+    if json_out {
+        return print_json(&serde_json::to_value(&c)?);
+    }
+    println!(
+        "{}: {}",
+        if c.blocked { "BLOCKED" } else { "ok" },
+        c.summary
+    );
+    for f in &c.foreign {
+        println!(
+            "  v{} saved {}{}",
+            f.number,
+            f.created.as_deref().unwrap_or("(time unknown)"),
+            f.creator
+                .map(|u| format!(" by Roblox user {u}"))
+                .unwrap_or_default()
+        );
+    }
+    for s in &c.cloud_sessions {
+        println!(
+            "  Studio on the cloud place {}{}",
+            crate::fmt_time(s.opened_at),
+            s.holder
+                .as_deref()
+                .map(|h| format!(" ({h})"))
+                .unwrap_or_default()
+        );
+    }
+    for l in c.lost.iter().flatten() {
+        println!("  only in the cloud: {}", drift::describe(l));
+    }
+    for n in &c.notes {
+        println!("  ({n})");
+    }
+    Ok(())
+}
+
+fn accept(ctx: &Ctx, g: &games::Game, version: Option<i64>, json_out: bool) -> anyhow::Result<()> {
+    let actor = crate::assets_cmd::actor();
+    anyhow::ensure!(
+        !actor.starts_with("agent:"),
+        "only the user can accept the cloud place as it is: tell them (agent_status)"
+    );
+    let version = match version {
+        Some(v) => v,
+        None => {
+            let place = g.place_id.context("the game has no place id")?;
+            let (key, _) = rovibe_core::secrets::get(&ctx.paths, &ctx.config.sync.key)?
+                .with_context(|| {
+                    format!(
+                        "no `{}` key to read the newest version: give --version",
+                        ctx.config.sync.key
+                    )
+                })?;
+            drift::list_versions(&key, place)?
+                .iter()
+                .map(|v| v.number)
+                .max()
+                .context("Roblox lists no version: give --version")?
+        }
+    };
+    journal::log(
+        &ctx.db,
+        &actor,
+        Some(g.id),
+        drift::ACCEPT_ACTION,
+        &json!({ "version": version }),
+    )?;
+    if json_out {
+        return print_json(&json!({ "game": g.slug, "accepted": version }));
+    }
+    println!(
+        "« {} »: the place on Roblox as of v{version} is accepted; what only it holds will be erased by the next upload",
+        g.name
+    );
+    Ok(())
+}
+
 fn game_of(cmd: &CloudCmd) -> &str {
     match cmd {
-        CloudCmd::Luau { game, .. } | CloudCmd::Icon { game, .. } => game,
+        CloudCmd::Luau { game, .. }
+        | CloudCmd::Icon { game, .. }
+        | CloudCmd::Check { game }
+        | CloudCmd::Accept { game, .. } => game,
         CloudCmd::Events(
             EventsCmd::List { game, .. }
             | EventsCmd::Create { game, .. }
@@ -161,6 +262,11 @@ fn game_of(cmd: &CloudCmd) -> &str {
 pub fn cloud_cmd(cmd: CloudCmd, json_out: bool) -> anyhow::Result<()> {
     let ctx = Ctx::open()?;
     let g = games::get(&ctx.db, game_of(&cmd))?;
+    match cmd {
+        CloudCmd::Check { .. } => return check(&ctx, &g, json_out),
+        CloudCmd::Accept { version, .. } => return accept(&ctx, &g, version, json_out),
+        _ => {}
+    }
     let api = Api::new(cloud::key(&ctx.paths)?);
     let (universe, place) = cloud::ids(&g)?;
     let log = |action: &str, detail: serde_json::Value| {
@@ -181,6 +287,7 @@ pub fn cloud_cmd(cmd: CloudCmd, json_out: bool) -> anyhow::Result<()> {
         }
     };
     match cmd {
+        CloudCmd::Check { .. } | CloudCmd::Accept { .. } => unreachable!(),
         CloudCmd::Luau {
             file,
             script,

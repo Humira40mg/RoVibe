@@ -52,6 +52,31 @@ pub struct Uploaded {
     /// The new version number (`revisionId`), when Roblox gives it.
     pub version: Option<String>,
     pub published: bool,
+    /// What the check for work only in the cloud found ([`crate::drift`]); None when it is off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<crate::drift::Check>,
+    /// The user chose to erase work found only in the cloud.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub overwrote_cloud: bool,
+    /// When the world file was last changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_modified_at: Option<i64>,
+}
+
+/// Choices of whoever uploads.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UploadOpts {
+    /// Send even if the cloud place has work the world does not have (the user only: agents never set it).
+    pub overwrite_cloud: bool,
+}
+
+/// When a file was last changed (seconds since the epoch).
+pub fn modified_at(f: &Path) -> Option<i64> {
+    std::fs::metadata(f)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
 }
 
 /// The file to upload: `file`, or the game's world file. Checks the extension and the size limits.
@@ -94,13 +119,16 @@ pub fn request_json<K: VersionKind>(place_id: i64) -> String {
 }
 
 /// Uploads `file` (default: the world with the game's code merged in, [`crate::place_build::prepare`])
-/// as a new version of the game's place, of kind `K`, with `key`. A place without scripts is refused.
+/// as a new version of the game's place, of kind `K`, with `key`. A place without scripts is refused, and
+/// so is one that would erase work saved only in the cloud place ([`crate::drift`]) unless
+/// `opts.overwrite_cloud`.
 pub fn upload<K: VersionKind>(
     paths: &crate::Paths,
     cfg: &Config,
     g: &Game,
     file: Option<&Path>,
     key: &str,
+    opts: UploadOpts,
 ) -> anyhow::Result<Uploaded> {
     let place_id = g.place_id.with_context(|| {
         format!(
@@ -110,6 +138,13 @@ pub fn upload<K: VersionKind>(
     })?;
     let prepared = crate::place_build::prepare(paths, cfg, g, file)?;
     let file = prepared.file.clone();
+    let world_file = prepared.world.clone();
+    let cloud = crate::drift::run(paths, cfg, g, &file)?;
+    if let Some(c) = cloud.as_ref().filter(|c| c.blocked) {
+        if !opts.overwrite_cloud {
+            bail!("{}", c.refusal());
+        }
+    }
     let mut body = std::fs::read(&file)?;
     let xml = file
         .extension()
@@ -200,6 +235,9 @@ pub fn upload<K: VersionKind>(
         reused: prepared.reused,
         version,
         published: res["isPublished"].as_bool().unwrap_or(K::PUBLISHED),
+        overwrote_cloud: opts.overwrite_cloud && cloud.as_ref().is_some_and(|c| c.blocked),
+        cloud,
+        world_modified_at: modified_at(&world_file),
     })
 }
 
@@ -209,13 +247,14 @@ pub fn publish_saved(
     cfg: &Config,
     g: &Game,
     file: Option<&Path>,
+    opts: UploadOpts,
 ) -> anyhow::Result<Uploaded> {
     let (key, _) = crate::secrets::get(paths, Saved::KEY)?.with_context(|| {
         "no `agent-save` key: create one on create.roblox.com › Open Cloud › API Keys with the \
          universe-places system (write) for this experience, then `rovibe stats key set agent-save` \
          or the window's menu › API keys…"
     })?;
-    upload::<Saved>(paths, cfg, g, file, &key)
+    upload::<Saved>(paths, cfg, g, file, &key, opts)
 }
 
 /// The place id in a Roblox link (`https://www.roblox.com/games/123/Name`, `…/games/start?placeId=123`,

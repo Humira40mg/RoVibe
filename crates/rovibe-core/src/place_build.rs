@@ -196,6 +196,82 @@ pub fn prepare(
     Ok(prepared)
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct Injected {
+    pub world: PathBuf,
+    pub backup: Option<PathBuf>,
+    /// Scripts whose source changed or that were added.
+    pub scripts_changed: usize,
+    pub scripts: usize,
+}
+
+fn script_sources(dom: &WeakDom) -> std::collections::BTreeMap<String, String> {
+    let src = rbx_dom_weak::ustr("Source");
+    dom.descendants()
+        .filter(|i| is_script(i))
+        .map(|i| {
+            let s = match i.properties.get(&src) {
+                Some(rbx_dom_weak::types::Variant::String(s)) => s.clone(),
+                Some(v) => format!("{v:?}"),
+                None => String::new(),
+            };
+            (dom.full_path_of(i.referent(), "/"), s)
+        })
+        .collect()
+}
+
+/// Puts the scripts of the game's code folder into its world file (as an upload does), so that the
+/// world opened in Studio runs the current code. The world is backed up first, and kept as it is when
+/// its scripts are already the code's, or when the merge would lose any instance. None: no Rojo
+/// project, or nothing to change. Studio must not have the world open (its next save would undo it).
+pub fn inject_code(
+    conn: &rusqlite::Connection,
+    cfg: &Config,
+    g: &Game,
+) -> anyhow::Result<Option<Injected>> {
+    let Some(project) = project_of(cfg, g) else {
+        return Ok(None);
+    };
+    let world = games::world_file(cfg, g).context("the game has no world file")?;
+    anyhow::ensure!(world.is_file(), "no world file at {}", world.display());
+    let ext = world
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("rbxl")
+        .to_ascii_lowercase();
+    let out = world.with_extension(format!("rovibe-code.{ext}"));
+    let built = build(cfg, &world, &project, &out);
+    let result = (|| -> anyhow::Result<Option<Injected>> {
+        let p = built?;
+        let (before, after) = (read_place(&world)?, read_place(&p.file)?);
+        let (sb, sa) = (script_sources(&before), script_sources(&after));
+        let changed = sa.iter().filter(|(k, v)| sb.get(*k) != Some(*v)).count();
+        if changed == 0 {
+            return Ok(None);
+        }
+        let others = |d: &WeakDom| d.descendants().filter(|i| !is_script(i)).count();
+        anyhow::ensure!(
+            others(&after) >= others(&before),
+            "putting the code in would lose instances of the world ({} → {}): left as it is",
+            others(&before),
+            others(&after)
+        );
+        let backup = crate::worlds::backup(conn, cfg, g, crate::util::now())
+            .ok()
+            .map(|b| b.path);
+        std::fs::rename(&p.file, &world)
+            .with_context(|| format!("replacing {}", world.display()))?;
+        Ok(Some(Injected {
+            world: world.clone(),
+            backup,
+            scripts_changed: changed,
+            scripts: sa.len(),
+        }))
+    })();
+    let _ = std::fs::remove_file(&out);
+    result
+}
+
 /// `rojo build` of the project, merged onto the world, written to `out`.
 fn build(cfg: &Config, world: &Path, project: &Path, out: &Path) -> anyhow::Result<Prepared> {
     let rojo = crate::util::find_program(&cfg.studio.rojo).with_context(|| {

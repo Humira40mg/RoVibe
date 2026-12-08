@@ -118,6 +118,7 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
             "blender_scene",
             "blender_show",
             "blender_view_asset",
+            "cloud_check",
             "cloud_event_delete",
             "cloud_event_save",
             "cloud_events_list",

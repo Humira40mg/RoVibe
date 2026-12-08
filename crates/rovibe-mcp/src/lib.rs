@@ -34,15 +34,21 @@ check you still hold it (lock_status) before going back to Studio after other wo
 while you do not hold the studio lock: take it again (lock_acquire, then studio_switch) and check what changed in \
 the place meanwhile. Save the place before a play test (a test that freezes Studio loses unsaved work). A game's \
 code lives in its code folder (Rojo project): change scripts there, not only inside Studio, since uploads rebuild \
-the scripts from the code folder. Before making any sound, music, voice, texture or model, search the asset library (assets_search): \
+the scripts from the code folder. The game's WORLD FILE is the only source of its place: build, import, move \
+and delete things in Studio on the world (studio_switch target world), never on the cloud place. Every upload \
+rebuilds the place on Roblox from the world file plus the code folder, so work that exists only in the cloud place \
+is erased; RoVibe refuses uploads while such work exists (cloud_check shows it). Open the cloud place only to \
+upload assets (Studio grants Open Cloud permissions there) or to test, then switch to the world and insert the \
+assets there. When RoVibe opens the world, it puts the code folder's scripts into it first. Before making any sound, music, voice, texture or model, search the asset library (assets_search): \
 reuse what exists; register what you make (assets_register) and record Roblox ids after uploads \
 (assets_mark_uploaded). Each game has a memory (Markdown notes on its systems, modules, decisions and lessons): \
 search it (memory_search) before building a system, since another game may already have one to reuse, and when you \
 finish something worth knowing, record what you built, where and why (memory_write). Game analytics: stats_summary (Roblox, a day late), live_summary (real time); \
 log new events through the game's RoVibe Stats module (rovibe-stats skill). When RoVibe started you as an \
 agent, report with agent_status when you need the user. To put your work on Roblox, publish_saved uploads a \
-Saved version of the game's world (players do not get it); you can never publish to players: tell the user it \
-is ready and they publish from RoVibe. 3D: RoVibe runs a headless Blender you can drive \
+Saved version of the game's world (players do not get it); it needs the studio lock (RoVibe saves the world in \
+Studio first) and is refused while another agent of the game is working or while the cloud place holds work the \
+world lacks. You can never publish to players: tell the user it is ready and they publish from RoVibe. 3D: RoVibe runs a headless Blender you can drive \
 (blender_run, blender_import, blender_export) and SEE (blender_render returns images; blender_view_asset shows \
 any 3D model of the asset library; blender_show puts images you made, such as VFX textures, on the same page). You cannot see a 3D file by reading it: to look at a model, view it through \
 RoVibe's Blender (the user sees the same renders on RoVibe's Blender page), instead of guessing from names or numbers. When the user \
@@ -92,6 +98,12 @@ pub struct LockRenewArgs {
 pub struct LockReleaseArgs {
     /// `studio` or `gpu`.
     pub resource: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CloudCheckArgs {
+    /// The game (slug, id or name); default: the game this session was started for.
+    pub game: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -646,19 +658,42 @@ An agent's `studio` lock is also released (work saved, Studio left open) after a
         to_text(&r)
     }
 
-    #[tool(description = "Who holds the studio and gpu locks, until when, and who is waiting.")]
+    #[tool(
+        description = "Who holds the studio and gpu locks, until when, and who is waiting; and what Studio shows now \
+(studio_open: game, kind world|scratch|cloud, studio_id: use this id, it changes when Studio restarts)."
+    )]
     async fn lock_status(&self) -> Result<String, String> {
         ops::reap(&self.ctx).await.map_err(err)?;
         let ctx = self
             .ctx
             .lock()
             .map_err(|_| "internal lock poisoned".to_string())?;
-        to_text(&locks::status(&ctx.db).map_err(err)?)
+        let mut v = serde_json::to_value(locks::status(&ctx.db).map_err(err)?)
+            .map_err(|e| e.to_string())?;
+        // What Studio shows now, as RoVibe opened it (its studio_id changes when Studio restarts).
+        let open: Option<(Option<String>, String, String)> = ctx
+            .db
+            .query_row(
+                "SELECT g.slug, s.kind, s.studio_id FROM studio_session s LEFT JOIN game g ON g.id = s.game_id
+                 WHERE s.closed_at IS NULL ORDER BY s.id DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok();
+        if let (Some(obj), Some((game, kind, studio_id))) = (v.as_object_mut(), open) {
+            obj.insert(
+                "studio_open".into(),
+                serde_json::json!({ "game": game, "kind": kind, "studio_id": studio_id }),
+            );
+        }
+        to_text(&v)
     }
 
     #[tool(
         description = "Open a game in Roblox Studio and get the studio_id to pass to Studio MCP tools. You must hold the `studio` lock. \
-target: world (the game's world file, default), scratch (a throwaway copy for tests) or cloud (the place on Roblox). \
+target: world (the game's world file, default: where all work on the place is done), scratch (a throwaway copy for \
+tests) or cloud (the place on Roblox: only to upload assets or test, since uploads rebuild it from the world and \
+erase work done there). \
 Whatever was open is saved first (never published) and closed; if it cannot be saved, nothing is closed and you get an error to relay."
     )]
     async fn studio_switch(
@@ -1033,6 +1068,110 @@ version number."
         &self,
         Parameters(a): Parameters<PublishSavedArgs>,
     ) -> Result<String, String> {
+        let label = holder().label;
+        let (paths, cfg, g) = {
+            let ctx = self
+                .ctx
+                .lock()
+                .map_err(|_| "internal lock poisoned".to_string())?;
+            let game = a
+                .game
+                .or_else(own_game)
+                .ok_or("give a game (slug): this session was not started for one")?;
+            let g = games::get(&ctx.db, &game).map_err(err)?;
+            // The studio lock: nobody else is changing the world while it is read.
+            match locks::get(&ctx.db, Resource::Studio).map_err(err)? {
+                Some(l) if l.owner() == ProcId::current() => {}
+                Some(l) => {
+                    return Err(format!(
+                        "{} holds the studio lock: the world may have unsaved work. Wait for it with \
+                         lock_acquire studio, then publish_saved again",
+                        l.holder_label
+                    ));
+                }
+                None => {
+                    return Err("take the studio lock first (lock_acquire studio): an upload reads the world, \
+                                which must not change meanwhile; RoVibe saves it in Studio before sending"
+                        .into());
+                }
+            }
+            // Others at work on the game: the upload would take their unfinished code and world.
+            let me = std::env::var("ROVIBE_AGENT_ID")
+                .ok()
+                .and_then(|s| s.parse::<i64>().ok());
+            let busy = rovibe_core::drift::busy(&ctx.db, g.id, me, Some(&label)).map_err(err)?;
+            if !busy.is_empty() {
+                let _ = journal::log(
+                    &ctx.db,
+                    &label,
+                    Some(g.id),
+                    "place.saved_refused",
+                    &serde_json::json!({ "busy": busy }),
+                );
+                return Err(format!(
+                    "{} {} at work on « {} »: an upload sends the whole world and code folder, their unfinished \
+                     work included. Do not upload now: tell the user it is ready (agent_status); they can \
+                     publish from RoVibe once the others are done",
+                    busy.join(", "),
+                    if busy.len() > 1 { "are" } else { "is" },
+                    g.name
+                ));
+            }
+            (ctx.paths.clone(), ctx.config.clone(), g)
+        };
+        // The world as Studio has it.
+        ops::save_open_world(&self.ctx, g.id).await.map_err(err)?;
+        let file = a.file.map(|f| rovibe_core::util::expand_tilde(&f));
+        let g2 = g.clone();
+        let r = tokio::task::spawn_blocking(move || {
+            rovibe_core::places::publish_saved(
+                &paths,
+                &cfg,
+                &g2,
+                file.as_deref(),
+                rovibe_core::places::UploadOpts::default(),
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let ctx = self
+            .ctx
+            .lock()
+            .map_err(|_| "internal lock poisoned".to_string())?;
+        match r {
+            Ok(u) => {
+                let _ = journal::log(
+                    &ctx.db,
+                    &label,
+                    Some(g.id),
+                    "place.saved",
+                    &serde_json::to_value(&u).unwrap_or_default(),
+                );
+                to_text(&u)
+            }
+            Err(e) => {
+                let _ = journal::log(
+                    &ctx.db,
+                    &label,
+                    Some(g.id),
+                    "place.saved_failed",
+                    &serde_json::json!({ "error": format!("{e:#}") }),
+                );
+                Err(err(e))
+            }
+        }
+    }
+
+    #[tool(
+        description = "Is there work in the game's place on Roblox that its world file does not have? Lists versions \
+saved outside RoVibe (e.g. from a Studio session on the cloud place), what they hold that the world lacks, and \
+Studio sessions opened on the cloud place. publish_saved refuses to send while such work exists: redo it in the \
+world first. Read only."
+    )]
+    async fn cloud_check(
+        &self,
+        Parameters(a): Parameters<CloudCheckArgs>,
+    ) -> Result<String, String> {
         let (paths, cfg, g) = {
             let ctx = self
                 .ctx
@@ -1045,39 +1184,18 @@ version number."
             let g = games::get(&ctx.db, &game).map_err(err)?;
             (ctx.paths.clone(), ctx.config.clone(), g)
         };
-        let file = a.file.map(|f| rovibe_core::util::expand_tilde(&f));
-        let g2 = g.clone();
-        let r = tokio::task::spawn_blocking(move || {
-            rovibe_core::places::publish_saved(&paths, &cfg, &g2, file.as_deref())
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-        let ctx = self
-            .ctx
-            .lock()
-            .map_err(|_| "internal lock poisoned".to_string())?;
-        match r {
-            Ok(u) => {
-                let _ = journal::log(
-                    &ctx.db,
-                    &holder().label,
-                    Some(g.id),
-                    "place.saved",
-                    &serde_json::to_value(&u).unwrap_or_default(),
-                );
-                to_text(&u)
-            }
-            Err(e) => {
-                let _ = journal::log(
-                    &ctx.db,
-                    &holder().label,
-                    Some(g.id),
-                    "place.saved_failed",
-                    &serde_json::json!({ "error": format!("{e:#}") }),
-                );
-                Err(err(e))
-            }
-        }
+        let r =
+            tokio::task::spawn_blocking(move || -> anyhow::Result<rovibe_core::drift::Check> {
+                let p = rovibe_core::place_build::prepare(&paths, &cfg, &g, None)?;
+                let mut cfg = cfg;
+                cfg.sync.check = true;
+                rovibe_core::drift::run(&paths, &cfg, &g, &p.file)?
+                    .ok_or_else(|| anyhow::anyhow!("no check"))
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(err)?;
+        to_text(&r)
     }
 
     #[tool(

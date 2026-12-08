@@ -9,6 +9,7 @@ pub mod claude_mcp;
 pub mod cloud;
 pub mod config;
 pub mod db;
+pub mod drift;
 pub mod games;
 pub mod instrument;
 pub mod journal;

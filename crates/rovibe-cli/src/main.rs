@@ -89,6 +89,13 @@ enum Cmd {
         /// A .rbxl or .rbxlx file (default: the game's world file).
         #[arg(long)]
         file: Option<PathBuf>,
+        /// Send even though the place on Roblox has work the world does not have, erasing it (see
+        /// `rovibe cloud check`). Yours only: refused to agents.
+        #[arg(long)]
+        overwrite_cloud: bool,
+        /// Send even though agents are working on the game (the upload takes their unfinished code).
+        #[arg(long)]
+        while_agents_work: bool,
     },
     /// MCP servers served by `rovibe gateway`.
     #[command(subcommand, name = "mcp-servers")]
@@ -168,6 +175,12 @@ enum GameCmd {
         game: String,
     },
     Edit(GameEditArgs),
+    /// Put the scripts of the game's code folder into its world file (backed up first), as RoVibe does
+    /// when it opens the world in Studio, so a test in the world runs the current code. Close the world
+    /// in Studio first: its next save would undo this.
+    InjectCode {
+        game: String,
+    },
     /// Import a place built directly in Studio (.rbxl / .rbxlx) as a new Luau game (--name), or into a
     /// game already registered (--into): its scripts become a Rojo project, the rest stays in the world
     /// file. The original file is never modified.
@@ -327,21 +340,53 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Cmd::PublishSaved { game, file } => {
+        Cmd::PublishSaved {
+            game,
+            file,
+            overwrite_cloud,
+            while_agents_work,
+        } => {
             let ctx = Ctx::open()?;
             let g = games::get(&ctx.db, &game)?;
-            let r =
-                rovibe_core::places::publish_saved(&ctx.paths, &ctx.config, &g, file.as_deref());
             let actor = assets_cmd::actor();
+            let agent = actor.starts_with("agent:");
+            anyhow::ensure!(
+                !(agent && (overwrite_cloud || while_agents_work)),
+                "only the user can overwrite the cloud or publish while others work: tell them (agent_status)"
+            );
+            let me = agent
+                .then(|| std::env::var("ROVIBE_AGENT_ID").ok())
+                .flatten()
+                .and_then(|s| s.parse::<i64>().ok());
+            let busy = rovibe_core::drift::busy(&ctx.db, g.id, me, None)?;
+            if !busy.is_empty() && !while_agents_work {
+                anyhow::bail!(
+                    "{} {} at work on « {} »: an upload sends the whole world and code folder, their unfinished \
+                     work included. Wait until they are done{}",
+                    busy.join(", "),
+                    if busy.len() > 1 { "are" } else { "is" },
+                    g.name,
+                    if agent {
+                        " and tell the user (agent_status)"
+                    } else {
+                        ", or pass --while-agents-work"
+                    }
+                );
+            }
+            let r = rovibe_core::places::publish_saved(
+                &ctx.paths,
+                &ctx.config,
+                &g,
+                file.as_deref(),
+                rovibe_core::places::UploadOpts { overwrite_cloud },
+            );
             match r {
                 Ok(u) => {
-                    journal::log(
-                        &ctx.db,
-                        &actor,
-                        Some(g.id),
-                        "place.saved",
-                        &serde_json::to_value(&u)?,
-                    )?;
+                    let mut detail = serde_json::to_value(&u)?;
+                    if !busy.is_empty() {
+                        detail["while_agents_work"] = serde_json::json!(busy);
+                    }
+                    journal::log(&ctx.db, &actor, Some(g.id), "place.saved", &detail)?;
                     if json {
                         return print_json(&u);
                     }
@@ -696,6 +741,37 @@ fn game_cmd(c: GameCmd, json: bool) -> anyhow::Result<()> {
             }
             let g = games::edit(&ctx.db, &a.game, e)?;
             show_game(&ctx, &g, json)
+        }
+        GameCmd::InjectCode { game } => {
+            let g = games::get(&ctx.db, &game)?;
+            let r = rovibe_core::place_build::inject_code(&ctx.db, &ctx.config, &g)?;
+            if let Some(i) = &r {
+                journal::log(
+                    &ctx.db,
+                    &assets_cmd::actor(),
+                    Some(g.id),
+                    "world.code_injected",
+                    &serde_json::to_value(i)?,
+                )?;
+            }
+            if json {
+                return print_json(&serde_json::json!({ "injected": r }));
+            }
+            match r {
+                Some(i) => println!(
+                    "{}: {} of {} scripts updated from the code folder{}",
+                    i.world.display(),
+                    i.scripts_changed,
+                    i.scripts,
+                    i.backup
+                        .map(|b| format!(" (backup {})", b.display()))
+                        .unwrap_or_default()
+                ),
+                None => println!(
+                    "nothing to do: the world already has the code's scripts (or the game has no Rojo project)"
+                ),
+            }
+            Ok(())
         }
         GameCmd::ImportPlace {
             file,
