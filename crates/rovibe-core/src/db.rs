@@ -280,7 +280,7 @@ CREATE TABLE live_batch (
   seq INTEGER NOT NULL,                  -- the server's batch number: (server, seq) is stored once
   t REAL NOT NULL,
   received_at INTEGER NOT NULL,
-  source TEXT NOT NULL,                  -- queue | backlog
+  source TEXT NOT NULL,                  -- queue | record
   events INTEGER NOT NULL,
   dropped INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (game_id, server, seq)

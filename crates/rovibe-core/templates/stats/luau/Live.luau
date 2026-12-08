@@ -1,14 +1,16 @@
 --!strict
--- RoVibe live stats: this game's own real-time numbers (players online, sessions, new players,
--- retention, funnels, events, economy), seen in RoVibe about 15 seconds later.
+-- RoVibe live stats: this game's own numbers (players online, sessions, new players, retention,
+-- funnels, events, economy), computed by RoVibe from what the servers record here.
 -- Added by RoVibe (`rovibe stats instrument`). RoVibe never rewrites this file.
 --
--- Every server keeps a small buffer and sends it every FLUSH_SECONDS to a MemoryStore queue,
--- which RoVibe empties through Open Cloud. When RoVibe is not running (computer off), batches go to a
--- DataStore instead, every BACKLOG_SECONDS, and RoVibe catches up when it starts again. Nothing is
--- sent until RoVibe has read this game once, and nothing more once RoVibe has been away for two
--- weeks (the mark RoVibe leaves when it reads expires). In Studio, nothing is sent: batches are
--- printed to the Output.
+-- Every server keeps a small buffer and, every DURABLE_SECONDS, appends it to the data store
+-- `RoVibeLive`, in one entry per hour and shard (`h-<UTC hour>-s<shard>-p<part>`). That record is
+-- always written, so RoVibe can stay closed all day: when it opens, it reads the day's entries in a
+-- few seconds and deletes the finished hours. While RoVibe is open, each batch is also sent at once
+-- (every FLUSH_SECONDS) to the MemoryStore queue `RoVibeLive`, so its numbers are seconds old.
+-- RoVibe says it is open by writing the time of each read into the sorted map `RoVibeLive`.
+-- Nothing is recorded until RoVibe has read this game once, and nothing more once RoVibe has been
+-- away for two weeks (that mark expires). In Studio, nothing is sent: batches are printed.
 --
 -- The game's code does not call this module directly: `Stats` (events, funnels, economy, progress)
 -- and `LiveAuto` (joins, leaves, server shutdown) do.
@@ -25,12 +27,14 @@ Live.VERSION = 1
 Live.NAME = "RoVibeLive" -- queue, sorted map and data store name (RoVibe reads these)
 Live.FLUSH_SECONDS = 10 -- a batch per server this often (also the heartbeat for players online)
 Live.IDLE_FLUSH_SECONDS = 60 -- an empty server only says it is alive this often
-Live.BACKLOG_SECONDS = 120 -- RoVibe away: one data store entry per server this often
-Live.QUEUE_TTL = 3 * 24 * 3600 -- queue items RoVibe has not read expire after this (seconds)
-Live.CONSUMER_FRESH = 60 -- RoVibe counts as running when it read the queue this recently
+Live.DURABLE_SECONDS = 60 -- the data store record is appended to this often
+Live.SHARDS = 8 -- servers share an hour's entries by shard: one entry is written every few seconds at most
+Live.MAX_ENTRY_BYTES = 200000 -- each append rewrites the entry: past this size it moves on to the next part
+Live.QUEUE_TTL = 3600 -- queue items RoVibe has not read expire (the data store has them too)
+Live.CONSUMER_FRESH = 60 -- RoVibe counts as open when it read the queue this recently
 Live.CONSUMER_CHECK_SECONDS = 20
 Live.MAX_EVENTS_PER_ITEM = 150 -- keeps a queue item well under MemoryStore's 32 KB
-Live.MAX_BUFFERED = 20000 -- beyond this the oldest events are dropped (and counted)
+Live.MAX_BUFFERED = 20000 -- events or unsaved batches beyond this are dropped (and counted)
 
 local inStudio = RunService:IsStudio()
 local server = if game.JobId ~= "" then game.JobId else "studio"
@@ -42,16 +46,23 @@ if not inStudio then
 	store = DataStoreService:GetDataStore(Live.NAME)
 end
 
+local shard = 0
+for i = 1, #server do
+	shard = (shard * 31 + string.byte(server, i)) % 1000003
+end
+shard = shard % Live.SHARDS
+
 type Event = { any }
 type Batch = { [string]: any }
 
 local events: { Event } = {}
-local backlog: { Batch } = {}
+local pending: { string } = {} -- encoded batches not yet in the data store
+local parts: { [string]: number } = {} -- hour → current part of this shard's entry
 local seq = 0
 local dropped = 0
 local lastSent = 0
-local lastBacklog = os.time()
-local mode = "off" -- "off" (RoVibe never read this game), "queue" (RoVibe running), "backlog"
+local lastDurable = os.time()
+local mode = "off" -- "off" (RoVibe never read this game, or gone two weeks), "open", "closed"
 local warned: { [string]: boolean } = {}
 
 local function warnOnce(message: string)
@@ -130,23 +141,41 @@ local function batches(): { Batch }
 	return out
 end
 
-local function saveBacklog(force: boolean)
-	if #backlog == 0 or (not force and os.time() - lastBacklog < Live.BACKLOG_SECONDS) then
+-- Appends the pending batches (one JSON per line) to this hour's entry of this server's shard.
+local function saveDurable(force: boolean)
+	if #pending == 0 or (not force and os.time() - lastDurable < Live.DURABLE_SECONDS) then
 		return
 	end
-	-- Data store values hold up to 4 MB: a few minutes of batches fit in one entry.
-	local key = ("b-%d-%s-%d"):format(os.time(), string.sub((string.gsub(server, "-", "")), 1, 12), seq)
-	local items = backlog
-	local ok, err = pcall(function()
-		store:SetAsync(key, HttpService:JSONEncode(items))
-	end)
-	if ok then
-		backlog = {}
-		lastBacklog = os.time()
-	else
-		warnOnce("backlog not saved (kept for the next try): " .. tostring(err))
-		if #backlog > 2000 then -- a server that cannot save for hours: keep the newest
-			backlog = table.move(backlog, #backlog - 999, #backlog, 1, {})
+	lastDurable = os.time()
+	local data = table.concat(pending, "\n")
+	local hour = os.date("!%Y%m%d%H", os.time())
+	for _ = 1, 10 do
+		local part = parts[hour] or 0
+		local key = ("h-%s-s%d-p%d"):format(hour, shard, part)
+		local full = false
+		local ok, err = pcall(function()
+			store:UpdateAsync(key, function(old: string?)
+				if old == nil then
+					return data
+				elseif #old + #data + 1 > Live.MAX_ENTRY_BYTES then
+					full = true
+					return nil -- cancels: this part is full
+				end
+				return old .. "\n" .. data
+			end)
+		end)
+		if ok and not full then
+			pending = {}
+			return
+		elseif ok then
+			parts[hour] = part + 1
+		else
+			warnOnce("record not saved (kept for the next try): " .. tostring(err))
+			if #pending > Live.MAX_BUFFERED then -- a server that cannot save for hours: keep the newest
+				dropped += #pending - Live.MAX_BUFFERED
+				pending = table.move(pending, #pending - Live.MAX_BUFFERED + 1, #pending, 1, {})
+			end
+			return
 		end
 	end
 end
@@ -154,6 +183,7 @@ end
 local function send(force: boolean)
 	local idle = #events == 0 and #Players:GetPlayers() == 0
 	if not force and idle and os.time() - lastSent < Live.IDLE_FLUSH_SECONDS then
+		saveDurable(force)
 		return
 	end
 	lastSent = os.time()
@@ -167,20 +197,22 @@ local function send(force: boolean)
 		return
 	end
 	for _, b in batches() do
-		local sent = false
-		if mode == "queue" then
-			sent = pcall(function()
-				queue:AddAsync(HttpService:JSONEncode(b), Live.QUEUE_TTL)
+		local json = HttpService:JSONEncode(b)
+		if mode == "open" then
+			-- Seconds-old numbers while RoVibe is open; the data store gets the batch too.
+			local ok, err = pcall(function()
+				queue:AddAsync(json, Live.QUEUE_TTL)
 			end)
+			if not ok then
+				warnOnce("queue: " .. tostring(err))
+			end
 		end
-		if not sent then
-			table.insert(backlog, b)
-		end
+		table.insert(pending, json)
 	end
-	saveBacklog(force)
+	saveDurable(force)
 end
 
--- Is RoVibe reading? It writes `consumer` = the time of its last read into the sorted map.
+-- Is RoVibe open? It writes `consumer` = the time of its last read into the sorted map.
 local function checkConsumer()
 	if inStudio then
 		return
@@ -196,9 +228,9 @@ local function checkConsumer()
 		mode = "off"
 		events = {}
 	elseif os.time() - last <= Live.CONSUMER_FRESH then
-		mode = "queue"
+		mode = "open"
 	else
-		mode = "backlog"
+		mode = "closed"
 	end
 end
 
@@ -220,7 +252,7 @@ function Live.start()
 		for _, player in Players:GetPlayers() do
 			Live.left(player)
 		end
-		send(true) -- in backlog mode (or if the queue refuses), this saves the backlog at once
+		send(true) -- saves the record at once
 	end)
 end
 

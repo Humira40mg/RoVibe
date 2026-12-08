@@ -1,17 +1,16 @@
-//! Live stats: each game's own real-time numbers, computed by RoVibe from what the game sends.
+//! Live stats: each game's own numbers, computed by RoVibe from what the game records.
 //!
 //! The `Live` module of the Stats template (templates/stats/…/Live.luau) buffers, on every server,
 //! session starts and ends, the number of players, and the `Stats` calls (events, funnels, economy,
-//! progression), and sends a batch every few seconds to the MemoryStore queue `RoVibeLive`. RoVibe
-//! empties that queue through Open Cloud, keeps every batch in its database, and computes players
-//! online, sessions, playtime, new players, bounce, D1/D7 retention, funnels, events and economy.
+//! progression). Every minute it appends its batches to the data store `RoVibeLive`, one entry per UTC
+//! hour and shard (`h-2026120814-s3-p0`, one JSON batch per line): that record is always kept, so RoVibe
+//! can stay closed all day and read the whole day when it opens. While RoVibe is open (it writes the
+//! time of each read into the sorted map `RoVibeLive`, key `consumer`), servers also send each batch at
+//! once to the MemoryStore queue `RoVibeLive`, so the numbers are seconds old.
 //!
-//! RoVibe has no public address, so the game cannot push to it: it reads. To tell the game it is
-//! reading, it writes the time of each read into the sorted map `RoVibeLive` (`consumer`, kept two
-//! weeks). When that mark is older than a minute (computer off), the game stops filling the queue
-//! (MemoryStore memory is small and shared with the game's own use) and writes its batches to the data
-//! store `RoVibeLive` every two minutes; RoVibe reads and deletes those entries when it comes back.
-//! Batches carry (server, sequence), so one read twice is stored once.
+//! RoVibe has no public address, so the game cannot push to it: it reads, through Open Cloud. Batches
+//! carry (server, sequence), so one read twice (queue and record, or a record hour read again) is
+//! stored once. Finished hours are deleted from the data store once read.
 
 use std::time::Duration;
 
@@ -26,6 +25,7 @@ pub const NAME: &str = "RoVibeLive";
 /// How long the `consumer` mark lasts: the game stops sending after this long without RoVibe.
 pub const CONSUMER_TTL_S: i64 = 14 * 24 * 3600;
 /// A server whose last batch is older than this is gone (it sends every 10 s, or 60 s when empty).
+/// Only meaningful while RoVibe is open: a closed day's record has no live servers by then.
 pub const SERVER_FRESH_S: f64 = 75.0;
 /// Scopes the `live` key (or the analytics key) needs.
 pub const SCOPES: &str = "memory-store.queue:dequeue, memory-store.queue:discard, memory-store.sorted-map:write, \
@@ -129,8 +129,8 @@ impl Client {
         Ok(())
     }
 
-    /// Ids of the backlog entries the game saved while RoVibe was away, oldest first.
-    pub fn list_backlog(&self, universe: i64, max: usize) -> Result<Vec<String>, ApiError> {
+    /// Ids of the record's entries (`h-<UTC hour>-s<shard>-p<part>`), oldest hour first.
+    pub fn list_record(&self, universe: i64, max: usize) -> Result<Vec<String>, ApiError> {
         let mut ids = vec![];
         let mut token = String::new();
         loop {
@@ -145,7 +145,7 @@ impl Client {
             let (_, v) = answer(self.agent.get(&url).header("x-api-key", &self.key).call())?;
             for e in v["dataStoreEntries"].as_array().into_iter().flatten() {
                 if let Some(id) = e["id"].as_str() {
-                    if id.starts_with("b-") {
+                    if record_hour(id).is_some() {
                         ids.push(id.to_string());
                     }
                 }
@@ -155,22 +155,18 @@ impl Client {
                 break;
             }
         }
-        ids.sort_by_key(|id| backlog_time(id));
+        ids.sort_by_key(|id| (record_hour(id), id.clone()));
         Ok(ids)
     }
 
-    /// The batches of one backlog entry.
-    pub fn get_backlog(&self, universe: i64, id: &str) -> Result<Vec<Value>, ApiError> {
+    /// The batches of one record entry (one JSON per line).
+    pub fn get_record(&self, universe: i64, id: &str) -> Result<Vec<Value>, ApiError> {
         let url = self.url(universe, &format!("data-stores/{NAME}/entries/{id}"));
         let (_, v) = answer(self.agent.get(&url).header("x-api-key", &self.key).call())?;
-        Ok(match decode(&v["value"]) {
-            Value::Array(a) => a.iter().map(decode).collect(),
-            Value::Object(o) => vec![Value::Object(o)],
-            _ => vec![],
-        })
+        Ok(parse_record(&v["value"]))
     }
 
-    pub fn delete_backlog(&self, universe: i64, id: &str) -> Result<(), ApiError> {
+    pub fn delete_record(&self, universe: i64, id: &str) -> Result<(), ApiError> {
         let url = self.url(universe, &format!("data-stores/{NAME}/entries/{id}"));
         answer(
             self.agent
@@ -182,12 +178,33 @@ impl Client {
     }
 }
 
-/// `b-<unix>-<server>-<seq>` → unix time (entries are read in time order).
-fn backlog_time(id: &str) -> i64 {
-    id.split('-')
-        .nth(1)
-        .and_then(|t| t.parse().ok())
-        .unwrap_or(0)
+/// `h-2026120814-s3-p0` → unix time of that UTC hour.
+pub fn record_hour(id: &str) -> Option<i64> {
+    let h = id.strip_prefix("h-")?.split('-').next()?;
+    if h.len() != 10 || !h.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let day = crate::stats::parse_day(&format!("{}-{}-{}", &h[0..4], &h[4..6], &h[6..8])).ok()?;
+    let hour: i64 = h[8..10].parse().ok()?;
+    (hour < 24).then_some(day + hour * 3600)
+}
+
+/// A record entry's value: batches, one JSON per line (or a JSON array of them).
+pub fn parse_record(v: &Value) -> Vec<Value> {
+    match v {
+        Value::String(s) => s
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .flat_map(|x| match x {
+                Value::Array(a) => a,
+                other => vec![other],
+            })
+            .collect(),
+        Value::Array(a) => a.iter().map(decode).collect(),
+        Value::Object(_) => vec![v.clone()],
+        _ => vec![],
+    }
 }
 
 /// The live API answers `{queueItems, id}` where its schema says `{items, readId}`: take both.
@@ -424,30 +441,32 @@ fn event(
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct PollReport {
     pub game: String,
-    /// New batches stored (queue and backlog).
+    /// New batches stored (queue and record).
     pub batches: usize,
     pub events: usize,
-    /// Backlog entries read and deleted.
-    pub backlog: usize,
+    /// Record entries read (finished hours are deleted once read).
+    pub record: usize,
+    /// Record entries left for the next round.
+    pub record_left: usize,
     pub error: Option<String>,
 }
 
-/// One round for one game: marks RoVibe as reading, empties the queue and, with `backlog`, the data
-/// store entries saved while RoVibe was away.
+/// One round for one game: marks RoVibe as open, empties the queue and, with `record`, reads the data
+/// store record the servers keep (all of it after a day closed), deleting its finished hours.
 pub fn poll(
     conn: &Connection,
     client: &Client,
     game_id: i64,
     slug: &str,
     universe: i64,
-    backlog: bool,
+    record: bool,
 ) -> PollReport {
     let mut r = PollReport {
         game: slug.to_string(),
         ..Default::default()
     };
     let now = crate::util::now();
-    if let Err(e) = poll_inner(conn, client, game_id, universe, backlog, now, &mut r) {
+    if let Err(e) = poll_inner(conn, client, game_id, universe, record, now, &mut r) {
         r.error = Some(e);
     }
     let _ = conn.execute(
@@ -487,7 +506,7 @@ fn poll_inner(
     client: &Client,
     game_id: i64,
     universe: i64,
-    backlog: bool,
+    record: bool,
     now: i64,
     r: &mut PollReport,
 ) -> Result<(), String> {
@@ -508,19 +527,24 @@ fn poll_inner(
             break;
         }
     }
-    if backlog {
+    if record {
         let ids = client
-            .list_backlog(universe, 300)
+            .list_record(universe, 5000)
             .map_err(|e| explain(&e))?;
-        // At most 100 entries a round: Open Cloud allows 300 data store reads a minute per experience.
-        for id in ids.iter().take(100) {
-            let items = client.get_backlog(universe, id).map_err(|e| explain(&e))?;
-            store_all(conn, game_id, &items, "backlog", now, r)?;
-            client
-                .delete_backlog(universe, id)
-                .map_err(|e| explain(&e))?;
-            r.backlog += 1;
+        // At most 200 entries a round: Open Cloud allows 300 data store reads a minute per experience.
+        // A finished hour (ended 10 min ago: no server writes to it any more) is deleted once read;
+        // the current hours are read again next round (their batches are stored once).
+        for id in ids.iter().take(200) {
+            let items = client.get_record(universe, id).map_err(|e| explain(&e))?;
+            store_all(conn, game_id, &items, "record", now, r)?;
+            r.record += 1;
+            if record_hour(id).is_some_and(|h| now >= h + 3600 + 600) {
+                client
+                    .delete_record(universe, id)
+                    .map_err(|e| explain(&e))?;
+            }
         }
+        r.record_left = ids.len().saturating_sub(200);
     }
     Ok(())
 }
@@ -531,7 +555,7 @@ pub fn poll_games(
     conn: &Connection,
     paths: &crate::Paths,
     games: &[crate::games::Game],
-    backlog: bool,
+    record: bool,
 ) -> anyhow::Result<Vec<PollReport>> {
     let Some((key, _)) = key(paths)? else {
         anyhow::bail!(
@@ -551,7 +575,7 @@ pub fn poll_games(
         .iter()
         .filter_map(|g| {
             g.universe_id
-                .map(|u| poll(conn, &client, g.id, &g.slug, u, backlog))
+                .map(|u| poll(conn, &client, g.id, &g.slug, u, record))
         })
         .collect())
 }
@@ -1055,7 +1079,13 @@ mod tests {
         assert_eq!(r.items[0]["n"], 2);
         let empty = parse_read(&json!({}));
         assert!(empty.items.is_empty() && empty.read_id.is_none());
-        assert_eq!(backlog_time("b-1765200000-abc-3"), 1765200000);
+        assert_eq!(record_hour("h-2025120814-s3-p0"), Some(1765202400));
+        assert_eq!(record_hour("h-20251208-s3-p0"), None);
+        assert_eq!(record_hour("other"), None);
+        let v = json!("{\"s\":\"a\",\"n\":1,\"t\":5}\n{\"s\":\"a\",\"n\":2,\"t\":6}\n");
+        let r = parse_record(&v);
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[1]["n"], 2);
     }
 
     #[test]
@@ -1125,7 +1155,7 @@ mod tests {
             assert!(ingest(&conn, g, b, "queue", now).unwrap().is_some());
         }
         // The same batch twice is stored once.
-        assert_eq!(ingest(&conn, g, &b3, "backlog", now).unwrap(), None);
+        assert_eq!(ingest(&conn, g, &b3, "record", now).unwrap(), None);
         let s = snapshot(&conn, g, now).unwrap();
         assert_eq!((s.online, s.servers), (2, 1)); // srv-a and srv-z went quiet yesterday
         assert_eq!(s.players_today, 3);

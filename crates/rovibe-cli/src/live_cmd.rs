@@ -11,15 +11,15 @@ use crate::print_json;
 
 #[derive(Subcommand)]
 pub enum LiveCmd {
-    /// Read what the games sent since the last read, once (and the backlog they saved while RoVibe
-    /// was away).
+    /// Read what the games sent since the last read, once: the queue, and the record they keep in
+    /// their data store (the whole day after RoVibe was closed).
     Poll {
         /// One game (default: every game with a universe id).
         #[arg(long)]
         game: Option<String>,
-        /// Skip the data store backlog.
+        /// Only the queue (skip the data store record).
         #[arg(long)]
-        no_backlog: bool,
+        queue_only: bool,
     },
     /// Keep reading every few seconds and print the numbers (Ctrl+C to stop).
     Watch {
@@ -68,13 +68,21 @@ fn report(reports: &[live::PollReport]) {
     for r in reports {
         match &r.error {
             Some(e) => eprintln!("{}: {e}", r.game),
-            None if r.batches > 0 || r.backlog > 0 => println!(
+            None if r.batches > 0 || r.record > 0 => println!(
                 "{}: {} batches, {} events{}",
                 r.game,
                 r.batches,
                 r.events,
-                if r.backlog > 0 {
-                    format!(" ({} backlog entries)", r.backlog)
+                if r.record > 0 {
+                    format!(
+                        " ({} record entries{})",
+                        r.record,
+                        if r.record_left > 0 {
+                            format!(", {} left for the next round", r.record_left)
+                        } else {
+                            String::new()
+                        }
+                    )
                 } else {
                     String::new()
                 }
@@ -87,9 +95,9 @@ fn report(reports: &[live::PollReport]) {
 pub fn live_cmd(c: LiveCmd, json: bool) -> anyhow::Result<()> {
     let ctx = Ctx::open()?;
     match c {
-        LiveCmd::Poll { game, no_backlog } => {
+        LiveCmd::Poll { game, queue_only } => {
             let list = selected(&ctx, game.as_deref())?;
-            let reports = live::poll_games(&ctx.db, &ctx.paths, &list, !no_backlog)?;
+            let reports = live::poll_games(&ctx.db, &ctx.paths, &list, !queue_only)?;
             live::prune(&ctx.db, ctx.config.live.keep_days, now())?;
             if json {
                 print_json(&reports)?;
@@ -107,15 +115,17 @@ pub fn live_cmd(c: LiveCmd, json: bool) -> anyhow::Result<()> {
             let list = selected(&ctx, game.as_deref())?;
             let every =
                 Duration::from_secs(every.unwrap_or(ctx.config.live.poll_seconds).max(2) as u64);
-            let backlog_every = Duration::from_secs(ctx.config.live.backlog_seconds.max(10) as u64);
-            let mut last_backlog: Option<Instant> = None;
+            let record_every = Duration::from_secs(ctx.config.live.record_seconds.max(10) as u64);
+            let mut last_record: Option<Instant> = None;
+            let mut record_left = false;
             loop {
-                let backlog = last_backlog.is_none_or(|t| t.elapsed() >= backlog_every);
-                if backlog {
-                    last_backlog = Some(Instant::now());
+                let record = record_left || last_record.is_none_or(|t| t.elapsed() >= record_every);
+                if record {
+                    last_record = Some(Instant::now());
                     live::prune(&ctx.db, ctx.config.live.keep_days, now())?;
                 }
-                let reports = live::poll_games(&ctx.db, &ctx.paths, &list, backlog)?;
+                let reports = live::poll_games(&ctx.db, &ctx.paths, &list, record)?;
+                record_left = reports.iter().any(|r| r.record_left > 0);
                 if json {
                     print_json(&reports)?;
                 } else {

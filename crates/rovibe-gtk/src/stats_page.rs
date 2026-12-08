@@ -67,10 +67,10 @@ pub struct StatsPage {
     fetch_btn: gtk::Button,
     instrument_btn: gtk::Button,
     /// Live stats: the section of the shown game (refreshed after each read), the read in flight,
-    /// when the backlog was last read, and the last error (reads slow down while it lasts).
+    /// when the data store record was last read, and the last error (reads slow down while it lasts).
     live_box: RefCell<Option<(gtk::Box, Game)>>,
     live_polling: Cell<bool>,
-    live_backlog_at: Cell<i64>,
+    live_record_at: Cell<i64>,
     live_error: RefCell<Option<String>>,
     live_next: Cell<i64>,
 }
@@ -154,7 +154,7 @@ impl StatsPage {
             instrument_btn: instrument.clone(),
             live_box: RefCell::new(None),
             live_polling: Cell::new(false),
-            live_backlog_at: Cell::new(0),
+            live_record_at: Cell::new(0),
             live_error: RefCell::new(None),
             live_next: Cell::new(0),
         });
@@ -915,14 +915,14 @@ impl StatsPage {
     // Live stats
 
     /// Called every second: reads the games' queues every `live.poll_seconds` (a minute while reads
-    /// fail), the backlog every `live.backlog_seconds`, through `rovibe live poll` in the background.
+    /// fail), the games' data store record every `live.record_seconds` (at once on start: the day so far), through `rovibe live poll` in the background.
     fn poll_live(self: &Rc<Self>) {
-        let (enabled, every, backlog_every) = {
+        let (enabled, every, record_every) = {
             let c = &self.ctx.borrow().config.live;
             (
                 c.enabled,
                 c.poll_seconds.max(2) as i64,
-                c.backlog_seconds.max(10) as i64,
+                c.record_seconds.max(10) as i64,
             )
         };
         let t = now();
@@ -942,16 +942,25 @@ impl StatsPage {
             return;
         }
         let mut args: Vec<String> = vec!["live".into(), "poll".into()];
-        let backlog = t - self.live_backlog_at.get() >= backlog_every;
-        if backlog {
-            self.live_backlog_at.set(t);
+        let record = t - self.live_record_at.get() >= record_every;
+        if record {
+            self.live_record_at.set(t);
         } else {
-            args.push("--no-backlog".into());
+            args.push("--queue-only".into());
         }
         self.live_polling.set(true);
         let me = self.clone();
         run_rovibe(args, move |r| {
             me.live_polling.set(false);
+            let left = r.as_ref().is_ok_and(|v| {
+                v.as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|x| x["record_left"].as_u64().unwrap_or(0) > 0)
+            });
+            if left {
+                me.live_record_at.set(0); // more of the day to read: next round
+            }
             let error = match r {
                 Ok(v) => v.as_array().into_iter().flatten().find_map(|x| {
                     x["error"]

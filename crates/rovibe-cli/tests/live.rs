@@ -173,6 +173,24 @@ impl Env {
     }
 }
 
+/// `h-<UTC hour>-s<shard>-p0`, as the Live module names its entries.
+fn hour_key(t: f64, shard: u32) -> String {
+    let secs = t as i64;
+    let days = secs.div_euclid(86400);
+    let hour = secs.rem_euclid(86400) / 3600;
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("h-{y:04}{m:02}{d:02}{hour:02}-s{shard}-p0")
+}
+
 fn now() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -181,7 +199,7 @@ fn now() -> f64 {
 }
 
 #[test]
-fn poll_queue_and_backlog() {
+fn poll_queue_and_record() {
     let state = Arc::new(Mutex::new(Fake::default()));
     let e = Env {
         home: tempfile::tempdir().unwrap(),
@@ -200,8 +218,10 @@ fn poll_queue_and_backlog() {
     assert!(!ok && err.contains("universe"), "{err}");
     e.json(&["game", "edit", "boat-race", "--universe", "42"]);
 
-    // A server sent two batches to the queue; while RoVibe was away, another saved its batches in
-    // the data store. The first queue batch was also saved in the backlog (a retry): stored once.
+    // RoVibe was closed: the servers kept their record in the data store, one entry per hour and shard
+    // (one batch per line). An hour three hours ago is finished; the current hour is still written to.
+    // RoVibe just opened, so a server also sent its last two batches to the queue: the first is in the
+    // current hour's entry too, and is stored once.
     let t = (now() / 10.0).floor() * 10.0 - 120.0;
     let b1 = json!({"v": 1, "s": "job-a", "n": 1, "t": t, "p": 2, "e": [
         ["s", t - 50.0, 101], ["s", t - 40.0, 102], ["o", t - 39.0, 102, 1, "Joined"]]});
@@ -212,24 +232,39 @@ fn poll_queue_and_backlog() {
     {
         let mut st = state.lock().unwrap();
         st.queue = vec![b1.to_string(), b2.to_string()];
-        st.store = vec![(
-            format!("b-{}-jobb-7", t as i64),
-            serde_json::to_string(&json!([b3, b1])).unwrap(),
-        )];
+        st.store = vec![
+            (hour_key(t - 3.0 * 3600.0, 2), b3.to_string()),
+            (
+                hour_key(t, 5),
+                format!(
+                    "{b1}\n{}",
+                    json!({"v": 1, "s": "job-a", "n": 0, "t": t - 60.0, "p": 2, "e": []})
+                ),
+            ),
+        ];
     }
     let r = e.json(&["live", "poll"]);
     assert_eq!(r[0]["game"], "boat-race");
     assert!(r[0]["error"].is_null(), "{r}");
-    assert_eq!(r[0]["batches"], 3, "{r}");
-    assert_eq!(r[0]["backlog"], 1);
+    assert_eq!(r[0]["batches"], 4, "{r}");
+    assert_eq!(r[0]["record"], 2);
     {
         let st = state.lock().unwrap();
         assert!(st.reads.is_empty(), "the read was not discarded");
-        assert!(st.store.is_empty(), "the backlog entry was not deleted");
+        // The finished hour is deleted once read; the current one stays (servers still append to it).
+        assert_eq!(st.store.len(), 1);
+        assert_eq!(st.store[0].0, hour_key(t, 5));
         let c = st.consumer.as_ref().unwrap();
         assert!(c["value"].as_f64().unwrap() > t);
         assert_eq!(c["ttl"], "1209600s");
     }
+    // The next round reads the current hour again: nothing is stored twice.
+    let r = e.json(&["live", "poll"]);
+    assert_eq!(
+        (r[0]["batches"].as_u64(), r[0]["record"].as_u64()),
+        (Some(0), Some(1)),
+        "{r}"
+    );
     let s = e.json(&["live", "show", "--game", "boat-race"]);
     let s = &s["snapshot"];
     assert_eq!(s["online"], 1, "{s}");

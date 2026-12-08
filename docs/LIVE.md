@@ -22,27 +22,32 @@ daily part of the page.
 ## How it works
 
 RoVibe runs on your computer, which Roblox servers cannot reach. So the game writes and RoVibe reads, through
-Roblox's own storage, with an Open Cloud key:
+Roblox's own storage, with an Open Cloud key. RoVibe does not need to stay open: you can leave it closed all day
+and open it in the evening to see the whole day.
 
 1. The **Live module** (`Live.luau` / `live.ts`, added with the Stats module, [INSTRUMENT.md](INSTRUMENT.md))
    records on every server each session start and end and the number of players, plus every `Stats` call
-   (events, funnels, economy, progression). Every 10 s (60 s on an empty server) it sends one batch to the
-   MemoryStore queue `RoVibeLive`.
-2. While the window is open, RoVibe reads that queue every 5 s (`live.poll_seconds`), stores the batches in its
-   database and discards them from the queue. Each read also writes the time into the MemoryStore sorted map
-   `RoVibeLive` (key `consumer`, kept two weeks): servers check it every 20 s.
-3. When that mark is older than a minute (computer off, window closed), servers stop filling the queue (its
-   memory is small and shared with the game's own MemoryStore use) and write their batches to the data store
-   `RoVibeLive`, one entry per server every two minutes. RoVibe reads and deletes those entries when it comes
-   back (`live.backlog_seconds`), up to 100 a minute, so sessions, retention and funnels have no gap.
-4. Before RoVibe has read a game once, and after two weeks without RoVibe, the module sends nothing.
+   (events, funnels, economy, progression), in batches of 10 s (60 s on an empty server).
+2. **Always**: every minute, each server appends its batches to the data store `RoVibeLive`, in one entry per
+   UTC hour and shard: `h-2026120814-s3-p0` (servers are spread over 8 shards, so an entry is written every few
+   seconds at most; past 200 KB an entry moves on to the next part). This record keeps the whole day while
+   RoVibe is closed.
+3. **When RoVibe opens**, its first read takes every entry of that record: a day is a few dozen entries for a
+   small game, read in seconds (up to 200 a round, the next round follows at once). Finished hours are deleted
+   once read; the current hours are read again each minute (`live.record_seconds`).
+4. **While RoVibe is open**, it reads the MemoryStore queue `RoVibeLive` every 5 s (`live.poll_seconds`) and
+   writes the time of each read into the sorted map `RoVibeLive` (key `consumer`, kept two weeks). Servers check
+   it every 20 s; while it is less than a minute old, they also send each batch at once to the queue, so the
+   numbers are seconds old. Queue items expire after an hour: the record has them anyway.
+5. Before RoVibe has read a game once, and after two weeks without RoVibe, the module records nothing.
 
-Batches carry the server id and a number: one read twice (a retry) is stored once. In Studio nothing is sent;
-batches are printed to the Output.
+Batches carry the server id and a number: a batch read twice (from the queue and from the record) is stored
+once. In Studio nothing is sent; batches are printed to the Output.
 
-**Costs for the game**: one MemoryStore write per server every 10 s and a sorted map read every 20 s (the
-experience's MemoryStore budget is 1000 + 120 × players requests per minute); while RoVibe is away, one data
-store write per server every two minutes. Nothing runs on the client.
+**Costs for the game**: one data store update per server a minute (the budget is 60 + 10 × players per minute
+per server); while RoVibe is open, one MemoryStore write per server every 10 s and a sorted map read every 20 s
+(the experience's MemoryStore budget is 1000 + 120 × players requests per minute). The record only holds the
+hours RoVibe has not read yet. Nothing runs on the client.
 
 **Player ids**: sessions are stored with the Roblox user id (that is how retention works), in RoVibe's database
 on your computer only.
@@ -62,7 +67,7 @@ A read refused for a missing permission is shown on the Stats page and by `rovib
 ## Commands
 
 ```bash
-rovibe live poll                       # read every game once (queue and backlog)
+rovibe live poll                       # read every game once (queue and data store record)
 rovibe live watch --game my-game       # read every 5 s and print the numbers (without the window open)
 rovibe live show --game my-game        # today's numbers (--json for all of them)
 rovibe live online --game my-game --minutes 120 --step 5
@@ -77,13 +82,15 @@ first when nobody did in the last 30 s.
 [live]
 enabled = true          # the window reads the games while it is open
 poll_seconds = 5        # between two reads of the queue
-backlog_seconds = 60    # between two looks at the data store backlog
+record_seconds = 60     # between two reads of the data store record (the first one, at start, catches up the day)
 keep_days = 180         # minute counts and events kept; sessions and players are always kept
 ```
 
 ## Limits
 
 - Days are your computer's local days.
+- When RoVibe was closed, "Online now" says nothing about the day: the Stats page then shows when the newest
+  data arrived; players online come back within 20 s of opening.
 - Live data starts the day the Live module is published and RoVibe first reads it: for the first week,
   players who played before count as new on their first session after it, so D1/D7 and new players settle
   after a week.

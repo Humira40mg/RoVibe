@@ -661,8 +661,9 @@ pub struct LiveSettings {
     pub enabled: bool,
     /// Seconds between two reads of the queue.
     pub poll_seconds: u32,
-    /// Seconds between two looks at the backlog the games saved while RoVibe was away.
-    pub backlog_seconds: u32,
+    /// Seconds between two reads of the record the games keep in their data store (the queue already
+    /// brings the batches while RoVibe is open; the first read after opening catches up the day).
+    pub record_seconds: u32,
     /// Minute counts and events older than this are deleted (0 = keep everything); sessions stay.
     pub keep_days: u32,
 }
@@ -672,7 +673,7 @@ impl Default for LiveSettings {
         LiveSettings {
             enabled: true,
             poll_seconds: 5,
-            backlog_seconds: 60,
+            record_seconds: 60,
             keep_days: 180,
         }
     }
