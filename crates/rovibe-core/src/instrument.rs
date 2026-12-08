@@ -18,6 +18,25 @@ const LUAU_STATS: &str = include_str!("../templates/stats/luau/Stats.luau");
 const LUAU_AUTO: &str = include_str!("../templates/stats/luau/StatsAuto.server.luau");
 const TS_STATS: &str = include_str!("../templates/stats/ts/stats.ts");
 const TS_AUTO: &str = include_str!("../templates/stats/ts/stats-auto.server.ts");
+const LUAU_LIVE: &str = include_str!("../templates/stats/luau/Live.luau");
+const LUAU_LIVE_AUTO: &str = include_str!("../templates/stats/luau/LiveAuto.server.luau");
+const TS_LIVE: &str = include_str!("../templates/stats/ts/live.ts");
+const TS_LIVE_AUTO: &str = include_str!("../templates/stats/ts/live-auto.server.ts");
+
+type Files = [(&'static str, &'static str); 4];
+
+const LUAU_FILES: Files = [
+    ("Stats.luau", LUAU_STATS),
+    ("StatsAuto.server.luau", LUAU_AUTO),
+    ("Live.luau", LUAU_LIVE),
+    ("LiveAuto.server.luau", LUAU_LIVE_AUTO),
+];
+const TS_FILES: Files = [
+    ("stats.ts", TS_STATS),
+    ("stats-auto.server.ts", TS_AUTO),
+    ("live.ts", TS_LIVE),
+    ("live-auto.server.ts", TS_LIVE_AUTO),
+];
 pub const SKILL: &str = include_str!("../templates/skills/rovibe-stats/SKILL.md");
 pub const NOTE_TITLE: &str = "Stats instrumentation";
 
@@ -85,13 +104,7 @@ fn write_new(path: &Path, contents: &str, out: &mut Installed) -> anyhow::Result
     Ok(())
 }
 
-type Target = (
-    PathBuf,
-    String,
-    PathBuf,
-    String,
-    [(&'static str, &'static str); 2],
-);
+type Target = (PathBuf, String, PathBuf, String, Files);
 
 /// Where the module goes: (code folder, language, module folder, module instance path, files).
 fn target(cfg: &Config, game: &Game) -> anyhow::Result<Target> {
@@ -105,14 +118,14 @@ fn target(cfg: &Config, game: &Game) -> anyhow::Result<Target> {
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or(Value::Null);
-    let (folder, module, files): (PathBuf, String, [(&str, &str); 2]) = if lang == "roblox-ts" {
+    let (folder, module, files): (PathBuf, String, Files) = if lang == "roblox-ts" {
         // roblox-ts compiles src/server to the folder the project maps into ServerScriptService.
         let (_, inst) = server_folder(&project)
             .unwrap_or_else(|| ("out/server".into(), "ServerScriptService.TS".into()));
         (
             code.join("src/server/rovibe"),
             format!("{inst}.rovibe.stats"),
-            [("stats.ts", TS_STATS), ("stats-auto.server.ts", TS_AUTO)],
+            TS_FILES,
         )
     } else {
         let (path, inst) = server_folder(&project).with_context(|| {
@@ -124,10 +137,7 @@ fn target(cfg: &Config, game: &Game) -> anyhow::Result<Target> {
         (
             code.join(path).join("RoVibe"),
             format!("{inst}.RoVibe.Stats"),
-            [
-                ("Stats.luau", LUAU_STATS),
-                ("StatsAuto.server.luau", LUAU_AUTO),
-            ],
+            LUAU_FILES,
         )
     };
     Ok((code, lang, folder, module, files))
@@ -176,6 +186,7 @@ pub fn install(conn: &Connection, cfg: &Config, game: &Game) -> anyhow::Result<I
             let body = format!(
                 "The game logs its analytics events through the RoVibe Stats module: `{module}` \
                  (`{rel}/`). Use the `rovibe-stats` skill.\n\n\
+                 Sessions and players online are recorded by `Live` (next to it) for RoVibe's live stats.\n\n\
                  ## Onboarding funnel\n\n1. Joined (logged on join)\n\n\
                  ## Custom events\n\nNone yet.\n\n\
                  ## Economy and progression\n\nNone yet.\n\n\
@@ -203,14 +214,11 @@ pub fn install(conn: &Connection, cfg: &Config, game: &Game) -> anyhow::Result<I
 }
 
 /// The template files, for adding by hand.
-pub fn template(language: &str) -> [(&'static str, &'static str); 2] {
+pub fn template(language: &str) -> Files {
     if language == "roblox-ts" {
-        [("stats.ts", TS_STATS), ("stats-auto.server.ts", TS_AUTO)]
+        TS_FILES
     } else {
-        [
-            ("Stats.luau", LUAU_STATS),
-            ("StatsAuto.server.luau", LUAU_AUTO),
-        ]
+        LUAU_FILES
     }
 }
 
@@ -261,12 +269,16 @@ mod tests {
                 .is_file()
         );
         assert!(code.join(".claude/skills/rovibe-stats/SKILL.md").is_file());
+        assert!(
+            code.join("src/ServerScriptService/RoVibe/Live.luau")
+                .is_file()
+        );
         assert_eq!(r.note.as_deref(), Some("boat-race/Stats instrumentation"));
         // The agent's edits are never overwritten; the note is not written twice.
         std::fs::write(&stats, "-- edited").unwrap();
         let r = install(&conn, &cfg, &g).unwrap();
         assert!(r.written.is_empty(), "{:?}", r.written);
-        assert_eq!(r.kept.len(), 3, "{:?}", r.kept); // the two files and the skill
+        assert_eq!(r.kept.len(), 5, "{:?}", r.kept); // the four files and the skill
         assert!(r.note.is_none());
         assert_eq!(
             installed(&cfg, &g),

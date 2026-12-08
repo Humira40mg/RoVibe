@@ -38,7 +38,7 @@ the scripts from the code folder. Before making any sound, music, voice, texture
 reuse what exists; register what you make (assets_register) and record Roblox ids after uploads \
 (assets_mark_uploaded). Each game has a memory (Markdown notes on its systems, modules, decisions and lessons): \
 search it (memory_search) before building a system, since another game may already have one to reuse, and when you \
-finish something worth knowing, record what you built, where and why (memory_write). Game analytics: stats_summary; \
+finish something worth knowing, record what you built, where and why (memory_write). Game analytics: stats_summary (Roblox, a day late), live_summary (real time); \
 log new events through the game's RoVibe Stats module (rovibe-stats skill). When RoVibe started you as an \
 agent, report with agent_status when you need the user. To put your work on Roblox, publish_saved uploads a \
 Saved version of the game's world (players do not get it); you can never publish to players: tell the user it \
@@ -331,6 +331,12 @@ pub struct CloudIconArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct StatsSummaryArgs {
+    /// Game slug; defaults to the game you were started for.
+    pub game: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LiveSummaryArgs {
     /// Game slug; defaults to the game you were started for.
     pub game: Option<String>,
 }
@@ -1471,6 +1477,34 @@ the latest annotations (publishes, updates). Read it before and after changing g
         let g = games::get(&ctx.db, &game).map_err(err)?;
         rovibe_core::stats::summary(&ctx.db, &ctx.config, &g, &rovibe_core::stats::day_of(now()))
             .map_err(err)
+    }
+
+    #[tool(
+        description = "The game's live stats, computed by RoVibe from what its servers send (seconds old, not a \
+day): players online now and peak, players and new players today, sessions, session length, playtime per player, \
+bounce (new players gone within 60 s), D1/D7 retention so far, today's funnels, events and economy. Use it right \
+after a publish or a change to see its effect; it needs the game's Live module (rovibe-stats skill)."
+    )]
+    fn live_summary(&self, Parameters(a): Parameters<LiveSummaryArgs>) -> Result<String, String> {
+        let ctx = self
+            .ctx
+            .lock()
+            .map_err(|_| "internal lock poisoned".to_string())?;
+        let game = a
+            .game
+            .or_else(own_game)
+            .ok_or("give a game (slug): this session was not started for one")?;
+        let g = games::get(&ctx.db, &game).map_err(err)?;
+        // Read the queue first unless the window (or `rovibe live watch`) just did.
+        let t = now();
+        let stale = rovibe_core::live::poll_state(&ctx.db, g.id)
+            .map_err(err)?
+            .is_none_or(|p| t - p.polled_at > 30);
+        if stale && g.universe_id.is_some() {
+            let _ =
+                rovibe_core::live::poll_games(&ctx.db, &ctx.paths, std::slice::from_ref(&g), false);
+        }
+        rovibe_core::live::summary(&ctx.db, g.id, &g.name, now()).map_err(err)
     }
 }
 

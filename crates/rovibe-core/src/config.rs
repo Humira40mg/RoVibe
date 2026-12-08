@@ -39,6 +39,9 @@ pub struct Config {
     pub stats: StatsSettings,
 
     #[serde(default)]
+    pub live: LiveSettings,
+
+    #[serde(default)]
     pub backup: BackupSettings,
 
     #[serde(default)]
@@ -646,6 +649,31 @@ impl Default for StatsSettings {
             fetch_days: 35,
             auto_fetch_hours: 24,
             instrument_on_import: true,
+        }
+    }
+}
+
+/// Live stats (live.rs): what the games send in real time.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct LiveSettings {
+    /// The window reads the games' live stats while it is open.
+    pub enabled: bool,
+    /// Seconds between two reads of the queue.
+    pub poll_seconds: u32,
+    /// Seconds between two looks at the backlog the games saved while RoVibe was away.
+    pub backlog_seconds: u32,
+    /// Minute counts and events older than this are deleted (0 = keep everything); sessions stay.
+    pub keep_days: u32,
+}
+
+impl Default for LiveSettings {
+    fn default() -> Self {
+        LiveSettings {
+            enabled: true,
+            poll_seconds: 5,
+            backlog_seconds: 60,
+            keep_days: 180,
         }
     }
 }

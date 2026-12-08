@@ -17,8 +17,9 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
   `require` graph), decisions and lessons, written by you and by agents. Agents search it before building
   something and are briefed from it when they start.
 - **Game stats** — your own history of Roblox Open Cloud analytics (Home bounce rate, D1/D7/D30 retention,
-  playtime, revenue, traffic sources) with annotated charts, and a Stats module added to every game so that its
-  agents can measure its onboarding funnel, events and economy.
+  playtime, revenue, traffic sources) with annotated charts, **live stats** computed by RoVibe from what the
+  games send (players online, sessions, new players, bounce, D1/D7, funnels, seconds behind instead of a day),
+  and a Stats module added to every game so that its agents can measure its onboarding funnel, events and economy.
 - **Publishing stays human** — agents can only upload *Saved* versions that players never see.
   Publishing to players is a deliberate, confirmed action in the UI.
 
@@ -128,12 +129,13 @@ rovibe stats key set                               # paste an Open Cloud key wit
 rovibe stats fetch --all                           # history of every game with a universe id
 rovibe stats timer install                         # …and every day after that
 rovibe stats annotate --game my-game --kind update --text "New map"
-rovibe stats instrument --game my-game             # add the Stats module (funnels, events, economy)
+rovibe stats instrument --game my-game             # add the Stats and Live modules (funnels, events, economy)
+rovibe live watch --game my-game                   # real-time numbers in the terminal (the window reads them too)
 ```
 
 See [`docs/ADD_GAME.md`](docs/ADD_GAME.md), [`docs/STUDIO.md`](docs/STUDIO.md), [`docs/ASSETS.md`](docs/ASSETS.md),
 [`docs/GATEWAY.md`](docs/GATEWAY.md), [`docs/ADD_AGENT.md`](docs/ADD_AGENT.md), [`docs/MEMORY.md`](docs/MEMORY.md),
-[`docs/STATS.md`](docs/STATS.md), [`docs/INSTRUMENT.md`](docs/INSTRUMENT.md) and [`docs/MCP_TOOLS.md`](docs/MCP_TOOLS.md).
+[`docs/STATS.md`](docs/STATS.md), [`docs/LIVE.md`](docs/LIVE.md), [`docs/INSTRUMENT.md`](docs/INSTRUMENT.md) and [`docs/MCP_TOOLS.md`](docs/MCP_TOOLS.md).
 
 ## Keyboard
 

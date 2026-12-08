@@ -272,6 +272,76 @@ ALTER TABLE game ADD COLUMN color TEXT;
     r#"
 ALTER TABLE agent ADD COLUMN archived_at INTEGER;
 "#,
+    // 11 — live stats (live.rs): the batches games send, and what RoVibe computes from them.
+    r#"
+CREATE TABLE live_batch (
+  game_id INTEGER NOT NULL REFERENCES game(id) ON DELETE CASCADE,
+  server TEXT NOT NULL,                  -- the Roblox server (JobId)
+  seq INTEGER NOT NULL,                  -- the server's batch number: (server, seq) is stored once
+  t REAL NOT NULL,
+  received_at INTEGER NOT NULL,
+  source TEXT NOT NULL,                  -- queue | backlog
+  events INTEGER NOT NULL,
+  dropped INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (game_id, server, seq)
+);
+CREATE INDEX live_batch_t ON live_batch(game_id, t);
+CREATE TABLE live_server (
+  game_id INTEGER NOT NULL REFERENCES game(id) ON DELETE CASCADE,
+  server TEXT NOT NULL,
+  place_id INTEGER,
+  place_version INTEGER,
+  first_t REAL NOT NULL,
+  last_t REAL NOT NULL,
+  players INTEGER NOT NULL,              -- at last_t
+  PRIMARY KEY (game_id, server)
+);
+CREATE TABLE live_ccu (
+  game_id INTEGER NOT NULL REFERENCES game(id) ON DELETE CASCADE,
+  minute INTEGER NOT NULL,               -- unix time / 60
+  server TEXT NOT NULL,
+  players INTEGER NOT NULL,              -- the server's latest count in that minute
+  t REAL NOT NULL,
+  PRIMARY KEY (game_id, minute, server)
+);
+CREATE TABLE live_player (
+  game_id INTEGER NOT NULL REFERENCES game(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL,
+  first_seen REAL NOT NULL,              -- start of the first session RoVibe knows of
+  last_seen REAL NOT NULL,
+  PRIMARY KEY (game_id, user_id)
+);
+CREATE INDEX live_player_first ON live_player(game_id, first_seen);
+CREATE TABLE live_session (
+  game_id INTEGER NOT NULL REFERENCES game(id) ON DELETE CASCADE,
+  server TEXT NOT NULL,
+  user_id INTEGER NOT NULL,
+  start REAL NOT NULL,
+  end REAL,                              -- NULL: still playing, or the server stopped without saying
+  PRIMARY KEY (game_id, server, user_id, start)
+);
+CREATE INDEX live_session_start ON live_session(game_id, start);
+CREATE INDEX live_session_user ON live_session(game_id, user_id, start);
+CREATE TABLE live_event (
+  id INTEGER PRIMARY KEY,
+  game_id INTEGER NOT NULL REFERENCES game(id) ON DELETE CASCADE,
+  t REAL NOT NULL,
+  user_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,                    -- event | onboarding | funnel | economy | progress
+  name TEXT,                             -- event name, funnel, currency, progression path
+  step INTEGER,                          -- funnel step, level
+  label TEXT,                            -- step name, + / - (economy), start/complete/fail
+  value REAL,
+  extra TEXT                             -- funnel attempt id, transaction type
+);
+CREATE INDEX live_event_t ON live_event(game_id, t);
+CREATE TABLE live_poll (
+  game_id INTEGER PRIMARY KEY REFERENCES game(id) ON DELETE CASCADE,
+  polled_at INTEGER NOT NULL,
+  ok_at INTEGER,
+  error TEXT
+);
+"#,
 ];
 
 /// Opens the database, sets the connection pragmas and runs pending migrations.

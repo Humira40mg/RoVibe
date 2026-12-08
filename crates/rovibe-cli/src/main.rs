@@ -16,6 +16,7 @@ mod backup_cmd;
 mod blender_cmd;
 mod cloud_cmd;
 mod daily_timer;
+mod live_cmd;
 mod locks_cmd;
 mod memory_cmd;
 mod stats_cmd;
@@ -67,6 +68,10 @@ enum Cmd {
     /// icon and thumbnails.
     #[command(subcommand)]
     Cloud(cloud_cmd::CloudCmd),
+    /// Real-time stats computed by RoVibe from what the games send: players online, sessions,
+    /// new players, bounce, D1/D7, funnels, events, economy.
+    #[command(subcommand)]
+    Live(live_cmd::LiveCmd),
     /// RoVibe's shared headless Blender: status, start/stop, run Python, render, view a library model.
     #[command(subcommand)]
     Blender(blender_cmd::BlenderCmd),
@@ -394,6 +399,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::Memory(c) => memory_cmd::memory_cmd(c, json),
         Cmd::Stats(c) => stats_cmd::stats_cmd(c, json),
         Cmd::Cloud(c) => cloud_cmd::cloud_cmd(c, json),
+        Cmd::Live(c) => live_cmd::live_cmd(c, json),
         Cmd::Blender(c) => blender_cmd::blender_cmd(c, json),
         Cmd::Backup(c) => backup_cmd::backup_cmd(c, json),
         Cmd::Voice(c) => voice_cmd(c, json),

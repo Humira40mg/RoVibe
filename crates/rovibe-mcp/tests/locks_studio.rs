@@ -128,6 +128,7 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
             "cloud_thumbnails_set",
             "game_list",
             "game_show",
+            "live_summary",
             "lock_acquire",
             "lock_release",
             "lock_renew",

@@ -197,6 +197,23 @@ Stats of « Boat Race » (fetched 2026-12-05 08:12 UTC; Roblox numbers arrive a 
 - 2026-11-14 update: Update 1.2: new boats
 ```
 
+### `live_summary`
+
+`{ game? }`. Today's live numbers, computed by RoVibe from what the game's servers send ([LIVE.md](LIVE.md)),
+seconds old: players online and peak, players and new players today, sessions, session length, playtime per
+player, bounce, D1/D7 so far and for the last full day, today's funnels, events and currencies. Reads the queue
+first when nobody did in the last 30 s. Allowed without a prompt.
+
+```
+Live stats of « Boat Race » (today since local midnight):
+- Online now: 14 on 2 server(s); peak today 31
+- Players today: 212 (87 new); sessions: 260
+- Session length: 11 min 40 s; playtime per player: 14 min 02 s
+- Bounce (new players gone within 60 s): 18.4 % of 76
+- D1: 21.3 % (17/80) yesterday's new players back today; last full day 24.1 % (21/87)
+- Funnel Onboarding: Joined 87 (100 %) → FirstRace 61 (70 %) → FirstUpgrade 30 (34 %)
+```
+
 ## Places
 
 ### `publish_saved`

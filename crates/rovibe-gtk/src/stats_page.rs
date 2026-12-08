@@ -11,6 +11,9 @@ use rovibe_core::games::{self, Game};
 use rovibe_core::stats::{self, Annotation, DEFS, Def, Series, Unit};
 use rovibe_core::util::now;
 
+use gtk::glib;
+use rovibe_core::live;
+
 use crate::dialogs::Shared;
 use crate::studio_page::run_rovibe;
 
@@ -63,6 +66,13 @@ pub struct StatsPage {
     fetching: Cell<bool>,
     fetch_btn: gtk::Button,
     instrument_btn: gtk::Button,
+    /// Live stats: the section of the shown game (refreshed after each read), the read in flight,
+    /// when the backlog was last read, and the last error (reads slow down while it lasts).
+    live_box: RefCell<Option<(gtk::Box, Game)>>,
+    live_polling: Cell<bool>,
+    live_backlog_at: Cell<i64>,
+    live_error: RefCell<Option<String>>,
+    live_next: Cell<i64>,
 }
 
 impl StatsPage {
@@ -142,6 +152,20 @@ impl StatsPage {
             fetching: Cell::new(false),
             fetch_btn: fetch_btn.clone(),
             instrument_btn: instrument.clone(),
+            live_box: RefCell::new(None),
+            live_polling: Cell::new(false),
+            live_backlog_at: Cell::new(0),
+            live_error: RefCell::new(None),
+            live_next: Cell::new(0),
+        });
+        // Live stats: read the games' queues while the window is open, whatever page is shown.
+        let weak = Rc::downgrade(&page);
+        glib::timeout_add_seconds_local(1, move || match weak.upgrade() {
+            Some(p) => {
+                p.poll_live();
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
         });
         let p = page.clone();
         page.root.connect_map(move |_| {
@@ -269,6 +293,7 @@ impl StatsPage {
         while let Some(c) = self.body.first_child() {
             self.body.remove(&c);
         }
+        self.live_box.replace(None);
         match self.selected() {
             Some(g) => self.show_game(&g),
             None => self.show_overview(),
@@ -401,6 +426,16 @@ impl StatsPage {
                 ));
             }
         }
+        let live = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        self.body.append(&live);
+        *self.live_box.borrow_mut() = Some((live, g.clone()));
+        self.refresh_live();
+        let daily = gtk::Label::new(Some("Roblox analytics (daily)"));
+        daily.add_css_class("heading");
+        daily.set_xalign(0.0);
+        daily.set_margin_top(8);
+        self.body.append(&daily);
+
         let t = today();
         let tiles = stats::tiles(&self.ctx.borrow().db, g.id, &t).unwrap_or_default();
         let flow = gtk::FlowBox::new();
@@ -876,6 +911,286 @@ impl StatsPage {
     // ---------------------------------------------------------------------------------------------
     // Actions
 
+    // ---------------------------------------------------------------------------------------------
+    // Live stats
+
+    /// Called every second: reads the games' queues every `live.poll_seconds` (a minute while reads
+    /// fail), the backlog every `live.backlog_seconds`, through `rovibe live poll` in the background.
+    fn poll_live(self: &Rc<Self>) {
+        let (enabled, every, backlog_every) = {
+            let c = &self.ctx.borrow().config.live;
+            (
+                c.enabled,
+                c.poll_seconds.max(2) as i64,
+                c.backlog_seconds.max(10) as i64,
+            )
+        };
+        let t = now();
+        if !enabled
+            || self.live_polling.get()
+            || t < self.live_next.get()
+            || std::env::var_os("ROVIBE_NO_LIVE").is_some()
+        {
+            return;
+        }
+        let has_universe = games::list(&self.ctx.borrow().db, None)
+            .map(|l| l.iter().any(|g| g.universe_id.is_some()))
+            .unwrap_or(false);
+        let has_key = live::key(&self.ctx.borrow().paths).ok().flatten().is_some();
+        if !has_universe || !has_key {
+            self.live_next.set(t + 30);
+            return;
+        }
+        let mut args: Vec<String> = vec!["live".into(), "poll".into()];
+        let backlog = t - self.live_backlog_at.get() >= backlog_every;
+        if backlog {
+            self.live_backlog_at.set(t);
+        } else {
+            args.push("--no-backlog".into());
+        }
+        self.live_polling.set(true);
+        let me = self.clone();
+        run_rovibe(args, move |r| {
+            me.live_polling.set(false);
+            let error = match r {
+                Ok(v) => v.as_array().into_iter().flatten().find_map(|x| {
+                    x["error"]
+                        .as_str()
+                        .map(|e| format!("{}: {e}", x["game"].as_str().unwrap_or("")))
+                }),
+                Err(e) => Some(e),
+            };
+            me.live_next
+                .set(now() + if error.is_some() { 60 } else { every });
+            me.live_error.replace(error);
+            me.refresh_live();
+        });
+    }
+
+    /// Rebuilds the live section of the shown game from the database.
+    fn refresh_live(self: &Rc<Self>) {
+        let Some((bx, g)) = self.live_box.borrow().clone() else {
+            return;
+        };
+        if !bx.is_mapped() && bx.first_child().is_some() {
+            return;
+        }
+        while let Some(c) = bx.first_child() {
+            bx.remove(&c);
+        }
+        let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let title = gtk::Label::new(Some("Live"));
+        title.add_css_class("heading");
+        head.append(&title);
+        let t = now();
+        let (snap, series) = {
+            let ctx = self.ctx.borrow();
+            (
+                live::snapshot(&ctx.db, g.id, t).ok(),
+                live::online_series(&ctx.db, g.id, t - 3600, t + 60, 60).unwrap_or_default(),
+            )
+        };
+        let state = gtk::Label::new(None);
+        state.add_css_class("dim-label");
+        state.add_css_class("caption");
+        state.set_xalign(0.0);
+        state.set_hexpand(true);
+        state.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let has_key = live::key(&self.ctx.borrow().paths).ok().flatten().is_some();
+        let text = if g.universe_id.is_none() {
+            "needs the game's universe id".to_string()
+        } else if !has_key {
+            format!(
+                "needs a key: add the live permissions to your analytics key, or set a « live » key (menu › API keys…). Needed: {}",
+                live::SCOPES
+            )
+        } else if let Some(e) = self.live_error.borrow().as_ref() {
+            format!("read failed: {e}")
+        } else {
+            match snap.as_ref().and_then(|s| s.last_batch) {
+                Some(b) if t as f64 - b < 90.0 => format!("updated {} s ago", (t as f64 - b).max(0.0) as i64),
+                Some(b) => format!("no data since {} (no server online)", crate::app::ago(b as i64)),
+                None => "waiting for the game's first data (it needs the Live module and a published server)"
+                    .to_string(),
+            }
+        };
+        state.set_text(&text);
+        state.set_tooltip_text(Some(&text));
+        head.append(&state);
+        bx.append(&head);
+        let Some(s) = snap.filter(|s| s.since.is_some()) else {
+            return;
+        };
+        let pct = |r: Option<f64>| {
+            r.map(|x| format!("{:.1} %", x * 100.0))
+                .unwrap_or_else(|| "–".into())
+        };
+        let ret = |r: &live::Retention| {
+            if r.cohort == 0 {
+                "–".to_string()
+            } else {
+                pct(r.rate)
+            }
+        };
+        let tiles: Vec<(&str, String, String, &str)> = vec![
+            (
+                "Online now",
+                s.online.to_string(),
+                format!(
+                    "{} server{} · peak today {}",
+                    s.servers,
+                    if s.servers == 1 { "" } else { "s" },
+                    s.peak_today
+                ),
+                "Players on the game's servers right now (each server reports every 10 s)",
+            ),
+            (
+                "Players today",
+                s.players_today.to_string(),
+                format!("{} new · {} sessions", s.new_today, s.sessions_today),
+                "Players who played since midnight (local time); new = first session RoVibe knows of",
+            ),
+            (
+                "Session length",
+                live::duration(s.avg_session_s),
+                format!(
+                    "playtime/player {}",
+                    live::duration(s.playtime_per_player_s)
+                ),
+                "Average length of today's finished sessions, and time played today per player",
+            ),
+            (
+                "Bounce",
+                pct(s.bounce),
+                format!("{} of {} new players", s.bounced, s.bounce_base),
+                "Share of today's new players whose first session lasted less than 60 seconds",
+            ),
+            (
+                "D1 (so far)",
+                ret(&s.d1_today),
+                format!(
+                    "{}/{} · full day {}",
+                    s.d1_today.returned,
+                    s.d1_today.cohort,
+                    ret(&s.d1)
+                ),
+                "Yesterday's new players who came back today; full day = the day before yesterday's, back yesterday",
+            ),
+            (
+                "D7 (so far)",
+                ret(&s.d7_today),
+                format!(
+                    "{}/{} · full day {}",
+                    s.d7_today.returned,
+                    s.d7_today.cohort,
+                    ret(&s.d7)
+                ),
+                "New players of 7 days ago who came back today; full day = 8 days ago, back yesterday",
+            ),
+        ];
+        let flow = gtk::FlowBox::new();
+        flow.set_selection_mode(gtk::SelectionMode::None);
+        flow.set_max_children_per_line(3);
+        flow.set_min_children_per_line(3);
+        flow.set_column_spacing(12);
+        flow.set_row_spacing(12);
+        flow.set_homogeneous(true);
+        for (label, value, sub, help) in tiles {
+            let card = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            card.add_css_class("card");
+            card.add_css_class("rv-tile");
+            let l = gtk::Label::new(Some(label));
+            l.add_css_class("dim-label");
+            l.set_xalign(0.0);
+            let v = gtk::Label::new(Some(&value));
+            v.add_css_class("title-1");
+            v.set_xalign(0.0);
+            let d = gtk::Label::new(Some(&sub));
+            d.add_css_class("caption");
+            d.add_css_class("dim-label");
+            d.set_xalign(0.0);
+            d.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            card.append(&l);
+            card.append(&v);
+            card.append(&d);
+            card.set_tooltip_text(Some(help));
+            flow.insert(&card, -1);
+        }
+        bx.append(&flow);
+
+        // Players online, last hour.
+        let area = gtk::DrawingArea::new();
+        area.set_content_height(90);
+        area.set_tooltip_text(Some("Players online, last 60 minutes"));
+        let from = t - 3600;
+        area.set_draw_func(move |a, cr, w, h| {
+            let fg = a.color();
+            let (w, h) = (w as f64, h as f64);
+            let max = series.iter().map(|p| p.1).max().unwrap_or(0).max(1) as f64;
+            cr.set_source_rgba(fg.red() as f64, fg.green() as f64, fg.blue() as f64, 0.5);
+            cr.set_font_size(10.0);
+            cr.move_to(2.0, 10.0);
+            let _ = cr.show_text(&format!("{max:.0}"));
+            cr.move_to(2.0, h - 2.0);
+            let _ = cr.show_text("−60 min");
+            let x = |t: i64| 30.0 + (t - from) as f64 / 3600.0 * (w - 34.0);
+            let y = |n: i64| h - 14.0 - n as f64 / max * (h - 24.0);
+            let (r, g, b) = COLORS[0];
+            cr.set_source_rgba(r, g, b, 1.0);
+            cr.set_line_width(2.0);
+            for (i, p) in series.iter().enumerate() {
+                if i == 0 {
+                    cr.move_to(x(p.0), y(p.1));
+                } else {
+                    cr.line_to(x(p.0), y(p.1));
+                }
+            }
+            let _ = cr.stroke();
+        });
+        bx.append(&area);
+
+        // Today's funnels, events and currencies.
+        let mut lines: Vec<String> = vec![];
+        for f in &s.funnels {
+            let first = f.steps.first().map(|x| x.count).unwrap_or(0).max(1) as f64;
+            let steps: Vec<String> = f
+                .steps
+                .iter()
+                .map(|x| {
+                    format!(
+                        "{} {} ({:.0} %)",
+                        x.label,
+                        x.count,
+                        x.count as f64 * 100.0 / first
+                    )
+                })
+                .collect();
+            lines.push(format!("{}: {}", f.name, steps.join(" → ")));
+        }
+        if !s.events.is_empty() {
+            let ev: Vec<String> = s
+                .events
+                .iter()
+                .take(8)
+                .map(|e| format!("{} {}", e.name, e.count))
+                .collect();
+            lines.push(format!("Events: {}", ev.join(" · ")));
+        }
+        for c in &s.economy {
+            lines.push(format!(
+                "{}: +{} earned, −{} spent",
+                c.currency, c.earned, c.spent
+            ));
+        }
+        if !lines.is_empty() {
+            let l = gtk::Label::new(Some(&format!("Today · {}", lines.join("\n"))));
+            l.set_xalign(0.0);
+            l.set_wrap(true);
+            l.set_selectable(true);
+            bx.append(&l);
+        }
+    }
+
     /// `rovibe stats fetch` in the background; `quiet` for the automatic fetch on start.
     pub fn fetch(self: &Rc<Self>, quiet: bool) {
         if self.fetching.replace(true) {
@@ -1024,12 +1339,20 @@ impl StatsPage {
             Store::File => "saved in a private file",
         };
         // (key, title, without it, how to create it)
-        let specs: [(&str, &str, &str, &str); 4] = [
+        let specs: [(&str, &str, &str, &str); 5] = [
             (
                 "analytics",
                 "Stats (analytics)",
                 "Not set: RoVibe cannot read your games' stats",
                 "API system universe-analytics, operation read, on your experiences.",
+            ),
+            (
+                "live",
+                "Live stats (optional)",
+                "Not set: live stats use the analytics key, if it has these permissions too",
+                "API systems memory-store (queue: dequeue, discard; sorted map: write) and universe-datastores \
+                 (objects: list, read, delete), on your experiences. Or add them to the analytics key and \
+                 leave this empty.",
             ),
             (
                 "agent-save",
