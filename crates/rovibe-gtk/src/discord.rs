@@ -127,11 +127,12 @@ pub fn settings(parent: &gtk::Widget, ctx: Shared, toast: impl Fn(String) + 'sta
         "Talk to RoVibe from anywhere through a Discord bot of your own: an orchestrator answers, starts \
          agents on your games, gives them their next tasks and tells you when they finish. The bot only \
          connects out to Discord (no port to open) and answers you alone.\n\n\
-         1. discord.com/developers › New Application › Bot › Reset Token: copy the token.\n\
-         2. OAuth2 › URL Generator: scope “bot”, permissions Send Messages and Read Message History; \
-         open the link and add the bot to a server you are in (your own is fine).\n\
+         1. discord.com/developers › New Application › Bot › Reset Token: copy the token. On the same \
+         page, turn on Message Content Intent (so it answers every message you write in a server).\n\
+         2. OAuth2 › URL Generator: scopes “bot” and “applications.commands”, permissions Send Messages and \
+         Read Message History; open the link and add the bot to a server you are in (your own is fine).\n\
          3. In Discord: Settings › Advanced › Developer Mode, then right-click your name › Copy User ID.\n\
-         Then write to the bot in a direct message.",
+         Then write anything to the bot, or type / for its commands.",
     ));
     intro.set_wrap(true);
     intro.set_xalign(0.0);
@@ -206,8 +207,9 @@ pub fn settings(parent: &gtk::Widget, ctx: Shared, toast: impl Fn(String) + 'sta
 
     let hint = gtk::Label::new(Some(
         "Agents started from Discord use “Agent settings…” (their permission mode too: nobody is at the \
-         computer to answer a permission prompt, so acceptEdits or auto keep them going). In Discord: \
-         !agents lists them, !stop stops an answer, !new starts a new conversation.",
+         computer to answer a permission prompt, so acceptEdits or auto keep them going). In Discord, any \
+         message goes to the orchestrator; slash commands: /ask, /agents, /games, /start, /send, /read, \
+         /stop-agent, /stop, /new, /help.",
     ));
     hint.set_wrap(true);
     hint.set_xalign(0.0);
