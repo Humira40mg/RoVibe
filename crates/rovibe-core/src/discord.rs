@@ -5,8 +5,10 @@
 //! computer, no port is opened on the router.
 //!
 //! It listens to one person: the owner (`[discord] owner_id`). Every other message is dropped before
-//! anything reads it, in direct messages and in servers alike. In a server it only reads messages that
-//! mention it, so it needs no privileged intent.
+//! anything reads it, in direct messages and in servers alike. It answers every message of the owner:
+//! in a server that needs the Message Content intent (Developer Portal › Bot); without it, only
+//! direct messages and messages that mention the bot carry their text, and the bot says so once.
+//! Slash commands (`/ask`, `/agents`, `/start`…) work everywhere and need no intent.
 
 use std::io::ErrorKind;
 use std::net::TcpStream;
@@ -34,9 +36,11 @@ fn gateway_url() -> String {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| GATEWAY.into())
 }
-/// GUILD_MESSAGES | DIRECT_MESSAGES. Not MESSAGE_CONTENT (privileged): direct messages and messages
-/// that mention the bot carry their text without it.
+/// GUILD_MESSAGES | DIRECT_MESSAGES: direct messages and messages that mention the bot carry their
+/// text with these alone.
 pub const INTENTS: u64 = (1 << 9) | (1 << 12);
+/// MESSAGE_CONTENT (privileged, switched on in the Developer Portal): every message carries its text.
+pub const CONTENT_INTENT: u64 = 1 << 15;
 /// Longest message Discord accepts.
 pub const MAX_LEN: usize = 2000;
 
@@ -46,18 +50,26 @@ pub struct Incoming {
     pub channel_id: String,
     pub message_id: String,
     pub text: String,
-    /// Direct message (else a server channel, where the bot was mentioned).
+    /// Direct message (else a server channel).
     pub direct: bool,
+    /// Asked with `/ask`: the interaction token, to put the answer in place of "thinking…".
+    pub interaction: Option<String>,
 }
 
 /// What the gateway thread reports.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
-    /// Connected; the bot's own user id and name.
+    /// Connected; the bot's own user id and name, and its application id (slash commands).
     Ready {
         bot_id: String,
         bot_name: String,
+        app_id: String,
     },
+    /// A slash command or its autocompletion (anyone's: check the user before acting).
+    Interaction(Value),
+    /// Discord refused the Message Content intent: server messages that do not mention the bot
+    /// arrive without their text until it is switched on.
+    ContentIntentMissing,
     Message(Incoming),
     /// Connection back after a drop (the session was resumed).
     Resumed,
@@ -67,8 +79,9 @@ pub enum Event {
     Fatal(String),
 }
 
-/// Keeps a message only when the owner wrote it, to the bot: a direct message, or a server message
-/// that mentions the bot. The mention is taken out of the text.
+/// Keeps a message only when the owner wrote it: a direct message, or a server message (whose text
+/// arrives only with the Message Content intent, or when it mentions the bot). Mentions of the bot are
+/// taken out of the text.
 pub fn accept(msg: &Value, owner_id: &str, bot_id: &str) -> Option<Incoming> {
     let owner_id = owner_id.trim();
     if owner_id.is_empty() {
@@ -84,13 +97,7 @@ pub fn accept(msg: &Value, owner_id: &str, bot_id: &str) -> Option<Incoming> {
     }
     let direct = msg["guild_id"].is_null();
     let mut text = msg["content"].as_str().unwrap_or_default().to_string();
-    if !direct {
-        let mentioned = msg["mentions"]
-            .as_array()
-            .is_some_and(|m| m.iter().any(|u| u["id"].as_str() == Some(bot_id)));
-        if !mentioned || bot_id.is_empty() {
-            return None;
-        }
+    if !bot_id.is_empty() {
         for tag in [format!("<@{bot_id}>"), format!("<@!{bot_id}>")] {
             text = text.replace(&tag, "");
         }
@@ -112,6 +119,7 @@ pub fn accept(msg: &Value, owner_id: &str, bot_id: &str) -> Option<Incoming> {
         message_id: msg["id"].as_str().unwrap_or_default().to_string(),
         text,
         direct,
+        interaction: None,
     })
 }
 
@@ -184,6 +192,11 @@ pub fn api(token: &str, method: &str, path: &str, body: Option<&Value>) -> anyho
                 .header("Authorization", &auth)
                 .header("User-Agent", ua)
                 .call(),
+            ("PATCH", b) => agent
+                .patch(&url)
+                .header("Authorization", &auth)
+                .header("User-Agent", ua)
+                .send_json(b.cloned().unwrap_or(json!({}))),
             ("PUT", b) => agent
                 .put(&url)
                 .header("Authorization", &auth)
@@ -417,10 +430,25 @@ pub fn run_gateway(
     let mut session: Option<Session> = None;
     let mut bot_id = String::new();
     let mut pause = 1u64;
+    let mut intents = INTENTS | CONTENT_INTENT;
     while !stop.load(Ordering::Relaxed) {
-        match gateway_once(token, owner_id, &tx, &stop, &mut session, &mut bot_id) {
+        match gateway_once(
+            token,
+            owner_id,
+            intents,
+            &tx,
+            &stop,
+            &mut session,
+            &mut bot_id,
+        ) {
             Ok(GatewayEnd::Stop) => return,
             Ok(GatewayEnd::Reconnect) => pause = 1,
+            // The Message Content intent is not switched on: go on without it.
+            Ok(GatewayEnd::NoContentIntent) => {
+                intents = INTENTS;
+                pause = 1;
+                let _ = tx.send(Event::ContentIntentMissing);
+            }
             Ok(GatewayEnd::Fatal(why)) => {
                 let _ = tx.send(Event::Fatal(why));
                 return;
@@ -440,12 +468,14 @@ pub fn run_gateway(
 enum GatewayEnd {
     Stop,
     Reconnect,
+    NoContentIntent,
     Fatal(String),
 }
 
 fn gateway_once(
     token: &str,
     owner_id: &str,
+    intents: u64,
     tx: &std::sync::mpsc::Sender<Event>,
     stop: &std::sync::atomic::AtomicBool,
     session: &mut Option<Session>,
@@ -498,6 +528,10 @@ fn gateway_once(
             Message::Text(t) => t.to_string(),
             Message::Close(frame) => {
                 let code = frame.as_ref().map(|f| u16::from(f.code)).unwrap_or(1000);
+                if code == 4014 && intents & CONTENT_INTENT != 0 {
+                    *session = None;
+                    return Ok(GatewayEnd::NoContentIntent);
+                }
                 if let Some(why) = fatal_close(code) {
                     return Ok(GatewayEnd::Fatal(why.into()));
                 }
@@ -532,7 +566,7 @@ fn gateway_once(
                         &mut ws,
                         json!({ "op": 2, "d": {
                             "token": token,
-                            "intents": INTENTS,
+                            "intents": intents,
                             "properties": { "os": "linux", "browser": "rovibe", "device": "rovibe" },
                         }}),
                     )?,
@@ -571,12 +605,19 @@ fn gateway_once(
                             seq: v["s"].as_u64(),
                         });
                         let _ = tx.send(Event::Ready {
+                            app_id: d["application"]["id"]
+                                .as_str()
+                                .unwrap_or(bot_id.as_str())
+                                .to_string(),
                             bot_id: bot_id.clone(),
                             bot_name: d["user"]["username"]
                                 .as_str()
                                 .unwrap_or_default()
                                 .to_string(),
                         });
+                    }
+                    Some("INTERACTION_CREATE") => {
+                        let _ = tx.send(Event::Interaction(d.clone()));
                     }
                     Some("RESUMED") => {
                         let _ = tx.send(Event::Resumed);
@@ -592,6 +633,238 @@ fn gateway_once(
             _ => {}
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Slash commands
+
+/// Option types of Discord's application commands.
+const STRING: u64 = 3;
+
+fn opt(name: &str, en: &str, fr: &str, required: bool, autocomplete: bool) -> Value {
+    json!({
+        "type": STRING, "name": name, "description": en,
+        "description_localizations": { "fr": fr },
+        "required": required, "autocomplete": autocomplete,
+    })
+}
+
+fn cmd(name: &str, en: &str, fr: &str, options: Vec<Value>) -> Value {
+    json!({
+        "name": name, "type": 1, "description": en,
+        "description_localizations": { "fr": fr },
+        "options": options,
+        // In servers and in direct messages with the bot.
+        "contexts": [0, 1],
+        "integration_types": [0],
+    })
+}
+
+/// The bot's slash commands (registered for the whole application when the bot connects).
+pub fn commands() -> Value {
+    json!([
+        cmd(
+            "ask",
+            "Ask the orchestrator anything: it runs your agents for you",
+            "Demande n'importe quoi à l'orchestrateur : il pilote tes agents pour toi",
+            vec![opt(
+                "message",
+                "What you want",
+                "Ce que tu veux",
+                true,
+                false
+            )],
+        ),
+        cmd(
+            "agents",
+            "Your agents and what each one is doing",
+            "Tes agents et ce que fait chacun",
+            vec![opt(
+                "game",
+                "Only this game",
+                "Seulement ce jeu",
+                false,
+                true
+            )],
+        ),
+        cmd("games", "Your games", "Tes jeux", vec![]),
+        cmd(
+            "start",
+            "Start a new agent on a game with a task",
+            "Lance un nouvel agent sur un jeu avec une tâche",
+            vec![
+                opt("game", "The game", "Le jeu", true, true),
+                opt(
+                    "task",
+                    "The whole task: goal, constraints, what done means",
+                    "La tâche complète : but, contraintes, quand c'est fini",
+                    true,
+                    false
+                ),
+                opt(
+                    "model",
+                    "Claude model (sonnet, opus…); default from RoVibe",
+                    "Modèle Claude (sonnet, opus…) ; par défaut celui de RoVibe",
+                    false,
+                    false
+                ),
+            ],
+        ),
+        cmd(
+            "send",
+            "Give an agent its next task, or answer its question",
+            "Donne sa prochaine tâche à un agent, ou réponds à sa question",
+            vec![
+                opt("agent", "The agent", "L'agent", true, true),
+                opt("message", "The message", "Le message", true, false),
+            ],
+        ),
+        cmd(
+            "read",
+            "What an agent did: its last answer",
+            "Ce qu'a fait un agent : sa dernière réponse",
+            vec![opt("agent", "The agent", "L'agent", true, true)],
+        ),
+        cmd(
+            "stop-agent",
+            "Stop an agent (its conversation is kept)",
+            "Arrête un agent (sa conversation est gardée)",
+            vec![opt("agent", "The agent", "L'agent", true, true)],
+        ),
+        cmd(
+            "stop",
+            "Stop the orchestrator's current answer",
+            "Arrête la réponse en cours de l'orchestrateur",
+            vec![],
+        ),
+        cmd(
+            "new",
+            "Start a new conversation with the orchestrator",
+            "Commence une nouvelle conversation avec l'orchestrateur",
+            vec![],
+        ),
+        cmd(
+            "help",
+            "How to use the bot",
+            "Comment utiliser le bot",
+            vec![]
+        ),
+    ])
+}
+
+/// Registers the slash commands (replaces the application's whole list: idempotent).
+pub fn register(token: &str, app_id: &str) -> anyhow::Result<()> {
+    api(
+        token,
+        "PUT",
+        &format!("/applications/{app_id}/commands"),
+        Some(&commands()),
+    )?;
+    Ok(())
+}
+
+/// Who used an interaction (in a server or in a direct message).
+pub fn interaction_user(i: &Value) -> Option<&str> {
+    i["member"]["user"]["id"]
+        .as_str()
+        .or_else(|| i["user"]["id"].as_str())
+}
+
+/// The value of a command's option.
+pub fn option<'a>(i: &'a Value, name: &str) -> Option<&'a str> {
+    i["data"]["options"]
+        .as_array()?
+        .iter()
+        .find(|o| o["name"].as_str() == Some(name))?["value"]
+        .as_str()
+}
+
+/// The option being typed (autocompletion): (name, what is typed so far).
+pub fn focused(i: &Value) -> Option<(&str, &str)> {
+    let o = i["data"]["options"]
+        .as_array()?
+        .iter()
+        .find(|o| o["focused"].as_bool() == Some(true))?;
+    Some((o["name"].as_str()?, o["value"].as_str().unwrap_or("")))
+}
+
+fn callback(token: &str, i: &Value, body: Value) -> anyhow::Result<()> {
+    let id = i["id"].as_str().context("interaction without id")?;
+    let tok = i["token"].as_str().context("interaction without token")?;
+    api(
+        token,
+        "POST",
+        &format!("/interactions/{id}/{tok}/callback"),
+        Some(&body),
+    )?;
+    Ok(())
+}
+
+/// Answers an interaction at once. `private`: only the user sees it.
+pub fn reply_interaction(token: &str, i: &Value, text: &str, private: bool) -> anyhow::Result<()> {
+    let mut parts = split(text, MAX_LEN);
+    if parts.is_empty() {
+        parts.push("…".into());
+    }
+    let mut data = json!({ "content": parts[0], "allowed_mentions": { "parse": [] } });
+    if private {
+        data["flags"] = json!(64);
+    }
+    callback(token, i, json!({ "type": 4, "data": data }))?;
+    if let (Some(app), Some(tok)) = (i["application_id"].as_str(), i["token"].as_str()) {
+        for p in &parts[1..] {
+            followup(token, app, tok, p)?;
+        }
+    }
+    Ok(())
+}
+
+/// "The bot is thinking…": the answer comes later (`finish_interaction`, within 15 minutes).
+pub fn defer_interaction(token: &str, i: &Value) -> anyhow::Result<()> {
+    callback(token, i, json!({ "type": 5 }))
+}
+
+/// Offers autocompletion choices: (shown name, value).
+pub fn autocomplete(token: &str, i: &Value, choices: &[(String, String)]) -> anyhow::Result<()> {
+    let list: Vec<Value> = choices
+        .iter()
+        .take(25)
+        .map(|(n, v)| json!({ "name": n.chars().take(100).collect::<String>(), "value": v }))
+        .collect();
+    callback(token, i, json!({ "type": 8, "data": { "choices": list } }))
+}
+
+fn followup(token: &str, app_id: &str, itoken: &str, text: &str) -> anyhow::Result<()> {
+    api(
+        token,
+        "POST",
+        &format!("/webhooks/{app_id}/{itoken}"),
+        Some(&json!({ "content": text, "allowed_mentions": { "parse": [] } })),
+    )?;
+    Ok(())
+}
+
+/// Puts the answer of a deferred interaction in place of "thinking…" (more messages when long).
+pub fn finish_interaction(
+    token: &str,
+    app_id: &str,
+    itoken: &str,
+    text: &str,
+) -> anyhow::Result<()> {
+    let mut parts = split(text, MAX_LEN);
+    if parts.is_empty() {
+        parts.push("(no answer)".into());
+    }
+    api(
+        token,
+        "PATCH",
+        &format!("/webhooks/{app_id}/{itoken}/messages/@original"),
+        Some(&json!({ "content": parts[0], "allowed_mentions": { "parse": [] } })),
+    )?;
+    for p in &parts[1..] {
+        followup(token, app_id, itoken, p)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -625,9 +898,12 @@ mod tests {
     }
 
     #[test]
-    fn in_a_server_only_mentions() {
+    fn in_a_server_every_owner_message() {
+        // With the Message Content intent every message has its text.
         let plain = msg(OWNER, Some("7"), "hello", &[]);
-        assert!(accept(&plain, OWNER, BOT).is_none());
+        assert_eq!(accept(&plain, OWNER, BOT).unwrap().text, "hello");
+        // Without it, a message that does not mention the bot comes without text: nothing to do.
+        assert!(accept(&msg(OWNER, Some("7"), "", &[]), OWNER, BOT).is_none());
         let m = msg(
             OWNER,
             Some("7"),
@@ -655,6 +931,38 @@ mod tests {
         let mut file = msg(OWNER, None, "", &[]);
         file["attachments"] = json!([{ "filename": "a.png", "url": "https://cdn/x.png" }]);
         assert!(accept(&file, OWNER, BOT).unwrap().text.contains("a.png"));
+    }
+
+    #[test]
+    fn slash_commands_are_valid() {
+        let c = commands();
+        let list = c.as_array().unwrap();
+        assert!(list.len() >= 8);
+        for cm in list {
+            let name = cm["name"].as_str().unwrap();
+            assert!(name.len() <= 32 && name == name.to_lowercase() && !name.contains(' '));
+            let d = cm["description"].as_str().unwrap();
+            assert!(!d.is_empty() && d.chars().count() <= 100, "{name}: {d}");
+            let fr = cm["description_localizations"]["fr"].as_str().unwrap();
+            assert!(fr.chars().count() <= 100, "{name}: {fr}");
+            for o in cm["options"].as_array().unwrap() {
+                assert!(o["description"].as_str().unwrap().chars().count() <= 100);
+            }
+        }
+        let i = json!({
+            "member": { "user": { "id": OWNER } },
+            "data": { "options": [
+                { "name": "game", "value": "sh", "focused": true },
+                { "name": "task", "value": "x" },
+            ]},
+        });
+        assert_eq!(interaction_user(&i), Some(OWNER));
+        assert_eq!(option(&i, "task"), Some("x"));
+        assert_eq!(focused(&i), Some(("game", "sh")));
+        assert_eq!(
+            interaction_user(&json!({ "user": { "id": "5" } })),
+            Some("5")
+        );
     }
 
     #[test]

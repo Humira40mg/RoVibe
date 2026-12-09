@@ -9,29 +9,34 @@ from your phone.
   and HTTPS calls to its API), like the Discord app itself. Nothing listens on your computer; no port to open on
   the router.
 - **Only you.** The bot answers one Discord account, its owner. Messages from anyone else are dropped before
-  anything reads them, in direct messages and in servers. In a server it only reads messages that mention it.
+  anything reads them, in direct messages and in servers. Anyone else who types a slash command gets a private
+  "this bot is private" notice and nothing else.
 - **The token is a secret.** It lives in the desktop keyring (or a `0600` file without one), like the Open
   Cloud keys: never in the config, the database or the logs.
 
 ## Set it up
 
 1. On [discord.com/developers](https://discord.com/developers/applications): **New Application**, then
-   **Bot › Reset Token** and copy the token. No privileged intent is needed.
-2. **OAuth2 › URL Generator**: scope `bot`, permissions *Send Messages* and *Read Message History*. Open the
-   link and add the bot to a server you are in (a private server of your own is fine): Discord only lets a bot
-   write to people it shares a server with.
+   **Bot › Reset Token** and copy the token. On the same page, turn on **Message Content Intent**: it lets
+   the bot read your messages in a server without being mentioned. (Without it the bot still answers your
+   direct messages, your messages that mention it, and slash commands; it tells you so once.)
+2. **OAuth2 › URL Generator**: scopes `bot` and `applications.commands`, permissions *Send Messages*,
+   *Read Message History* and *Add Reactions*. Open the link and add the bot to a server you are in (a private
+   server of your own is fine): Discord only lets a bot write to people it shares a server with. A bot added
+   earlier with only the `bot` scope: open the new link once more so its slash commands show up.
 3. In Discord: **Settings › Advanced › Developer Mode**, then right-click your name › **Copy User ID**.
-4. In RoVibe: menu › **Discord bot…**: paste the token and your user id, turn on **Run the bot**, Save.
+4. In RoVibe: menu › **Discord bot…**: paste the token and your user id, Save (**Run the bot** is on by
+   default).
    The bot runs **while RoVibe's window is open**: it starts with the window and stops when you close it.
    **Send me a test** checks everything: you get a direct message from the bot.
 
-Then write to the bot in a direct message.
+Then write anything to the bot, in a direct message or in your server.
 
 From a terminal instead:
 
 ```sh
 rovibe discord setup --owner <your user id> --token-stdin   # paste the token, then Ctrl+D
-rovibe discord enable      # the window runs the bot while it is open
+rovibe discord enable      # already done by setup; `disable` turns the bot off
 rovibe discord test        # the bot sends you a direct message
 rovibe discord status
 ```
@@ -45,15 +50,28 @@ the bot in a terminal instead, without the window (stop it with Ctrl+C). Its log
 ## In Discord
 
 Write what you want done, as to a colleague: *"Add a daily reward to my-game, then tell me how it works"*,
-*"What are the agents doing?"*, *"Tell the shop agent to also add a buy button"*. The bot reacts 👀 when it
-reads your message, types while the orchestrator works, and answers in a reply.
+*"What are the agents doing?"*, *"Tell the shop agent to also add a buy button"*. Every message from you gets
+an answer, no prefix or mention needed. The bot reacts 👀 when it reads your message, types while the
+orchestrator works, and answers in a reply.
+
+Or type `/` for the slash commands (descriptions in English or French, following your Discord language).
+Games and agents are suggested as you type.
 
 | Command | What it does |
 |---|---|
-| `!agents` | The agents and what each is doing (no orchestrator turn, instant) |
-| `!stop` | Stops the orchestrator's current answer |
-| `!new` | Starts a new conversation with the orchestrator |
-| `!help` | The commands |
+| `/ask message` | Asks the orchestrator, like a plain message |
+| `/agents [game]` | The agents and what each is doing (instant, no orchestrator turn) |
+| `/games` | Your games |
+| `/start game task [model]` | Starts a new agent on a game with a task |
+| `/send agent message` | Gives an existing agent its next task or an answer |
+| `/read agent` | What an agent answered last |
+| `/stop-agent agent` | Stops an agent |
+| `/stop` | Stops the orchestrator's current answer |
+| `/new` | Starts a new conversation with the orchestrator |
+| `/help` | How to use the bot |
+
+`/start`, `/send`, `/read` and `/stop-agent` act directly, without an orchestrator turn. The older `!agents`,
+`!stop`, `!new` and `!help` still work.
 
 When an agent finishes, waits for something or fails, the orchestrator reads what it did and reports to you
 in a few lines. When your request is not finished and the next step is clear, it gives the agent its next

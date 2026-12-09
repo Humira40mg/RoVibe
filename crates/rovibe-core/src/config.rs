@@ -786,7 +786,8 @@ impl RobloxSettings {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct DiscordSettings {
-    /// Run the bot while RoVibe's window is open (it starts and stops with the window).
+    /// Run the bot while RoVibe's window is open, once it has a token and an owner (it starts and stops
+    /// with the window).
     pub enabled: bool,
     /// The only Discord user the bot listens to (Developer Mode › right-click your name › Copy User ID).
     pub owner_id: String,
@@ -808,7 +809,8 @@ pub struct DiscordSettings {
 impl Default for DiscordSettings {
     fn default() -> Self {
         DiscordSettings {
-            enabled: false,
+            // It only runs once it has a token and an owner.
+            enabled: true,
             owner_id: String::new(),
             model: None,
             events: "orchestrator".into(),
