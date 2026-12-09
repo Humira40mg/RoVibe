@@ -65,10 +65,11 @@ rovibe studio list                                # what Studio has open (throug
 ```
 
 **The world is the game's only source.** Uploads rebuild the place on Roblox from the world file and the code
-folder, so work done in a session on the cloud place is erased by the next one; RoVibe refuses uploads while such
-work exists ([PUBLISH.md](PUBLISH.md#the-world-is-the-only-source)). Use the cloud place only to upload assets or to
-test. `studio_switch` to the cloud answers with a `warning` saying so; when that session is saved, the release
-says so too and the journal records `cloud.saved`.
+folder ([PUBLISH.md](PUBLISH.md#the-world-is-the-only-source)). The cloud place is opened only for Open Cloud calls
+(Studio's `open_cloud_invoke`, whose permissions are granted per place) and play tests: RoVibe never saves it, and
+refuses an agent's Studio calls that would change it there. `studio_switch` to the cloud answers with a `warning`
+saying so. Before opening a world, RoVibe brings into it any work found only on Roblox (`[sync] merge`, when the key
+can read versions).
 
 **The world runs the current code.** Before opening a game's world (when it is not already open), RoVibe puts the
 scripts of its code folder into it (`[sync] inject_code`, on by default): the world is backed up, the code is built
@@ -82,6 +83,7 @@ by hand (close the world in Studio first: its next save would undo it).
 check = true          # look for work only on Roblox before each upload
 key = "agent-save"    # reads versions (asset: read) and downloads them (legacy-asset: manage)
 inject_code = true    # put the code folder's scripts into the world when RoVibe opens it
+merge = true          # bring work found only on Roblox into the world (and code folder)
 ```
 
 Under TuxBlox, Studio reports only the file name of a local place, and every game's world is `world.rbxl`. A switch

@@ -73,8 +73,8 @@ Other outcomes: `already_held` (nothing changed), `queued` with `position` and `
 
 `lock_renew { resource, ttl_minutes? }` extends your lock up to the hard cap. `lock_release { resource }` frees it;
 releasing `studio` saves the open place (File > Save, never a publish), backs up the game's world and reports its
-size (`ok`, `warn` above 80 MB, `too_big` above 100 MB); after a saved session on the cloud place its `note` says
-the cloud now holds work the world lacks. `lock_status {}` lists holders and the queue, and `studio_open` (game,
+size (`ok`, `warn` above 80 MB, `too_big` above 100 MB). A session on the cloud place is never saved (its save
+report says `NotSaved`). `lock_status {}` lists holders and the queue, and `studio_open` (game,
 kind, `studio_id`): what Studio shows now.
 
 ## Studio

@@ -693,8 +693,8 @@ An agent's `studio` lock is also released (work saved, Studio left open) after a
     #[tool(
         description = "Open a game in Roblox Studio and get the studio_id to pass to Studio MCP tools. You must hold the `studio` lock. \
 target: world (the game's world file, default: where all work on the place is done), scratch (a throwaway copy for \
-tests) or cloud (the place on Roblox: only to upload assets or test, since uploads rebuild it from the world and \
-erase work done there). \
+tests) or cloud (the place on Roblox: only for Open Cloud calls such as asset uploads and badges, and play tests; \
+RoVibe refuses changes there and never saves it, since every upload is built from the world). \
 Whatever was open is saved first (never published) and closed; if it cannot be saved, nothing is closed and you get an error to relay."
     )]
     async fn studio_switch(

@@ -66,6 +66,15 @@ pub struct CloudSession {
     pub closed_at: Option<i64>,
     /// Who held the studio lock when it was opened.
     pub holder: Option<String>,
+    /// It may have changed the place on Roblox: saved there, or opened by someone whose Studio calls
+    /// RoVibe does not see. A session of a Claude Code agent that was not saved changed nothing (RoVibe
+    /// never saves the cloud place, and refuses the agent's changing tools there).
+    #[serde(default = "yes")]
+    pub changed: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -99,6 +108,9 @@ pub struct Check {
     pub blocked: bool,
     /// One line for people.
     pub summary: String,
+    /// The name of the key used (`[sync] key`).
+    #[serde(default)]
+    pub key: String,
 }
 
 impl Check {
@@ -108,6 +120,37 @@ impl Check {
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, b) => a.or(b),
         }
+    }
+
+    /// What to add to the key when it cannot read or download the place's versions: with those
+    /// permissions RoVibe checks the place's contents and brings cloud work into the world itself
+    /// ([`crate::cloud_merge`]) instead of going by Studio sessions.
+    pub fn key_hint(&self) -> Option<String> {
+        let key_name = if self.key.is_empty() {
+            "agent-save"
+        } else {
+            self.key.as_str()
+        };
+        let missing_read = self.notes.iter().any(|n| {
+            n.contains("lacks the asset (read)")
+                || n.starts_with("no key to read the place's versions")
+        });
+        let missing_dl = self
+            .notes
+            .iter()
+            .any(|n| n.contains("lacks the legacy-asset (manage)"));
+        let perms = match (missing_read, missing_dl) {
+            (true, _) => {
+                "Assets › Read and Legacy Assets › Manage (asset:read, legacy-asset:manage)"
+            }
+            (false, true) => "Legacy Assets › Manage (legacy-asset:manage)",
+            _ => return None,
+        };
+        Some(format!(
+            "For an exact check, and so RoVibe can bring work it finds on Roblox into the world itself, add \
+             {perms} to the « {key_name} » key: create.roblox.com › Open Cloud › API Keys › edit the key, \
+             same experience. Nothing else to do afterwards."
+        ))
     }
 
     /// The refusal, for an error message: what would be lost and what to do.
@@ -127,6 +170,14 @@ impl Check {
         }
         for n in &self.notes {
             s.push_str(&format!("\n({n})"));
+        }
+        match self.key_hint() {
+            Some(h) => s.push_str(&format!("\n{h}")),
+            None if self.lost.is_some() => s.push_str(
+                "\nRoVibe brings that work into the world by itself when it next opens the world in Studio \
+                 (studio_switch, after the world is closed), or with `rovibe cloud merge --game <game>`.",
+            ),
+            None => {}
         }
         s.push_str(
             "\nThe world file (worlds/world.rbxl) is the game's only source: redo that work in the world \
@@ -190,19 +241,26 @@ pub fn rovibe_version(conn: &Connection, game_id: i64) -> anyhow::Result<Option<
     Ok(None)
 }
 
-/// The last version the user accepted as it is, and when.
+/// The last version the user accepted as it is, or that RoVibe merged into the world entirely
+/// ([`crate::cloud_merge`]), and when.
 pub fn accepted_version(conn: &Connection, game_id: i64) -> anyhow::Result<Option<(i64, i64)>> {
-    let r: Option<(i64, Option<String>)> = conn
-        .query_row(
-            "SELECT at, detail FROM journal WHERE game_id = ?1 AND action = ?2 ORDER BY id DESC LIMIT 1",
-            rusqlite::params![game_id, ACCEPT_ACTION],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .ok();
-    Ok(r.and_then(|(at, d)| {
-        let v: Value = d.and_then(|d| serde_json::from_str(&d).ok())?;
-        Some((version_of(&v["version"])?, at))
-    }))
+    let mut st = conn.prepare(
+        "SELECT at, detail FROM journal WHERE game_id = ?1 AND action IN (?2, ?3) ORDER BY id DESC LIMIT 20",
+    )?;
+    let rows = st.query_map(
+        rusqlite::params![game_id, ACCEPT_ACTION, crate::cloud_merge::MERGED_ACTION],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)),
+    )?;
+    for row in rows {
+        let (at, detail) = row?;
+        let v: Value = detail
+            .and_then(|d| serde_json::from_str(&d).ok())
+            .unwrap_or(Value::Null);
+        if let Some(n) = version_of(&v["version"]) {
+            return Ok(Some((n, at)));
+        }
+    }
+    Ok(None)
 }
 
 fn version_of(v: &Value) -> Option<i64> {
@@ -220,7 +278,7 @@ pub fn cloud_sessions(
     since: i64,
 ) -> anyhow::Result<Vec<CloudSession>> {
     let mut st = conn.prepare(
-        "SELECT opened_at, closed_at, holder FROM studio_session
+        "SELECT opened_at, closed_at, holder, changed FROM studio_session
          WHERE game_id = ?1 AND kind = 'cloud' AND (closed_at IS NULL OR closed_at >= ?2) ORDER BY id",
     )?;
     let rows = st.query_map(rusqlite::params![game_id, since], |r| {
@@ -228,6 +286,7 @@ pub fn cloud_sessions(
             opened_at: r.get(0)?,
             closed_at: r.get(1)?,
             holder: r.get(2)?,
+            changed: r.get::<_, i64>(3)? != 0,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -247,7 +306,11 @@ pub fn check(conn: &Connection, g: &Game, probe: &Probe) -> anyhow::Result<Check
     c.accepted_version = acc.map(|a| a.0);
     let since = rv.map(|r| r.1).max(acc.map(|a| a.1)).unwrap_or(0);
     c.cloud_sessions = cloud_sessions(conn, g.id, since)?;
-    let open_now = c.cloud_sessions.iter().any(|s| s.closed_at.is_none());
+    // Open on the cloud place now, and able to change it.
+    let open_now = c
+        .cloud_sessions
+        .iter()
+        .any(|s| s.closed_at.is_none() && s.changed);
 
     // What Roblox says.
     let mut listed: Option<Vec<CloudVersion>> = None;
@@ -333,14 +396,23 @@ pub fn check(conn: &Connection, g: &Game, probe: &Probe) -> anyhow::Result<Check
             }
         }
         _ => {
-            // No version numbers to go by: Studio sessions on the cloud place since the last upload.
-            let n = c.cloud_sessions.len();
+            // No version numbers to go by: Studio sessions on the cloud place since the last upload
+            // that may have changed it.
+            let changing: Vec<&CloudSession> =
+                c.cloud_sessions.iter().filter(|s| s.changed).collect();
+            let n = changing.len();
+            let harmless = c.cloud_sessions.len() - n;
             c.blocked = n > 0;
-            c.summary = if n == 0 {
+            c.summary = if n == 0 && harmless == 0 {
                 "no Studio session was opened on the cloud place since RoVibe's last upload".into()
+            } else if n == 0 {
+                format!(
+                    "in step: {harmless} Studio session{} on the cloud place since RoVibe's last upload, \
+                     for uploads or tests only (not saved, no changes allowed there)",
+                    if harmless > 1 { "s" } else { "" }
+                )
             } else {
-                let who: Vec<String> = c
-                    .cloud_sessions
+                let who: Vec<String> = changing
                     .iter()
                     .filter_map(|s| s.holder.clone())
                     .collect::<std::collections::BTreeSet<_>>()
@@ -387,7 +459,9 @@ pub fn run(
         to_send: Some(to_send),
         cache_dir: paths.state_dir.join("cloud").join(&g.slug),
     };
-    check(&conn, g, &probe).map(Some)
+    let mut c = check(&conn, g, &probe)?;
+    c.key = cfg.sync.key.clone();
+    Ok(Some(c))
 }
 
 /// Who else is at work on the game: its agents in the `working` state (other than `except`) and the
@@ -587,18 +661,20 @@ fn compare(
 // ------------------------------------------------------------------------------------ the diff
 
 /// Instances by path (`Workspace/Boats/Boat<Model>`): how many, and the instance when the path is unique.
-struct Index {
-    count: HashMap<String, usize>,
-    unique: HashMap<String, Ref>,
-    class: HashMap<String, String>,
+pub(crate) struct Index {
+    pub(crate) count: HashMap<String, usize>,
+    pub(crate) unique: HashMap<String, Ref>,
+    pub(crate) class: HashMap<String, String>,
+    /// Every instance at each path.
+    pub(crate) all: HashMap<String, Vec<Ref>>,
 }
 
-fn is_script_class(c: &str) -> bool {
+pub(crate) fn is_script_class(c: &str) -> bool {
     SCRIPT_CLASSES.contains(&c)
 }
 
 /// Services whose contents are not part of the game (Studio and player state).
-const SKIP_SERVICES: [&str; 6] = [
+pub(crate) const SKIP_SERVICES: [&str; 6] = [
     "Players",
     "CoreGui",
     "Selection",
@@ -607,11 +683,12 @@ const SKIP_SERVICES: [&str; 6] = [
     "VersionControlService",
 ];
 
-fn index(dom: &WeakDom) -> Index {
+pub(crate) fn index(dom: &WeakDom) -> Index {
     let mut ix = Index {
         count: HashMap::new(),
         unique: HashMap::new(),
         class: HashMap::new(),
+        all: HashMap::new(),
     };
     let mut stack: Vec<(Ref, String)> = dom
         .root()
@@ -635,6 +712,7 @@ fn index(dom: &WeakDom) -> Index {
         } else {
             format!("{parent}/{}<{class}>", i.name)
         };
+        ix.all.entry(key.clone()).or_default().push(r);
         let n = ix.count.entry(key.clone()).or_insert(0);
         *n += 1;
         if *n == 1 {
@@ -651,7 +729,7 @@ fn index(dom: &WeakDom) -> Index {
 }
 
 /// Properties that differ between saves without anyone changing anything.
-const VOLATILE: [&str; 9] = [
+pub(crate) const VOLATILE: [&str; 9] = [
     "UniqueId",
     "HistoryId",
     "SourceAssetId",
@@ -665,7 +743,7 @@ const VOLATILE: [&str; 9] = [
 
 /// A value as text, numbers rounded: Studio and RoVibe's writer do not encode floats alike
 /// (`1.62844e-7` / `1.6284399e-7`).
-fn canon(v: &Variant) -> String {
+pub(crate) fn canon(v: &Variant) -> String {
     fn r(x: f32) -> i64 {
         (x as f64 * 1000.0).round() as i64
     }
@@ -690,7 +768,7 @@ fn canon(v: &Variant) -> String {
 }
 
 /// `a` and `b` differ, over the properties both have (a property one writer does not write is no change).
-fn differs(a: &rbx_dom_weak::Instance, b: &rbx_dom_weak::Instance) -> bool {
+pub(crate) fn differs(a: &rbx_dom_weak::Instance, b: &rbx_dom_weak::Instance) -> bool {
     if is_script_class(&a.class) {
         let src = rbx_dom_weak::ustr("Source");
         return match (a.properties.get(&src), b.properties.get(&src)) {
@@ -708,14 +786,14 @@ fn differs(a: &rbx_dom_weak::Instance, b: &rbx_dom_weak::Instance) -> bool {
     })
 }
 
-fn parent_key(key: &str) -> Option<&str> {
+pub(crate) fn parent_key(key: &str) -> Option<&str> {
     // The separator is the last '/' outside the class brackets; names may hold '/' only rarely and
     // a wrong split only changes how the report groups.
     let cut = key.rfind(">/").map(|i| i + 1)?;
     Some(&key[..cut])
 }
 
-fn display_path(key: &str) -> String {
+pub(crate) fn display_path(key: &str) -> String {
     key.split(">/")
         .map(|seg| seg.rsplit_once('<').map(|(n, _)| n).unwrap_or(seg))
         .collect::<Vec<_>>()
@@ -977,6 +1055,53 @@ mod tests {
         let c = check(&conn, &g, &probe).unwrap();
         assert!(!c.blocked, "{c:?}");
         assert_eq!(c.base_version(), Some(15));
+        // Sessions of agents RoVibe watches, not saved: uploads and tests only, they change nothing.
+        for (open, close) in [(310, Some(320)), (330, None)] {
+            conn.execute(
+                "INSERT INTO studio_session (game_id, kind, studio_id, opened_at, closed_at, holder, changed)
+                 VALUES (?1, 'cloud', 's', ?2, ?3, 'agent:boat-3', 0)",
+                rusqlite::params![g.id, open, close],
+            )
+            .unwrap();
+        }
+        let c = check(&conn, &g, &probe).unwrap();
+        assert!(!c.blocked, "{c:?}");
+        assert!(
+            c.summary.starts_with("in step: 2 Studio sessions"),
+            "{}",
+            c.summary
+        );
+        // Without the key's permission, the window and refusals say what to add to it.
+        assert!(c.key_hint().unwrap().contains("Legacy Assets"), "{c:?}");
+        // One of them saved the place: it counts again.
+        conn.execute(
+            "UPDATE studio_session SET changed = 1 WHERE opened_at = 330",
+            [],
+        )
+        .unwrap();
+        let c = check(&conn, &g, &probe).unwrap();
+        assert!(c.blocked && c.summary.contains("agent:boat-3"), "{c:?}");
+    }
+
+    #[test]
+    fn a_complete_merge_moves_the_base_a_partial_one_does_not() {
+        let conn = crate::db::open_in_memory().unwrap();
+        let g = game(&conn);
+        let log = |at: i64, action: &str, detail: &str| {
+            conn.execute(
+                "INSERT INTO journal (at, actor, game_id, action, detail) VALUES (?1, 'system', ?2, ?3, ?4)",
+                rusqlite::params![at, g.id, action, detail],
+            )
+            .unwrap();
+        };
+        log(100, "place.saved", r#"{"version":12}"#);
+        log(200, "cloud.merged", r#"{"version":14}"#);
+        log(
+            300,
+            "cloud.merged",
+            r#"{"cloud_version":16,"remaining":[1]}"#,
+        );
+        assert_eq!(accepted_version(&conn, g.id).unwrap(), Some((14, 200)));
     }
 
     #[test]

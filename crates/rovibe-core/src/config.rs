@@ -507,6 +507,10 @@ pub struct SyncSettings {
     /// When RoVibe opens a game's world in Studio, put the scripts of its code folder into it first, so a
     /// test in the world runs the current code (the world is backed up before).
     pub inject_code: bool,
+    /// Bring work found only in the place on Roblox into the world (and code folder) instead of only
+    /// refusing uploads: when RoVibe opens the world in Studio, and in the Publish window
+    /// ([`crate::cloud_merge`]). Needs the same key permissions as the check.
+    pub merge: bool,
 }
 
 impl Default for SyncSettings {
@@ -515,6 +519,7 @@ impl Default for SyncSettings {
             check: true,
             key: "agent-save".into(),
             inject_code: true,
+            merge: true,
         }
     }
 }

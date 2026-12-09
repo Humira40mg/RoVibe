@@ -225,7 +225,7 @@ pub async fn run_effects(ctx: &Mutex<Ctx>, reaped: &[Reaped]) {
                     ),
                     Ok(None) => match studio_mcp(ctx).await {
                         Ok(m) => {
-                            let s = save_all(&m, !studio_pids(ctx).is_empty()).await;
+                            let s = save_all(ctx, &m, !studio_pids(ctx).is_empty()).await;
                             m.close().await;
                             match s {
                                 Ok(s) => (s.iter().all(|x| x.ok), None),
@@ -311,11 +311,12 @@ pub struct Switched {
 }
 
 /// Said to whoever opens the cloud place in Studio.
-pub const CLOUD_WARNING: &str = "This is the place ON ROBLOX, not the game's source. Every upload (publish_saved, the \
-user's Publish) rebuilds the place from the world file and the code folder: anything you build, move or import here \
-is ERASED by the next one, and RoVibe refuses uploads while such work exists. Use this session only to upload assets \
-(Open Cloud needs it) and to test; then studio_switch to the world and put the assets there. Change scripts in the \
-code folder.";
+pub const CLOUD_WARNING: &str = "This is the place ON ROBLOX, not the game's source: every upload \
+(publish_saved, the user's Publish) is built from the world file and the code folder, which the other agents work \
+on. Use this session only for Open Cloud calls (open_cloud_invoke: asset uploads, badges…), image uploads, reading \
+and play tests. RoVibe refuses here anything that changes the place (Luau in Edit, insert_asset, multi_edit, \
+generate_*, save_place…) and never saves it, so the user's Publish stays a single click. Then studio_switch to the \
+world and put the assets there; change scripts in the code folder.";
 
 #[derive(Debug, Serialize)]
 pub struct SaveReport {
@@ -353,11 +354,29 @@ async fn list_settled(m: &StudioMcp, studio_running: bool) -> anyhow::Result<Vec
     Ok(list)
 }
 
-/// Saves every open Studio instance (File > Save, never a publish). If Studio is running but reports no
-/// open place, the answer contains one failed report, so callers never treat "nothing saved" as "saved".
-async fn save_all(m: &StudioMcp, studio_running: bool) -> anyhow::Result<Vec<SaveReport>> {
+/// Said in the save report of a cloud place RoVibe opened, which it never saves.
+pub const CLOUD_NOT_SAVED: &str = "the place on Roblox: RoVibe never saves it (a save there is a new version on \
+Roblox that the world does not have); its work belongs in the world";
+
+/// Saves every open Studio instance (File > Save, never a publish), except the cloud place when RoVibe
+/// opened it (`studio_switch --cloud`): saving it would make a version on Roblox the world does not have
+/// (with Team Create, every save is one). If Studio is running but reports no open place, the answer
+/// contains one failed report, so callers never treat "nothing saved" as "saved".
+async fn save_all(
+    ctx: &Mutex<Ctx>,
+    m: &StudioMcp,
+    studio_running: bool,
+) -> anyhow::Result<Vec<SaveReport>> {
     let mut out = Vec::new();
     let list = list_settled(m, studio_running).await?;
+    let ours_cloud: std::collections::HashSet<String> = match lock_ctx(ctx) {
+        Ok(c) => list
+            .iter()
+            .filter(|s| recorded_kind(&c.db, &s.id).as_deref() == Some("cloud"))
+            .map(|s| s.id.clone())
+            .collect(),
+        Err(_) => Default::default(),
+    };
     if list.is_empty() && studio_running {
         out.push(SaveReport {
             studio_id: String::new(),
@@ -370,6 +389,16 @@ async fn save_all(m: &StudioMcp, studio_running: bool) -> anyhow::Result<Vec<Sav
         });
     }
     for s in list {
+        if ours_cloud.contains(&s.id) {
+            out.push(SaveReport {
+                ok: true,
+                studio_id: s.id,
+                name: s.name,
+                status: "NotSaved".into(),
+                message: Some(CLOUD_NOT_SAVED.into()),
+            });
+            continue;
+        }
         let r = m.save(&s.id).await;
         out.push(match r {
             Ok(r) => SaveReport {
@@ -482,7 +511,7 @@ async fn end_session_with(
         Some(s) => s,
         None => match studio_mcp(ctx).await {
             Ok(m) => {
-                let s = save_all(&m, !studio_pids(ctx).is_empty()).await;
+                let s = save_all(ctx, &m, !studio_pids(ctx).is_empty()).await;
                 m.close().await;
                 s?
             }
@@ -525,6 +554,7 @@ async fn end_session_with(
         }
     }
     if kind == "cloud" && end.saves.iter().any(|s| s.status == "Saved") {
+        c.db.execute("UPDATE studio_session SET changed = 1 WHERE id = ?1", [sid])?;
         end.note = Some(
             "The cloud place was saved: a new version on Roblox that the world file does not have. Uploads \
              are refused while it holds work the world lacks (cloud_check): redo that work in the world."
@@ -713,7 +743,7 @@ async fn studio_switch_inner(
     // Save and close what is open. Refuse to close Studio if a save needs the user.
     let mut saves = Vec::new();
     if !open.is_empty() {
-        saves = save_all(&m, running).await?;
+        saves = save_all(ctx, &m, running).await?;
         if let Some(bad) = saves.iter().find(|s| !s.ok) {
             m.close().await;
             bail!(
@@ -730,8 +760,14 @@ async fn studio_switch_inner(
     // The world gets the current code before Studio opens it (a test there then runs it).
     let mut warning = (target == Target::Cloud).then(|| CLOUD_WARNING.to_string());
     if target == Target::World {
-        if let Some(w) = inject_code(ctx, &g).await {
+        if let Some(w) = pull_cloud(ctx, &g).await {
             warning = Some(w);
+        }
+        if let Some(w) = inject_code(ctx, &g).await {
+            warning = Some(match warning {
+                Some(p) => format!("{p}\n{w}"),
+                None => w,
+            });
         }
     }
     // After launching: the new instance. If an earlier Studio survived the close, its places are not
@@ -813,6 +849,63 @@ async fn studio_switch_inner(
     }
 }
 
+/// Brings work found only in the place on Roblox into the world and code folder before Studio opens the
+/// world (`[sync] merge`, [`rovibe_core::cloud_merge`]), so every agent starts from all of the game.
+/// Studio must not have the world open. Returns a note for the agent when something was brought in or
+/// is left; failures are journaled (the check before each upload still guards).
+async fn pull_cloud(ctx: &Mutex<Ctx>, g: &games::Game) -> Option<String> {
+    let (cfg, paths) = {
+        let c = lock_ctx(ctx).ok()?;
+        if !c.config.sync.check
+            || !c.config.sync.merge
+            || g.place_id.is_none()
+            || rovibe_core::cloud_merge::world_open_in_studio(&c.db, g.id)
+        {
+            return None;
+        }
+        (c.config.clone(), c.paths.clone())
+    };
+    let g2 = g.clone();
+    let r = tokio::task::spawn_blocking(move || {
+        let conn = rovibe_core::db::open(&paths.db_file())?;
+        rovibe_core::cloud_merge::pull(&paths, &cfg, &conn, &g2)
+    })
+    .await
+    .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
+    match r {
+        Ok(Some(p)) if !p.merged.is_empty() || !p.remaining.is_empty() => Some(format!(
+            "Work found only in the place on Roblox (v{}) was brought into the world and code folder: {}.{}",
+            p.cloud_version,
+            p.summary,
+            if p.remaining.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " {} could not be placed and still block uploads (cloud_check).",
+                    p.remaining.len()
+                )
+            }
+        )),
+        Ok(_) => None,
+        Err(e) => {
+            let msg = format!("{e:#}");
+            // A key without the permissions fails the same way every time: the Publish window says it.
+            if !msg.contains("lacks the") {
+                if let Ok(c) = lock_ctx(ctx) {
+                    let _ = journal::log(
+                        &c.db,
+                        "system",
+                        Some(g.id),
+                        "cloud.merge_failed",
+                        &serde_json::json!({ "error": msg }),
+                    );
+                }
+            }
+            None
+        }
+    }
+}
+
 /// Puts the code folder's scripts into the world (`[sync] inject_code`); journaled. Returns a note for
 /// the agent when it could not.
 async fn inject_code(ctx: &Mutex<Ctx>, g: &games::Game) -> Option<String> {
@@ -859,6 +952,18 @@ async fn inject_code(ctx: &Mutex<Ctx>, g: &games::Game) -> Option<String> {
     }
 }
 
+/// What RoVibe last opened in the Studio instance `studio_id` (`world`, `scratch`, `cloud`; None: not
+/// opened by RoVibe).
+fn recorded_kind(db: &rusqlite::Connection, studio_id: &str) -> Option<String> {
+    db.query_row(
+        "SELECT kind FROM studio_session WHERE studio_id = ?1 ORDER BY id DESC LIMIT 1",
+        [studio_id],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .ok()
+    .flatten()
+}
+
 /// The file RoVibe last opened in the Studio instance `studio_id` (None: not opened by RoVibe, or a
 /// cloud place).
 fn recorded_file(db: &rusqlite::Connection, studio_id: &str) -> Option<String> {
@@ -901,13 +1006,21 @@ fn record_session(
         "UPDATE studio_session SET closed_at = ?1, outcome = 'replaced' WHERE closed_at IS NULL",
         [now],
     )?;
-    let holder = locks::get(&c.db, Resource::Studio)
-        .ok()
-        .flatten()
-        .map(|l| l.holder_label);
+    let lock = locks::get(&c.db, Resource::Studio).ok().flatten();
+    // A cloud session leaves the place on Roblox as it was unless something changes it there: RoVibe
+    // never saves it, and refuses the changing tools of agents whose Studio calls it sees (Claude Code
+    // hooks, agents::studio_denial). Anyone else's session may have changed it.
+    let watched = lock
+        .as_ref()
+        .and_then(|l| l.holder_agent)
+        .and_then(|id| rovibe_core::agents::get(&c.db, id).ok())
+        .is_some_and(|a| rovibe_core::agents::has_hooks(&a.backend));
+    let changed = kind != "cloud" || !watched;
+    let holder = lock.map(|l| l.holder_label);
     c.db.execute(
-        "INSERT INTO studio_session (game_id, kind, file_path, studio_id, opened_at, holder) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        rusqlite::params![g.id, kind, file.map(|f| f.to_string_lossy().to_string()), studio_id, now, holder],
+        "INSERT INTO studio_session (game_id, kind, file_path, studio_id, opened_at, holder, changed)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        rusqlite::params![g.id, kind, file.map(|f| f.to_string_lossy().to_string()), studio_id, now, holder, changed],
     )?;
     journal::log(
         &c.db,

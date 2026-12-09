@@ -1,6 +1,7 @@
 //! Test double of the Studio MCP server, used by `tests/locks_studio.rs` only (not installed).
 //! State lives in `$FAKE_STUDIO_DIR`: `opened` holds the file open in "Studio" (written by the fake
-//! launcher), `needs_user` makes `save_place` answer NeedsUserAction, `saves` counts saves.
+//! launcher; a `roblox-studio:` link is a cloud place), `needs_user` makes `save_place` answer
+//! NeedsUserAction, `saves` counts saves (`cloud_saves` those of a cloud place).
 
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -31,6 +32,18 @@ impl Fake {
             .filter(|l| !l.is_empty())
             .enumerate()
             .map(|(i, f)| {
+                // A cloud place: the launcher got `roblox-studio:…+universeId:U+placeId:P`.
+                if let Some(link) = f.strip_prefix("roblox-studio:") {
+                    let id = |k: &str| {
+                        link.split('+')
+                            .find_map(|p| p.strip_prefix(k))
+                            .and_then(|v| v.parse::<i64>().ok())
+                    };
+                    return serde_json::json!({ "id": format!("studio-{i}"),
+                        "name": format!("Game (placeId: {})", id("placeId:").unwrap_or(0)),
+                        "mode": "Edit", "persistedToCloud": true,
+                        "placeId": id("placeId:"), "universeId": id("universeId:") });
+                }
                 let name = f.rsplit('/').next().unwrap_or(f);
                 serde_json::json!({ "id": format!("studio-{i}"), "name": name, "mode": "Edit",
                                     "persistedToCloud": false, "file": name })
@@ -56,11 +69,17 @@ impl Fake {
         if self.dir.join("needs_user").exists() {
             return serde_json::json!({ "status": "NeedsUserAction", "message": "never saved" });
         }
-        let n: u32 = std::fs::read_to_string(self.dir.join("saves"))
+        let opened = std::fs::read_to_string(self.dir.join("opened")).unwrap_or_default();
+        let counter = if opened.starts_with("roblox-studio:") {
+            "cloud_saves"
+        } else {
+            "saves"
+        };
+        let n: u32 = std::fs::read_to_string(self.dir.join(counter))
             .ok()
             .and_then(|s| s.trim().parse().ok())
             .unwrap_or(0);
-        std::fs::write(self.dir.join("saves"), (n + 1).to_string()).unwrap();
+        std::fs::write(self.dir.join(counter), (n + 1).to_string()).unwrap();
         serde_json::json!({ "status": "Saved", "filePath": studio_id })
     }
 }

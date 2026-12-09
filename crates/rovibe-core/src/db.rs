@@ -357,6 +357,11 @@ CREATE TABLE agent_outbox (
   created_at INTEGER NOT NULL
 );
 "#,
+    // 14 — whether a Studio session on the cloud place may have changed the place on Roblox (drift.rs):
+    // saved there, or open to tools RoVibe does not see. Earlier sessions count as changed.
+    r#"
+ALTER TABLE studio_session ADD COLUMN changed INTEGER NOT NULL DEFAULT 1;
+"#,
 ];
 
 /// Opens the database, sets the connection pragmas and runs pending migrations.
