@@ -45,7 +45,8 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
     ctx.config.studio.launcher = vec![
         "sh".into(),
         "-c".into(),
-        format!("printf '%s\\n' \"$2\" > '{}'", opened.display()),
+        // A file comes after --open-file ($2), a cloud link alone ($1).
+        format!("printf '%s\\n' \"${{2:-$1}}\" > '{}'", opened.display()),
         "sh".into(),
     ];
     ctx.config.studio.process_match = "no-such-studio-process-for-tests".into();
@@ -55,6 +56,8 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
         &ctx.config,
         games::NewGame {
             name: "Boat Game".into(),
+            universe_id: Some(555),
+            place_id: Some(777),
             ..Default::default()
         },
     )?;
@@ -245,6 +248,49 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
     )
     .await;
     assert!(ok);
+
+    // The cloud place: opened for Open Cloud calls and tests, never saved by RoVibe when it leaves it.
+    let (ok, t) = call(
+        &client,
+        "studio_switch",
+        serde_json::json!({ "game": "boat-game", "target": "cloud" }),
+    )
+    .await;
+    assert!(ok, "{t}");
+    let v: serde_json::Value = serde_json::from_str(&t)?;
+    assert_eq!(v["kind"], "cloud", "{t}");
+    assert!(
+        v["warning"].as_str().unwrap().contains("never saves it"),
+        "{t}"
+    );
+    let (ok, t) = call(
+        &client,
+        "studio_switch",
+        serde_json::json!({ "game": "boat-game" }),
+    )
+    .await;
+    assert!(ok, "{t}");
+    assert!(
+        !fake.join("cloud_saves").exists(),
+        "RoVibe saved the cloud place"
+    );
+    {
+        let db = rusqlite::Connection::open(Paths::under(&dir.path().join("home")).db_file())?;
+        let (outcome, changed): (String, i64) = db.query_row(
+            "SELECT outcome, changed FROM studio_session WHERE kind = 'cloud' ORDER BY id DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(outcome, "switched");
+        // Opened outside an agent whose Studio calls RoVibe sees: it may have changed the place.
+        assert_eq!(changed, 1);
+        let saved: i64 = db.query_row(
+            "SELECT count(*) FROM journal WHERE action = 'cloud.saved'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(saved, 0);
+    }
 
     let (_, t) = call(
         &client,

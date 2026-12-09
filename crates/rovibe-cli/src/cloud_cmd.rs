@@ -18,6 +18,12 @@ pub enum CloudCmd {
         #[arg(long)]
         game: String,
     },
+    /// Bring the work found only in the place on Roblox into the world file and code folder (three-way
+    /// merge with RoVibe's last upload; the world is backed up first). Close the world in Studio first.
+    Merge {
+        #[arg(long)]
+        game: String,
+    },
     /// Accept the place on Roblox as it is: its newest version (or --version) stops blocking uploads,
     /// and what only it holds will be erased by the next one. Only you can do this.
     Accept {
@@ -200,6 +206,57 @@ fn check(ctx: &Ctx, g: &games::Game, json_out: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn merge(ctx: &Ctx, g: &games::Game, json_out: bool) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !rovibe_core::cloud_merge::world_open_in_studio(&ctx.db, g.id),
+        "Studio has the world of « {} » open: its next save would undo the merge. Release the studio lock \
+         (or close the world) first",
+        g.name
+    );
+    anyhow::ensure!(
+        rovibe_core::secrets::get(&ctx.paths, &ctx.config.sync.key)?.is_some(),
+        "no `{}` key: merging reads the place's versions (asset: read) and downloads them (legacy-asset: manage)",
+        ctx.config.sync.key
+    );
+    let p = rovibe_core::cloud_merge::pull(&ctx.paths, &ctx.config, &ctx.db, g)?;
+    if json_out {
+        return print_json(&serde_json::to_value(&p)?);
+    }
+    let Some(p) = p else {
+        println!(
+            "« {} »: nothing to bring in, the place on Roblox has no version RoVibe did not make",
+            g.name
+        );
+        return Ok(());
+    };
+    println!(
+        "« {} »: v{} (since RoVibe's v{}) → {}",
+        g.name, p.cloud_version, p.base_version, p.summary
+    );
+    for (path, n) in &p.merged.added {
+        println!(
+            "  added {path} ({n} instance{})",
+            if *n > 1 { "s" } else { "" }
+        );
+    }
+    for (path, props) in &p.merged.changed {
+        println!("  changed {path}: {}", props.join(", "));
+    }
+    for (path, file) in &p.merged.scripts_to_code {
+        println!("  script {path} → {}", file.display());
+    }
+    for c in &p.merged.conflicts {
+        println!("  kept the world's: {c}");
+    }
+    for l in &p.remaining {
+        println!("  still only in the cloud: {}", drift::describe(l));
+    }
+    if let Some(b) = &p.backup {
+        println!("  world before: {}", b.display());
+    }
+    Ok(())
+}
+
 fn accept(ctx: &Ctx, g: &games::Game, version: Option<i64>, json_out: bool) -> anyhow::Result<()> {
     let actor = crate::assets_cmd::actor();
     anyhow::ensure!(
@@ -246,6 +303,7 @@ fn game_of(cmd: &CloudCmd) -> &str {
         CloudCmd::Luau { game, .. }
         | CloudCmd::Icon { game, .. }
         | CloudCmd::Check { game }
+        | CloudCmd::Merge { game }
         | CloudCmd::Accept { game, .. } => game,
         CloudCmd::Events(
             EventsCmd::List { game, .. }
@@ -264,6 +322,7 @@ pub fn cloud_cmd(cmd: CloudCmd, json_out: bool) -> anyhow::Result<()> {
     let g = games::get(&ctx.db, game_of(&cmd))?;
     match cmd {
         CloudCmd::Check { .. } => return check(&ctx, &g, json_out),
+        CloudCmd::Merge { .. } => return merge(&ctx, &g, json_out),
         CloudCmd::Accept { version, .. } => return accept(&ctx, &g, version, json_out),
         _ => {}
     }
@@ -287,7 +346,9 @@ pub fn cloud_cmd(cmd: CloudCmd, json_out: bool) -> anyhow::Result<()> {
         }
     };
     match cmd {
-        CloudCmd::Check { .. } | CloudCmd::Accept { .. } => unreachable!(),
+        CloudCmd::Check { .. } | CloudCmd::Merge { .. } | CloudCmd::Accept { .. } => {
+            unreachable!()
+        }
         CloudCmd::Luau {
             file,
             script,

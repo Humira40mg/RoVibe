@@ -116,6 +116,58 @@ struct CheckState {
     prepared: Prepared,
     cloud: Option<rovibe_core::drift::Check>,
     cloud_error: Option<String>,
+    /// Work found only on Roblox that RoVibe brought into the world before the check (cloud_merge).
+    pulled: Option<rovibe_core::cloud_merge::Pulled>,
+    /// Why it could not.
+    pull_error: Option<String>,
+}
+
+/// The world with its code, and the cloud check. When the check finds work only on Roblox that it could
+/// compare (the key reads versions), that work is first brought into the world (`[sync] merge`), unless
+/// Studio has the world open, then everything is checked again.
+fn check_and_merge(
+    paths: &rovibe_core::Paths,
+    cfg: &rovibe_core::Config,
+    g: &Game,
+) -> anyhow::Result<CheckState> {
+    let p = place_build::prepare(paths, cfg, g, None)?;
+    let cloud = rovibe_core::drift::run(paths, cfg, g, &p.file);
+    let mergeable = cloud
+        .as_ref()
+        .ok()
+        .and_then(|c| c.as_ref())
+        .is_some_and(|c| c.blocked && c.lost.as_ref().is_some_and(|l| !l.is_empty()));
+    let mut st = CheckState {
+        cloud: cloud.as_ref().ok().cloned().flatten(),
+        cloud_error: cloud.err().map(|e| format!("{e:#}")),
+        prepared: p,
+        pulled: None,
+        pull_error: None,
+    };
+    if !mergeable || !cfg.sync.merge {
+        return Ok(st);
+    }
+    let conn = rovibe_core::db::open(&paths.db_file())?;
+    if rovibe_core::cloud_merge::world_open_in_studio(&conn, g.id) {
+        st.pull_error = Some(
+            "Studio has the world open, so RoVibe cannot bring this work into it now: it does so by itself \
+             the next time an agent opens the world, or close the world in Studio and open this window again."
+                .into(),
+        );
+        return Ok(st);
+    }
+    match rovibe_core::cloud_merge::pull(paths, cfg, &conn, g) {
+        Ok(pulled) => {
+            st.pulled = pulled;
+            let p = place_build::prepare(paths, cfg, g, None)?;
+            let cloud = rovibe_core::drift::run(paths, cfg, g, &p.file);
+            st.cloud = cloud.as_ref().ok().cloned().flatten();
+            st.cloud_error = cloud.err().map(|e| format!("{e:#}"));
+            st.prepared = p;
+        }
+        Err(e) => st.pull_error = Some(format!("{e:#}")),
+    }
+    Ok(st)
 }
 
 /// One line on what will be sent.
@@ -324,20 +376,42 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
             update.clone(),
         );
         glib::spawn_future_local(async move {
-            let r = gio::spawn_blocking(move || -> anyhow::Result<CheckState> {
-                let p = place_build::prepare(&paths, &cfg, &g, None)?;
-                let cloud = rovibe_core::drift::run(&paths, &cfg, &g, &p.file);
-                Ok(CheckState {
-                    cloud: cloud.as_ref().ok().cloned().flatten(),
-                    cloud_error: cloud.err().map(|e| format!("{e:#}")),
-                    prepared: p,
-                })
-            })
-            .await
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("the build thread stopped")));
+            let r = gio::spawn_blocking(move || check_and_merge(&paths, &cfg, &g))
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("the build thread stopped")));
             match r {
                 Ok(st) => {
                     file_row.set_subtitle(&describe(&st.prepared));
+                    // What RoVibe brought in from Roblox before checking.
+                    let mut extra: Vec<String> = vec![];
+                    if let Some(p) = &st.pulled {
+                        if !p.merged.is_empty() {
+                            extra.push(format!(
+                                "Brought into the world from Roblox (v{}): {} — the world before is backed up{}.",
+                                p.cloud_version,
+                                p.summary,
+                                p.backup
+                                    .as_ref()
+                                    .map(|b| format!(" ({})", b.display()))
+                                    .unwrap_or_default()
+                            ));
+                        }
+                    }
+                    if let Some(e) = &st.pull_error {
+                        extra.push(e.clone());
+                    }
+                    let hint = st.cloud.as_ref().and_then(|c| c.key_hint());
+                    // Notes other than the missing permission, which the hint explains.
+                    let notes = |c: &rovibe_core::drift::Check| -> Vec<String> {
+                        c.notes
+                            .iter()
+                            .filter(|n| {
+                                hint.is_none()
+                                    || !(n.contains("lacks the") || n.starts_with("no key to read"))
+                            })
+                            .cloned()
+                            .collect()
+                    };
                     match (&st.cloud, &st.cloud_error) {
                         (Some(c), _) if c.blocked => {
                             cloud_row
@@ -355,7 +429,9 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
                                 .take(30)
                                 .map(|l| format!("• {}", rovibe_core::drift::describe(l)))
                                 .collect();
-                            lines.extend(c.notes.iter().map(|n| format!("({n})")));
+                            lines.extend(notes(c).iter().map(|n| format!("({n})")));
+                            lines.extend(extra);
+                            lines.extend(hint.clone());
                             if !lines.is_empty() {
                                 lost_label.set_text(&lines.join("\n"));
                                 lost_label.set_visible(true);
@@ -363,10 +439,14 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
                         }
                         (Some(c), _) => {
                             let mut sub = c.summary.clone();
-                            for n in &c.notes {
+                            for n in notes(c) {
                                 sub.push_str(&format!(" ({n})"));
                             }
                             cloud_row.set_subtitle(&sub);
+                            if !extra.is_empty() {
+                                lost_label.set_text(&extra.join("\n"));
+                                lost_label.set_visible(true);
+                            }
                         }
                         (None, Some(e)) => {
                             cloud_row.set_subtitle(&format!("not checked: {e}"));

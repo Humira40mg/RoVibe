@@ -8,6 +8,7 @@ pub mod backup;
 pub mod blender;
 pub mod claude_mcp;
 pub mod cloud;
+pub mod cloud_merge;
 pub mod config;
 pub mod db;
 pub mod discord;

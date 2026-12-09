@@ -86,7 +86,42 @@ next upload. So before each upload, saved or published, RoVibe looks for such wo
    received too is not reported, and neither is what the world deleted on purpose. On a 10 MB place this takes about
    a second and a half.
 3. **Without a key that can read versions**, the Studio sessions RoVibe opened on the cloud place since its last
-   upload stand in for them (`studio_session`, with who held the studio lock).
+   upload stand in for them (`studio_session`, with who held the studio lock) — only those that may have changed
+   the place: a session RoVibe saved, or one opened by someone whose Studio calls RoVibe does not see (you, an agent
+   CLI without hooks). A Claude Code agent's cloud session changes nothing (see below), so it does not count.
+
+**Agents never change the cloud place.** Agents open the cloud place only for what needs it: Studio's
+`open_cloud_invoke` uses the Open Cloud permissions granted to that place (asset uploads, badges…), which a local
+world file (place id 0) does not have; and play tests. In such a session RoVibe:
+
+- never saves the place when it leaves it (switching away, `lock_release`, expiry): on a Team Create place every
+  save is a new version on Roblox the world does not have;
+- refuses, through the agent's Claude Code hook, every Studio call that would change or save it: `execute_luau` and
+  input in the Edit data model (Client and Server, during a play test, are thrown away), `insert_asset`,
+  `multi_edit`, `generate_*`, `auto_setup_avatar`, `segment_mesh`, `open_plugin`, `subagent`, `save_place`, and
+  `open_cloud_invoke` requests that write to the place itself. The refusal tells the agent to `studio_switch` to
+  the world and do it there.
+
+So several agents can work on one game at once and each sees the others' work: they all build in the same world
+file (one at a time in Studio, with the studio lock) and change scripts in the same code folder; the cloud place is
+only a window for uploads and tests. Your Publish stays one click.
+
+**Work found on Roblox is brought into the world** (`[sync] merge`, on by default) when the key can read and
+download versions: as a three-way merge between RoVibe's last upload, the newest version on Roblox and the world.
+Instances added on Roblox are copied under the same parent in the world; properties changed there are set in the
+world unless the world changed them too (the world keeps its own, reported as a conflict); scripts edited there are
+written to their file in the code folder (found with `rojo sourcemap`), or into the world for scripts Rojo does not
+own, unless that file changed too; a script added under a folder Rojo owns becomes a new file next to its siblings.
+Nothing is deleted. The world is backed up first, and the journal gets `cloud.merged` with what was brought in.
+When everything was, the merged version becomes the new base; what could not be placed keeps blocking uploads.
+This runs when RoVibe opens a game's world in Studio (so agents start from all of the game), when you open the
+Publish dialog, and with `rovibe cloud merge --game <game>`. It waits while Studio has the world open (Studio's
+next save would undo it). roblox-ts projects get no script files written (they are compiled from TypeScript).
+
+**The key.** For the exact check and the merge, the `agent-save` key (or `[sync] key`) needs, besides
+universe-places (write): **Assets › Read** (`asset:read`) and **Legacy Assets › Manage** (`legacy-asset:manage`).
+Add them on create.roblox.com › Open Cloud › API Keys › edit the key, for the same experience. Without them the
+publish dialog and refusals say which one is missing, and RoVibe goes by Studio sessions as above.
 
 If work would be lost, the upload is **refused** and the error lists it, for example:
 
@@ -106,9 +141,9 @@ the same report without sending anything. Each upload's journal entry holds the 
 its modification time, and `overwrote_cloud` / `while_agents_work` when you overrode.
 
 Agents are told the same rule: build, import and edit in Studio on the **world** (`studio_switch` target `world`);
-open the cloud place only to upload assets (Studio grants Open Cloud permissions in a session on the cloud place)
-or to test, then insert the assets in the world. `studio_switch` to the cloud answers with that warning, and when a
-cloud session is saved (`lock_release`, or switching away) RoVibe says so and journals `cloud.saved`.
+open the cloud place only for Open Cloud calls and tests, then insert the assets in the world. `studio_switch` to
+the cloud answers with that warning. If a cloud session is saved anyway (one you opened), RoVibe journals
+`cloud.saved` and that session counts in the check.
 
 ## Publishing to players (you)
 
@@ -117,8 +152,10 @@ or menu › Publish to players…, or the game's ⋯ menu in the sidebar › Pub
 place (world + code, see above) and shows the place id, the world file with its age, the code folder, the number
 of scripts and the size; it does not let you publish a place it cannot assemble or that has no scripts. It warns if a Studio
 session is open on the world (save it first), and says so if the key is missing. It also runs the check above and
-shows what the place on Roblox has that the world does not (Publish stays off until you redo it or tick **Erase
-it**), and lists the agents at work on the game (tick **Publish anyway** to go on). Press **Publish** to confirm.
+shows what the place on Roblox has that the world does not, after bringing it into the world when the key allows
+(above; the dialog says what it brought in). Publish stays off only while something is left that it could not
+bring in: redo it or tick **Erase it**. It lists the agents at work on the game (tick **Publish anyway** to go on).
+Press **Publish** to confirm.
 
 RoVibe backs up the world file, sends the assembled place as the published version, and writes `place.published`
 (with the backup path, the version number, the script count, the world file and its age, the check, and what you

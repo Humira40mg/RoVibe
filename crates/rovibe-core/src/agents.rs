@@ -592,9 +592,64 @@ pub fn studio_denial(
     })
 }
 
+/// Studio MCP tools that change the open place (or save it, which on the cloud place makes a version on
+/// Roblox), whatever their arguments.
+const PLACE_CHANGING_TOOLS: [&str; 14] = [
+    "save_place",
+    "multi_edit",
+    "insert_asset",
+    "generate_scene",
+    "generate_procedural_model",
+    "generate_mesh",
+    "generate_texture",
+    "generate_material",
+    "generate_avatar",
+    "generate_animation",
+    "auto_setup_avatar",
+    "segment_mesh",
+    "open_plugin",
+    "subagent",
+];
+
+/// Whether a Studio MCP call can change the place it runs on: the tools above, Luau or input in the
+/// Edit data model (Client and Server exist only during a play test and are thrown away), and an Open
+/// Cloud request that writes to the place itself (`place_id`) instead of uploading an asset.
+pub fn changes_place(tool: &str, input: &Value, place_id: Option<i64>) -> bool {
+    let name = tool.rsplit("__").next().unwrap_or(tool);
+    if PLACE_CHANGING_TOOLS.contains(&name) {
+        return true;
+    }
+    match name {
+        "execute_luau" | "user_mouse_input" | "user_keyboard_input" => {
+            input["datamodel_type"].as_str().unwrap_or("Edit") == "Edit"
+        }
+        "open_cloud_invoke" => {
+            let method = input["method"].as_str().unwrap_or("GET");
+            let endpoint = input["endpoint"].as_str().unwrap_or_default();
+            !method.eq_ignore_ascii_case("GET")
+                && place_id.is_some_and(|p| {
+                    let p = p.to_string();
+                    endpoint
+                        .split(|c: char| !c.is_ascii_digit())
+                        .any(|part| part == p)
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Said to an agent whose call would change the place on Roblox in a cloud session.
+pub const CLOUD_CHANGE_REFUSED: &str = "Refused: Studio has the game's place ON ROBLOX open (cloud session). \
+Nothing may change there: the game's only source is its world file and code folder, which every upload is built \
+from, and the other agents work on those. Here you may only call Open Cloud (open_cloud_invoke: asset uploads, \
+badges…), upload images, read, capture the screen and play test (Luau in Client/Server during a test). To build, \
+place or edit anything, use mcp__rovibe__studio_switch to the world (target world) and do it there; scripts are \
+changed in the code folder. To look at the place, read the world: it is the same game.";
+
 /// The lock holder calls Studio: refused when Studio shows another game's place (taken over since the
 /// agent's studio_switch), or when the call names a Studio instance that is no longer the one RoVibe
-/// opened for the game (Studio was restarted: the id changed), naming the current one.
+/// opened for the game (Studio was restarted: the id changed), naming the current one, or when it would
+/// change the place on Roblox in a cloud session ([`changes_place`]).
 fn studio_target_denial(
     conn: &Connection,
     input: &Value,
@@ -633,7 +688,41 @@ fn studio_target_denial(
              studio_switch to your game again)."
         )));
     }
+    if kind == "cloud" {
+        let tool = input["tool_name"].as_str().unwrap_or_default();
+        if changes_place(tool, &input["tool_input"], cloud_place_of(conn, game)) {
+            return Ok(Some(CLOUD_CHANGE_REFUSED.to_string()));
+        }
+    }
     Ok(None)
+}
+
+fn cloud_place_of(conn: &Connection, game_id: Option<i64>) -> Option<i64> {
+    conn.query_row("SELECT place_id FROM game WHERE id = ?1", [game_id?], |r| {
+        r.get(0)
+    })
+    .ok()
+    .flatten()
+}
+
+/// A changing call ran in a cloud session anyway (a Studio MCP server RoVibe does not know under another
+/// name, or a hook that was off): that session now counts as having changed the place on Roblox.
+fn mark_cloud_change(conn: &Connection, input: &Value) -> anyhow::Result<()> {
+    let open: Option<(i64, Option<i64>, String)> = conn
+        .query_row(
+            "SELECT id, game_id, kind FROM studio_session WHERE closed_at IS NULL ORDER BY id DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok();
+    if let Some((id, game, kind)) = open {
+        let tool = input["tool_name"].as_str().unwrap_or_default();
+        if kind == "cloud" && changes_place(tool, &input["tool_input"], cloud_place_of(conn, game))
+        {
+            conn.execute("UPDATE studio_session SET changed = 1 WHERE id = ?1", [id])?;
+        }
+    }
+    Ok(())
 }
 
 /// Handles one hook input. `agent_id` comes from `--agent` (set by `agent start`); otherwise the
@@ -658,6 +747,14 @@ pub fn apply_hook(
             }
             "PostToolUse" | "PostToolUseFailure" => {
                 crate::locks::touch(conn, a.id, at)?;
+                if event == "PostToolUse"
+                    && !input["tool_name"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .starts_with("mcp__rovibe__")
+                {
+                    mark_cloud_change(conn, input)?;
+                }
             }
             _ => {}
         }
@@ -2458,6 +2555,125 @@ mod tests {
             r.contains("Other Game") && r.contains("studio_switch"),
             "{r}"
         );
+    }
+
+    #[test]
+    fn nothing_changes_the_place_on_roblox_in_a_cloud_session() {
+        let (conn, _, g, _d) = setup();
+        conn.execute("UPDATE game SET place_id = 777 WHERE id = ?1", [g.id])
+            .unwrap();
+        let a = agent(&conn, &g);
+        let h = crate::locks::Holder {
+            label: "agent:x".into(),
+            agent_id: Some(a.id),
+            owner: crate::procs::ProcId {
+                pid: 1,
+                starttime: 1,
+            },
+        };
+        let rq = crate::locks::Request {
+            resource: crate::locks::Resource::Studio,
+            holder: &h,
+            game_id: None,
+            ttl_s: 3600,
+            max_hold_s: 3600,
+            idle_s: 0,
+        };
+        crate::locks::try_acquire(&conn, &rq, 100, &|_| true).unwrap();
+        conn.execute(
+            "INSERT INTO studio_session (game_id, kind, studio_id, opened_at, changed) VALUES (?1, 'cloud', 'c', 150, 0)",
+            [g.id],
+        )
+        .unwrap();
+        let input = |tool: &str, args: Value| {
+            json!({"hook_event_name": "PreToolUse", "tool_name": format!("mcp__roblox-studio__{tool}"),
+                   "tool_input": args})
+        };
+        let deny = |tool: &str, args: Value| {
+            studio_denial(&conn, &input(tool, args), Some(a.id), 200).unwrap()
+        };
+        // Refused: anything that changes or saves the place.
+        for (tool, args) in [
+            (
+                "execute_luau",
+                json!({"studio_id": "c", "datamodel_type": "Edit", "code": "x"}),
+            ),
+            ("execute_luau", json!({"studio_id": "c", "code": "x"})),
+            ("insert_asset", json!({"studio_id": "c", "assetId": 1})),
+            ("multi_edit", json!({"studio_id": "c"})),
+            ("save_place", json!({"studio_id": "c"})),
+            (
+                "generate_procedural_model",
+                json!({"studio_id": "c", "prompt": "boat"}),
+            ),
+            (
+                "open_cloud_invoke",
+                json!({"studio_id": "c", "method": "PATCH", "endpoint": "/assets/v1/assets/777"}),
+            ),
+        ] {
+            let r = deny(tool, args.clone()).unwrap_or_else(|| panic!("{tool} {args} allowed"));
+            assert!(r.contains("studio_switch") && r.contains("world"), "{r}");
+        }
+        // Allowed: Open Cloud uploads, play tests, reading, captures.
+        for (tool, args) in [
+            (
+                "open_cloud_invoke",
+                json!({"studio_id": "c", "method": "POST", "endpoint": "/assets/v1/assets"}),
+            ),
+            (
+                "open_cloud_invoke",
+                json!({"studio_id": "c", "method": "GET", "endpoint": "/assets/v1/assets/777/versions"}),
+            ),
+            (
+                "execute_luau",
+                json!({"studio_id": "c", "datamodel_type": "Server", "code": "x"}),
+            ),
+            (
+                "execute_luau",
+                json!({"studio_id": "c", "datamodel_type": "Client", "code": "x"}),
+            ),
+            (
+                "start_stop_play",
+                json!({"studio_id": "c", "is_start": true}),
+            ),
+            ("upload_image", json!({"studio_id": "c", "imagePaths": []})),
+            (
+                "screen_capture",
+                json!({"studio_id": "c", "capture_id": "a"}),
+            ),
+            ("search_game_tree", json!({"studio_id": "c"})),
+        ] {
+            assert_eq!(deny(tool, args.clone()), None, "{tool} {args}");
+        }
+        // The same calls in the world are the agent's business.
+        conn.execute("UPDATE studio_session SET kind = 'world'", [])
+            .unwrap();
+        assert_eq!(
+            deny(
+                "execute_luau",
+                json!({"studio_id": "c", "datamodel_type": "Edit", "code": "x"})
+            ),
+            None
+        );
+        // A changing call that ran anyway (PostToolUse) marks the cloud session as changed.
+        conn.execute("UPDATE studio_session SET kind = 'cloud'", [])
+            .unwrap();
+        let changed = || -> i64 {
+            conn.query_row("SELECT changed FROM studio_session", [], |r| r.get(0))
+                .unwrap()
+        };
+        let post = |tool: &str, args: Value| {
+            let mut i = input(tool, args);
+            i["hook_event_name"] = json!("PostToolUse");
+            apply_hook(&conn, &i, Some(a.id), 210).unwrap();
+        };
+        post(
+            "screen_capture",
+            json!({"studio_id": "c", "capture_id": "a"}),
+        );
+        assert_eq!(changed(), 0);
+        post("save_place", json!({"studio_id": "c"}));
+        assert_eq!(changed(), 1);
     }
 
     #[test]
