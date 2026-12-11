@@ -504,3 +504,95 @@ fn other_agent_cli_runs_in_tmux() {
     let (ok, out) = run(&["agent", "start", "--game", "boat-race", "--cli", "nope"]);
     assert!(!ok && out.contains("unknown agent CLI"), "{out}");
 }
+
+#[test]
+fn context_documents_reach_agents() {
+    let e = Env::new();
+    let src = tempfile::tempdir().unwrap();
+    let gdd = src.path().join("GDD.md");
+    std::fs::write(
+        &gdd,
+        "# Boat Race: game design\n\nThree laps, boats upgrade between races.",
+    )
+    .unwrap();
+    let pitch = src.path().join("pitch.docx");
+    std::fs::write(&pitch, b"PK").unwrap();
+
+    // Nothing yet: `game docs` lists nothing, no briefing.
+    assert_eq!(
+        e.json(&["game", "docs", "boat-race"])["docs"],
+        serde_json::json!([])
+    );
+    let v = e.json(&[
+        "game",
+        "docs",
+        "boat-race",
+        "--add",
+        gdd.to_str().unwrap(),
+        pitch.to_str().unwrap(),
+    ]);
+    let names: Vec<&str> = v["docs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["GDD.md", "pitch.docx"]);
+    let folder = v["folder"].as_str().unwrap().to_string();
+    assert!(folder.ends_with("Boat Race/docs"), "{folder}");
+    assert!(gdd.exists(), "the original stays where it was");
+    assert_eq!(
+        e.json(&["game", "show", "boat-race"])["docs"][0]["name"],
+        "GDD.md"
+    );
+
+    // An agent started now may read the folder, and is told about the documents.
+    let a = e.json(&[
+        "agent",
+        "start",
+        "--game",
+        "boat-race",
+        "--task",
+        "Add laps",
+    ]);
+    let id = a["id"].as_i64().unwrap();
+    let s: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            e.home
+                .path()
+                .join(format!("state/agents/{id}/settings.json")),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        s["permissions"]["additionalDirectories"][0],
+        folder.as_str()
+    );
+    let out = e.hook(
+        Some(id),
+        serde_json::json!({"hook_event_name":"SessionStart","session_id":"s1","cwd":"/x","source":"startup"}),
+    );
+    let v: serde_json::Value = serde_json::from_str(&out).expect("SessionStart prints JSON");
+    let ctx = v["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(ctx.contains("Context documents of « Boat Race »"), "{ctx}");
+    assert!(
+        ctx.contains(&format!("{folder}/GDD.md")) && ctx.contains("Boat Race: game design"),
+        "{ctx}"
+    );
+    assert!(
+        ctx.contains("pitch.docx") && ctx.contains("convert it"),
+        "{ctx}"
+    );
+
+    // Taken away: moved aside, no longer listed.
+    let v = e.json(&["game", "docs", "boat-race", "--rm", "pitch.docx"]);
+    assert_eq!(v["docs"].as_array().unwrap().len(), 1);
+    assert!(Path::new(&folder).join(".rovibe-removed").is_dir());
+
+    // At creation too.
+    let g = e.json(&["game", "add", "Kart Race", "--doc", gdd.to_str().unwrap()]);
+    assert_eq!(g["docs"][0]["name"], "GDD.md");
+}

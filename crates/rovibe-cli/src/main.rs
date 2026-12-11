@@ -229,6 +229,20 @@ enum GameCmd {
         /// The game's Roblox link or place id (fills --place and --universe).
         #[arg(long, conflicts_with_all = ["universe", "place"])]
         link: Option<String>,
+        /// A context document for the game's agents, copied into its docs folder. Repeat for several.
+        #[arg(long = "doc", value_name = "FILE")]
+        docs: Vec<PathBuf>,
+    },
+    /// List, add or remove a game's context documents (game design, story, art direction…): files in
+    /// its docs folder that its agents get when they start. Removed ones move to `.rovibe-removed/`.
+    Docs {
+        game: String,
+        /// Files or folders to copy into the docs folder.
+        #[arg(long, num_args = 1.., value_name = "FILE")]
+        add: Vec<PathBuf>,
+        /// A document to take away (its name as listed).
+        #[arg(long, value_name = "NAME")]
+        rm: Vec<String>,
     },
     /// Choose the language of a game's code (luau or roblox-ts): installs the matching skill and
     /// agent notes in its code folder and switches TypeScript tooling off for Luau games.
@@ -271,6 +285,10 @@ struct GameAdd {
     world: Option<PathBuf>,
     #[arg(long)]
     notes: Option<String>,
+    /// A context document for the game's agents (game design, story, art direction…), copied into
+    /// its docs folder. Repeat for several.
+    #[arg(long = "doc", value_name = "FILE")]
+    docs: Vec<PathBuf>,
 }
 
 #[derive(Args)]
@@ -655,6 +673,14 @@ fn game_cmd(c: GameCmd, json: bool) -> anyhow::Result<()> {
                     notes: a.notes,
                 },
             )?;
+            if !a.docs.is_empty() {
+                let docs: Vec<PathBuf> = a
+                    .docs
+                    .iter()
+                    .map(|p| absolute(p))
+                    .collect::<Result<_, _>>()?;
+                rovibe_core::docs::add(Some(&ctx.db), &ctx.config, &g, &docs)?;
+            }
             show_game(&ctx, &g, json)
         }
         GameCmd::Import { dir, env } => {
@@ -812,6 +838,7 @@ fn game_cmd(c: GameCmd, json: bool) -> anyhow::Result<()> {
             universe,
             place,
             link,
+            docs,
         } => {
             let (place, universe) = match &link {
                 Some(l) => {
@@ -886,6 +913,11 @@ fn game_cmd(c: GameCmd, json: bool) -> anyhow::Result<()> {
                 &serde_json::json!({ "source": file, "scripts": report.scripts_extracted,
                                      "left_in_world": report.left_in_world.len() }),
             )?;
+            if !docs.is_empty() {
+                let docs: Vec<PathBuf> =
+                    docs.iter().map(|p| absolute(p)).collect::<Result<_, _>>()?;
+                rovibe_core::docs::add(Some(&ctx.db), &ctx.config, &g, &docs)?;
+            }
             // The analytics module (plan §7.1); never fails the import either.
             let instrumented = if ctx.config.stats.instrument_on_import {
                 Some(
@@ -957,6 +989,43 @@ fn game_cmd(c: GameCmd, json: bool) -> anyhow::Result<()> {
             );
             Ok(())
         }
+        GameCmd::Docs { game, add, rm } => {
+            let g = games::get(&ctx.db, &game)?;
+            if !add.is_empty() {
+                let add: Vec<PathBuf> =
+                    add.iter().map(|p| absolute(p)).collect::<Result<_, _>>()?;
+                rovibe_core::docs::add(Some(&ctx.db), &ctx.config, &g, &add)?;
+            }
+            for name in &rm {
+                rovibe_core::docs::remove(Some(&ctx.db), &ctx.config, &g, name)?;
+            }
+            let dir = rovibe_core::docs::dir(&ctx.config, &g)?;
+            let list = rovibe_core::docs::list_in(&dir)?;
+            if json {
+                return print_json(&serde_json::json!({ "folder": dir, "docs": list }));
+            }
+            if list.is_empty() {
+                println!(
+                    "No context documents for « {} » yet. Add some: rovibe game docs {} --add design.md",
+                    g.name, g.slug
+                );
+                return Ok(());
+            }
+            println!("{}", display_path(&dir));
+            for d in &list {
+                println!(
+                    "  {:<40} {:>8}{}",
+                    d.name,
+                    rovibe_core::docs::human_size(d.bytes),
+                    if d.readable {
+                        ""
+                    } else {
+                        "  (convert to PDF or Markdown for agents)"
+                    }
+                );
+            }
+            Ok(())
+        }
         GameCmd::SetLanguage { game, language } => {
             let g = games::set_language(&ctx.db, &game, &language)?;
             let code = games::folders(&ctx.config, &g)
@@ -992,8 +1061,9 @@ fn game_cmd(c: GameCmd, json: bool) -> anyhow::Result<()> {
 
 fn show_game(ctx: &Ctx, g: &games::Game, json: bool) -> anyhow::Result<()> {
     let folders = games::folders(&ctx.config, g);
+    let docs = rovibe_core::docs::list(&ctx.config, g).unwrap_or_default();
     if json {
-        return print_json(&serde_json::json!({ "game": g, "folders": folders }));
+        return print_json(&serde_json::json!({ "game": g, "folders": folders, "docs": docs }));
     }
     println!("{}  ({})", g.name, g.slug);
     println!("  environment  {}", g.environment);
@@ -1017,6 +1087,10 @@ fn show_game(ctx: &Ctx, g: &games::Game, json: bool) -> anyhow::Result<()> {
     }
     if let Some(n) = &g.notes {
         println!("  notes        {n}");
+    }
+    if !docs.is_empty() {
+        let names: Vec<&str> = docs.iter().map(|d| d.name.as_str()).collect();
+        println!("  documents    {}", names.join(", "));
     }
     Ok(())
 }

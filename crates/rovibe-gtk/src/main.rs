@@ -11,6 +11,7 @@ mod assets_page;
 mod blender_page;
 mod dialogs;
 mod discord;
+mod docs_group;
 mod game_edit;
 mod mcp_page;
 mod memory_page;

@@ -303,7 +303,8 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
                   name: String,
                   ids: Option<(i64, i64)>,
                   folder: Option<PathBuf>,
-                  place_file: Option<PathBuf>| {
+                  place_file: Option<PathBuf>,
+                  docs: Vec<PathBuf>| {
                 if name.trim().is_empty() {
                     return f.fail("Give the game a name");
                 }
@@ -318,6 +319,9 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
                     ];
                     if let Some(e) = env.borrow().clone() {
                         args.extend(["--env".into(), e]);
+                    }
+                    for d in &docs {
+                        args.extend(["--doc".into(), d.display().to_string()]);
                     }
                     if let Some((p, u)) = ids {
                         args.extend([
@@ -370,17 +374,28 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
                         },
                     )
                 };
+                // The game exists: its documents failing to copy must not undo it.
+                let docs_err = match &r {
+                    Ok(g) if !docs.is_empty() => {
+                        let c = ctx.borrow();
+                        rovibe_core::docs::add(Some(&c.db), &c.config, g, &docs)
+                            .err()
+                            .map(|e| format!(" — its documents were not all copied: {e:#}"))
+                    }
+                    _ => None,
+                };
                 match r {
                     Ok(g) => {
                         dialog.close();
-                        done(if g.place_id.is_some() && place_file_none {
+                        let msg = if g.place_id.is_some() && place_file_none {
                             format!(
                                 "« {} » added with its Roblox IDs, without its code: import a place file from its menu (⋯ › Edit…)",
                                 g.name
                             )
                         } else {
                             format!("« {} » added", g.name)
-                        });
+                        };
+                        done(msg + docs_err.as_deref().unwrap_or(""));
                     }
                     Err(e) => f.fail(&format!("{e:#}")),
                 }
@@ -415,6 +430,8 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
         f.group.add(&link);
         f.group.add(&name);
         f.group.add(&file_row);
+        let (docs_group, docs) = crate::docs_group::pending();
+        f.body.append(&docs_group);
         let ff = f.clone();
         let fin = finish.clone();
         f.ok.connect_clicked(move |_| {
@@ -422,10 +439,15 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
                 return ff.fail("Paste the game's link or its place ID");
             }
             ff.busy(true);
-            let (ff2, fin, name, file) =
-                (ff.clone(), fin.clone(), name.text(), file.borrow().clone());
+            let (ff2, fin, name, file, docs) = (
+                ff.clone(),
+                fin.clone(),
+                name.text(),
+                file.borrow().clone(),
+                docs.borrow().clone(),
+            );
             with_link(link.text().to_string(), move |r| match r {
-                Ok(ids) => fin(&ff2, name.to_string(), ids, None, file),
+                Ok(ids) => fin(&ff2, name.to_string(), ids, None, file, docs),
                 Err(e) => ff2.fail(&format!("{e}. {LINK_HELP}")),
             });
         });
@@ -460,6 +482,8 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
         f.body.append(&hint(
             "Add the link if the game is published: stats and saved versions use it.",
         ));
+        let (docs_group, docs) = crate::docs_group::pending();
+        f.body.append(&docs_group);
         let ff = f.clone();
         let fin = finish.clone();
         f.ok.connect_clicked(move |_| {
@@ -467,9 +491,10 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
                 return ff.fail("Choose the place file");
             };
             ff.busy(true);
-            let (ff2, fin, name) = (ff.clone(), fin.clone(), name.text());
+            let (ff2, fin, name, docs) =
+                (ff.clone(), fin.clone(), name.text(), docs.borrow().clone());
             with_link(link.text().to_string(), move |r| match r {
-                Ok(ids) => fin(&ff2, name.to_string(), ids, None, Some(path)),
+                Ok(ids) => fin(&ff2, name.to_string(), ids, None, Some(path), docs),
                 Err(e) => ff2.fail(&format!("{e}. {LINK_HELP}")),
             });
         });
@@ -497,6 +522,8 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
         f.group.add(&folder_row);
         f.group.add(&name);
         f.group.add(&link);
+        let (docs_group, docs) = crate::docs_group::pending();
+        f.body.append(&docs_group);
         let many = adw::PreferencesGroup::builder()
             .title("Several games at once")
             .description("Every subfolder of the folder you pick becomes a game (names starting with _ or . are skipped).")
@@ -515,9 +542,10 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
                 return ff.fail("Choose the game's folder");
             };
             ff.busy(true);
-            let (ff2, fin, name) = (ff.clone(), fin.clone(), name.text());
+            let (ff2, fin, name, docs) =
+                (ff.clone(), fin.clone(), name.text(), docs.borrow().clone());
             with_link(link.text().to_string(), move |r| match r {
-                Ok(ids) => fin(&ff2, name.to_string(), ids, Some(dir), None),
+                Ok(ids) => fin(&ff2, name.to_string(), ids, Some(dir), None, docs),
                 Err(e) => ff2.fail(&format!("{e}. {LINK_HELP}")),
             });
         });
@@ -538,14 +566,26 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
     {
         let f = Rc::new(form(
             "A new game",
-            "RoVibe creates the game's folders in its environment. Add the Roblox link once it is published.",
+            "RoVibe creates the game's folders in its environment. Add the Roblox link once it is published. \
+             Give its agents your game design document and other references below: they read them before they build.",
             "Create",
         ));
         let name = adw::EntryRow::builder().title("Name").build();
         f.group.add(&name);
+        let (docs_group, docs) = crate::docs_group::pending();
+        f.body.append(&docs_group);
         let ff = f.clone();
         let fin = finish.clone();
-        f.ok.connect_clicked(move |_| fin(&ff, name.text().to_string(), None, None, None));
+        f.ok.connect_clicked(move |_| {
+            fin(
+                &ff,
+                name.text().to_string(),
+                None,
+                None,
+                None,
+                docs.borrow().clone(),
+            )
+        });
         let (nav2, page) = (nav.clone(), f.page.clone());
         c_new.connect_activated(move |_| nav2.push(&page));
     }

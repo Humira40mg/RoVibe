@@ -593,7 +593,7 @@ impl RovibeServer {
     }
 
     #[tool(
-        description = "Show one game: ids, repository, world file and the resolved folders (code, worlds, backups, captures, exports, asset library)."
+        description = "Show one game: ids, repository, world file, the resolved folders (code, docs, worlds, backups, captures, exports, asset library) and its context documents (game design, story, art direction… given by the user: read them before planning)."
     )]
     fn game_show(&self, Parameters(args): Parameters<GameShowArgs>) -> Result<String, String> {
         let ctx = self
@@ -602,7 +602,8 @@ impl RovibeServer {
             .map_err(|_| "internal lock poisoned".to_string())?;
         let g = games::get(&ctx.db, &args.game).map_err(|e| e.to_string())?;
         let folders = games::folders(&ctx.config, &g);
-        to_text(&serde_json::json!({ "game": g, "folders": folders }))
+        let docs = rovibe_core::docs::list(&ctx.config, &g).unwrap_or_default();
+        to_text(&serde_json::json!({ "game": g, "folders": folders, "docs": docs }))
     }
 
     #[tool(

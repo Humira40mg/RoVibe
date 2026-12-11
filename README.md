@@ -16,6 +16,8 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 - **Game memory** — an Obsidian-compatible Markdown vault of each game's systems, script modules (with their
   `require` graph), decisions and lessons, written by you and by agents. Agents search it before building
   something and are briefed from it when they start.
+- **Context documents** — give a game its game design document, story, art direction or references when you
+  add it (or later from its menu): its agents get the list when they start and read what their task needs.
 - **Game stats** — your own history of Roblox Open Cloud analytics (Home bounce rate, D1/D7/D30 retention,
   playtime, revenue, traffic sources) with annotated charts, **live stats** computed by RoVibe from what the
   games send (players online, sessions, new players, bounce, D1/D7, funnels, seconds behind instead of a day),
@@ -127,6 +129,7 @@ rovibe agent start --game my-game --task "Add a daily reward"   # a Claude Code 
 rovibe agent list                                              # working / waiting / done / failed
 rovibe agent attach my-game-1                                  # open it (it keeps running when you leave)
 
+rovibe game docs my-game --add ~/GDD.md ~/art.pdf   # context documents its agents read
 rovibe memory scan --game my-game                  # one note per script module, with its require links
 rovibe memory search daily reward                  # systems, decisions, lessons of every game
 rovibe memory write "Daily Rewards" --game my-game --kind system --body "7-day streak, DataStore Rewards…"

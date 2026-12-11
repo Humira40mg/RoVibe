@@ -940,6 +940,7 @@ impl App {
 
         for (name, f) in [
             ("game-edit", App::edit_game as fn(&Rc<App>, String)),
+            ("game-docs", App::edit_game),
             ("game-open", App::open_game_folder),
             ("agent-on-game", App::agent_on_game),
             ("game-remove", App::remove_game),
@@ -1363,6 +1364,7 @@ impl App {
             for (label, action) in [
                 ("New agent on this game", "agent-on-game"),
                 ("Edit, link, import its code…", "game-edit"),
+                ("Context documents…", "game-docs"),
                 ("Open its folder", "game-open"),
                 ("Publish to players…", "game-publish"),
                 ("New shell in its folder", "terminal-in-game"),

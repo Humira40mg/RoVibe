@@ -12,6 +12,7 @@ pub mod cloud_merge;
 pub mod config;
 pub mod db;
 pub mod discord;
+pub mod docs;
 pub mod drift;
 pub mod games;
 pub mod instrument;
