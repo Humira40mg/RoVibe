@@ -18,7 +18,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::stats::{ApiError, answer, api_base};
+use crate::stats::{ApiError, api_base, send};
 
 /// Queue, sorted map and data store name, as in the Live module.
 pub const NAME: &str = "RoVibeLive";
@@ -27,6 +27,8 @@ pub const CONSUMER_TTL_S: i64 = 14 * 24 * 3600;
 /// A server whose last batch is older than this is gone (it sends every 10 s, or 60 s when empty).
 /// Only meaningful while RoVibe is open: a closed day's record has no live servers by then.
 pub const SERVER_FRESH_S: f64 = 75.0;
+/// Most items one queue read may take: Roblox refuses a `count` above 100.
+pub const READ_MAX: u32 = 100;
 /// Scopes the `live` key (or the analytics key) needs.
 pub const SCOPES: &str = "memory-store.queue:dequeue, memory-store.queue:discard, memory-store.sorted-map:write, \
      universe-datastores.objects:list, universe-datastores.objects:read, universe-datastores.objects:delete";
@@ -91,25 +93,27 @@ impl Client {
             universe,
             &format!("memory-store/sorted-maps/{NAME}/items/consumer?allowMissing=true"),
         );
-        answer(
+        send(|| {
             self.agent
                 .patch(&url)
                 .header("x-api-key", &self.key)
                 .header("Content-Type", "application/json")
-                .send_json(json!({ "value": now, "ttl": format!("{CONSUMER_TTL_S}s") })),
-        )?;
+                .send_json(json!({ "value": now, "ttl": format!("{CONSUMER_TTL_S}s") }))
+        })?;
         Ok(())
     }
 
-    /// Up to 200 items from the front of the queue, hidden from other reads for a minute.
+    /// Up to `count` items (1 to [`READ_MAX`]) from the front of the queue, hidden from other reads
+    /// for a minute.
     pub fn read_queue(&self, universe: i64, count: u32) -> Result<Read, ApiError> {
+        let count = count.clamp(1, READ_MAX);
         let url = self.url(
             universe,
             &format!(
                 "memory-store/queues/{NAME}/items:read?count={count}&allOrNothing=false&invisibilityWindow=60s"
             ),
         );
-        let (_, v) = answer(self.agent.get(&url).header("x-api-key", &self.key).call())?;
+        let (_, v) = send(|| self.agent.get(&url).header("x-api-key", &self.key).call())?;
         Ok(parse_read(&v))
     }
 
@@ -119,13 +123,13 @@ impl Client {
             universe,
             &format!("memory-store/queues/{NAME}/items:discard"),
         );
-        answer(
+        send(|| {
             self.agent
                 .post(&url)
                 .header("x-api-key", &self.key)
                 .header("Content-Type", "application/json")
-                .send_json(json!({ "readId": read_id })),
-        )?;
+                .send_json(json!({ "readId": read_id }))
+        })?;
         Ok(())
     }
 
@@ -142,7 +146,7 @@ impl Client {
                 url.push_str("&pageToken=");
                 url.push_str(&token);
             }
-            let (_, v) = answer(self.agent.get(&url).header("x-api-key", &self.key).call())?;
+            let (_, v) = send(|| self.agent.get(&url).header("x-api-key", &self.key).call())?;
             for e in v["dataStoreEntries"].as_array().into_iter().flatten() {
                 if let Some(id) = e["id"].as_str() {
                     if record_hour(id).is_some() {
@@ -162,18 +166,18 @@ impl Client {
     /// The batches of one record entry (one JSON per line).
     pub fn get_record(&self, universe: i64, id: &str) -> Result<Vec<Value>, ApiError> {
         let url = self.url(universe, &format!("data-stores/{NAME}/entries/{id}"));
-        let (_, v) = answer(self.agent.get(&url).header("x-api-key", &self.key).call())?;
+        let (_, v) = send(|| self.agent.get(&url).header("x-api-key", &self.key).call())?;
         Ok(parse_record(&v["value"]))
     }
 
     pub fn delete_record(&self, universe: i64, id: &str) -> Result<(), ApiError> {
         let url = self.url(universe, &format!("data-stores/{NAME}/entries/{id}"));
-        answer(
+        send(|| {
             self.agent
                 .delete(&url)
                 .header("x-api-key", &self.key)
-                .call(),
-        )?;
+                .call()
+        })?;
         Ok(())
     }
 }
@@ -513,9 +517,11 @@ fn poll_inner(
     client
         .mark_consumer(universe, now)
         .map_err(|e| explain(&e))?;
-    // A busy game can have many batches waiting: up to 20 reads of 200 per round.
-    for _ in 0..20 {
-        let read = client.read_queue(universe, 200).map_err(|e| explain(&e))?;
+    // A busy game can have many batches waiting: up to 40 reads of 100 per round.
+    for _ in 0..40 {
+        let read = client
+            .read_queue(universe, READ_MAX)
+            .map_err(|e| explain(&e))?;
         let n = read.items.len();
         store_all(conn, game_id, &read.items, "queue", now, r)?;
         if let Some(id) = &read.read_id {
@@ -523,7 +529,7 @@ fn poll_inner(
                 client.discard(universe, id).map_err(|e| explain(&e))?;
             }
         }
-        if n < 200 {
+        if n < READ_MAX as usize {
             break;
         }
     }

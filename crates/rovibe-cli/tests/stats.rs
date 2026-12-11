@@ -13,6 +13,9 @@ fn fake_roblox() -> (String, Arc<Mutex<Vec<String>>>) {
     let base = format!("http://{}", l.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(vec![]));
     let s = seen.clone();
+    // The first query of the whole game's daily users is rate-limited once (as Roblox answers when
+    // over 30 queries a minute): HTTP 429, code 0, empty message.
+    let mut throttle_dau = true;
     std::thread::spawn(move || {
         for stream in l.incoming() {
             let Ok(mut stream) = stream else { continue };
@@ -49,7 +52,14 @@ fn fake_roblox() -> (String, Arc<Mutex<Vec<String>>>) {
                     {"time": "2026-12-04T00:00:00Z", "value": b, "status": "Projected"}
                 ])
             };
-            let (code, answer) = if path.ends_with("/api-keys/v1/introspect")
+            let mut extra = "";
+            let (code, answer) = if metric == "DailyActiveUsers"
+                && !req["breakdown"].is_array()
+                && std::mem::take(&mut throttle_dau)
+            {
+                extra = "retry-after: 0\r\n";
+                (429, serde_json::json!({"code": 0, "message": ""}))
+            } else if path.ends_with("/api-keys/v1/introspect")
                 && req["apiKey"] == "key-without-scopes"
             {
                 // A real key with no permission attached (what Roblox answers for it).
@@ -151,7 +161,7 @@ fn fake_roblox() -> (String, Arc<Mutex<Vec<String>>>) {
             let text = answer.to_string();
             let _ = write!(
                 stream,
-                "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                "HTTP/1.1 {code} X\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
                 text.len()
             );
         }
@@ -264,6 +274,16 @@ fn key_fetch_show_annotate() {
     assert!(
         asked.iter().any(|x| x == "GET "),
         "the 202 operation was polled: {asked:?}"
+    );
+    // The rate-limited query was sent again (not split in halves): totals and by-source, plus the retry.
+    assert!(r["errors"]["dau"].is_null(), "{r}");
+    assert_eq!(
+        asked
+            .iter()
+            .filter(|x| *x == "POST DailyActiveUsers")
+            .count(),
+        3,
+        "{asked:?}"
     );
 
     let s = e.json(&[
