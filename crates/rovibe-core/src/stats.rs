@@ -5,8 +5,9 @@
 //! the answer is `response.values[].{breakdowns[], dataPoints[].{time, value, status?}}`, or `202` /
 //! `done: false` with a `path` to poll. Key permission: `universe.analytics:read`.
 
-use std::collections::BTreeMap;
-use std::time::Duration;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -280,6 +281,25 @@ pub struct ApiError {
     pub status: u16,
     pub code: Option<i64>,
     pub message: String,
+    /// Seconds Roblox asks to wait before retrying (`retry-after`, else `x-ratelimit-reset`).
+    pub retry_after: Option<f64>,
+}
+
+/// `code` of a 429 that means the query asks for too many data points (not a rate limit).
+pub const DATA_POINT_BUDGET: i64 = 3000;
+
+impl ApiError {
+    /// Over the analytics data-point budget: the same query will always be refused, a smaller one won't.
+    pub fn over_budget(&self) -> bool {
+        self.status == 429
+            && (self.code == Some(DATA_POINT_BUDGET)
+                || self.message.to_lowercase().contains("budget"))
+    }
+
+    /// Worth sending again after a wait: a rate limit, or Roblox busy.
+    pub fn retryable(&self) -> bool {
+        (self.status == 429 && !self.over_budget()) || matches!(self.status, 500 | 502 | 503)
+    }
 }
 
 impl std::fmt::Display for ApiError {
@@ -293,6 +313,15 @@ impl std::fmt::Display for ApiError {
                 "the analytics key was refused ({}): it needs the universe.analytics:read permission for this \
                  experience (Creator Hub › Open Cloud › API keys)",
                 self.status
+            ),
+            429 if !self.over_budget() => write!(
+                f,
+                "Roblox rate limit (HTTP 429), still refused after waiting a minute{}",
+                if self.message.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", self.message)
+                }
             ),
             _ => match self.code {
                 Some(c) => write!(f, "HTTP {} (code {c}): {}", self.status, self.message),
@@ -352,8 +381,26 @@ pub(crate) fn answer(
         status: 0,
         code: None,
         message: format!("cannot reach Roblox: {e}"),
+        retry_after: None,
     })?;
     let status = r.status().as_u16();
+    let header = |name: &str| {
+        r.headers()
+            .get(name)
+            .and_then(|h| h.to_str().ok())
+            .map(str::to_string)
+    };
+    // `x-ratelimit-reset` may hold one value per window ("3, 47"): wait for the longest.
+    let retry_after = header("retry-after")
+        .and_then(|h| h.trim().parse::<f64>().ok())
+        .or_else(|| {
+            header("x-ratelimit-reset").and_then(|h| {
+                h.split(',')
+                    .filter_map(|x| x.trim().parse::<f64>().ok())
+                    .reduce(f64::max)
+            })
+        })
+        .filter(|s| s.is_finite() && *s >= 0.0);
     let text = r.body_mut().read_to_string().unwrap_or_default();
     let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     if status >= 400 {
@@ -372,9 +419,39 @@ pub(crate) fn answer(
                 .as_str()
                 .map(str::to_string)
                 .unwrap_or_else(|| text.chars().take(200).collect()),
+            retry_after,
         });
     }
     Ok((status, v))
+}
+
+/// Times a refused request is sent again: waits of 2, 4, 8, 16 and 32 s (or what Roblox asks), so a
+/// per-minute limit has passed by the last one.
+const RETRIES: u32 = 5;
+
+/// [`answer`] for a request `call` sends, sent again while Roblox rate-limits it (429) or is busy
+/// (500, 502, 503), waiting what Roblox asks (at most a minute) or an exponential backoff.
+pub(crate) fn send(
+    mut call: impl FnMut() -> Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+) -> Result<(u16, Value), ApiError> {
+    // `ROVIBE_BACKOFF_MS`: the first wait (tests).
+    let mut wait = std::env::var("ROVIBE_BACKOFF_MS")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .map(|ms| ms / 1000.0)
+        .unwrap_or(2.0);
+    let mut attempt = 0;
+    loop {
+        match answer(call()) {
+            Err(e) if e.retryable() && attempt < RETRIES => {
+                attempt += 1;
+                let s = e.retry_after.unwrap_or(wait).clamp(0.0, 60.0);
+                std::thread::sleep(Duration::from_secs_f64(s));
+                wait = (wait * 2.0).min(60.0);
+            }
+            r => return r,
+        }
+    }
 }
 
 pub struct Client {
@@ -383,7 +460,13 @@ pub struct Client {
     agent: ureq::Agent,
     /// Seconds between polls of a long-running query.
     poll_s: f64,
+    /// When the last queries were sent, to stay under [`QUERIES_PER_MINUTE`].
+    sent: Mutex<VecDeque<Instant>>,
 }
+
+/// Roblox allows 30 analytics queries (metrics and dimension-values POSTs) a minute per key owner;
+/// RoVibe sends at most this many, leaving room for anything else the account runs.
+pub const QUERIES_PER_MINUTE: usize = 25;
 
 /// `https://apis.roblox.com`, or `ROVIBE_ROBLOX_API` (tests).
 pub fn api_base() -> String {
@@ -408,6 +491,7 @@ impl Client {
             key: key.to_string(),
             agent,
             poll_s: 1.0,
+            sent: Mutex::new(VecDeque::new()),
         }
     }
 
@@ -416,6 +500,22 @@ impl Client {
         r: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
     ) -> Result<(u16, Value), ApiError> {
         answer(r)
+    }
+
+    /// Waits until one more query keeps the last minute under [`QUERIES_PER_MINUTE`], and counts it.
+    fn pace(&self) {
+        let minute = Duration::from_secs(60);
+        let mut sent = self.sent.lock().unwrap_or_else(|e| e.into_inner());
+        while let Some(&first) = sent.front() {
+            if first.elapsed() >= minute {
+                sent.pop_front();
+            } else if sent.len() >= QUERIES_PER_MINUTE {
+                std::thread::sleep(minute - first.elapsed());
+            } else {
+                break;
+            }
+        }
+        sent.push_back(Instant::now());
     }
 
     /// What Roblox says about this key (`POST /api-keys/v1/introspect`): name, owner, scopes, enabled, expired.
@@ -503,12 +603,13 @@ impl Client {
             "{}/analytics-query-api/v1/universes/{universe}/{endpoint}",
             self.base
         );
-        let (_, mut v) = self.answer(
+        let (_, mut v) = send(|| {
+            self.pace();
             self.agent
                 .post(&url)
                 .header("x-api-key", &self.key)
-                .send_json(body),
-        )?;
+                .send_json(body)
+        })?;
         let mut waited = 0.0;
         while v["done"] == false {
             let path = v["path"].as_str().unwrap_or_default().to_string();
@@ -517,6 +618,7 @@ impl Client {
                     status: 0,
                     code: None,
                     message: format!("the {metric} query did not finish"),
+                    retry_after: None,
                 });
             }
             std::thread::sleep(Duration::from_secs_f64(self.poll_s));
@@ -526,15 +628,20 @@ impl Client {
                 self.base,
                 path.trim_start_matches('/')
             );
-            v = self
-                .answer(self.agent.get(&url).header("x-api-key", &self.key).call())?
-                .1;
+            v = send(|| self.agent.get(&url).header("x-api-key", &self.key).call())?.1;
         }
         if v["error"].is_object() {
+            let code = v["error"]["code"].as_i64();
             return Err(ApiError {
-                status: 200,
-                code: v["error"]["code"].as_i64(),
+                // A finished query over the data-point budget reads like the 429 Roblox answers for it.
+                status: if code == Some(DATA_POINT_BUDGET) {
+                    429
+                } else {
+                    200
+                },
+                code,
                 message: v["error"]["message"].as_str().unwrap_or("").to_string(),
+                retry_after: None,
             });
         }
         Ok(v)
@@ -616,8 +723,9 @@ fn query_split(
         &breakdown,
         filter,
     ) {
-        // Over the data-point budget: two halves.
-        Err(e) if e.status == 429 && depth < 3 && !d.snapshot => {
+        // Over the data-point budget: two halves. (A rate limit is waited out in `send`: splitting
+        // would only send more queries.)
+        Err(e) if e.over_budget() && depth < 3 && !d.snapshot => {
             let (a, b) = (parse_day(start).unwrap_or(0), parse_day(end).unwrap_or(0));
             let mid = day_of(a + ((b - a) / 86400 / 2) * 86400);
             if mid == start {
@@ -1175,6 +1283,29 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn rate_limit_is_not_the_budget() {
+        let e = |status, code: Option<i64>, message: &str| ApiError {
+            status,
+            code,
+            message: message.into(),
+            retry_after: None,
+        };
+        // Roblox's per-minute limit: waited out, then sent again.
+        let limit = e(429, Some(0), "");
+        assert!(limit.retryable() && !limit.over_budget());
+        assert!(limit.to_string().contains("rate limit"), "{limit}");
+        // Too many data points: split, never retried as is.
+        let budget = e(
+            429,
+            Some(DATA_POINT_BUDGET),
+            "The query exceeded the data point budget.",
+        );
+        assert!(budget.over_budget() && !budget.retryable());
+        assert!(e(503, Some(2002), "").retryable());
+        assert!(!e(400, Some(2001), "").retryable() && !e(403, None, "").retryable());
+    }
 
     #[test]
     fn days() {

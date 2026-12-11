@@ -19,6 +19,8 @@ struct Fake {
     store: Vec<(String, String)>,
     consumer: Option<Value>,
     log: Vec<String>,
+    /// Requests still to refuse with a 429 (Roblox's rate limit), before answering.
+    throttle: u32,
 }
 
 fn fake_roblox(state: Arc<Mutex<Fake>>) -> String {
@@ -52,10 +54,25 @@ fn fake_roblox(state: Arc<Mutex<Fake>>) -> String {
             let method = parts.next().unwrap_or("").to_string();
             let url = parts.next().unwrap_or("").to_string();
             let path = url.split('?').next().unwrap_or("").to_string();
+            let query = url.split_once('?').map(|q| q.1).unwrap_or("").to_string();
+            let param = |name: &str| {
+                query
+                    .split('&')
+                    .find_map(|kv| kv.strip_prefix(&format!("{name}=")))
+                    .map(str::to_string)
+            };
             let mut st = state.lock().unwrap();
             st.log.push(format!("{method} {path}"));
             let base = "/cloud/v2/universes/42/";
-            let (code, answer) = if key != KEY {
+            let mut extra = String::new();
+            let (code, answer) = if st.throttle > 0 {
+                st.throttle -= 1;
+                extra = "retry-after: 0\r\n".into();
+                (
+                    429,
+                    json!({"code": "RESOURCE_EXHAUSTED", "message": "Too many requests"}),
+                )
+            } else if key != KEY {
                 (
                     401,
                     json!({"code": "UNAUTHENTICATED", "message": "Invalid API Key"}),
@@ -73,8 +90,23 @@ fn fake_roblox(state: Arc<Mutex<Fake>>) -> String {
                         (200, json!({"id": "consumer", "value": req["value"]}))
                     }
                     ("GET", "memory-store/queues/RoVibeLive/items:read") => {
-                        let items: Vec<String> = std::mem::take(&mut st.queue);
-                        let id = format!("read-{}", st.reads.len() + 1);
+                        // Like Roblox: 1 item by default, and a count over 100 is refused.
+                        let count: usize = param("count").and_then(|c| c.parse().ok()).unwrap_or(1);
+                        if !(1..=100).contains(&count) {
+                            drop(st);
+                            let text = json!({"code": "INVALID_ARGUMENT",
+                                "message": "The field count must be between 1 and 100."})
+                            .to_string();
+                            let _ = write!(
+                                stream,
+                                "HTTP/1.1 400 X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                                text.len()
+                            );
+                            continue;
+                        }
+                        let n = count.min(st.queue.len());
+                        let items: Vec<String> = st.queue.drain(..n).collect();
+                        let id = format!("read-{}", st.log.len());
                         st.reads.push((id.clone(), items.clone()));
                         // The live API's shape (not its schema's): queueItems + id.
                         let q: Vec<Value> = items.iter().map(|d| json!({"data": d})).collect();
@@ -109,7 +141,7 @@ fn fake_roblox(state: Arc<Mutex<Fake>>) -> String {
             let text = answer.to_string();
             let _ = write!(
                 stream,
-                "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                "HTTP/1.1 {code} X\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
                 text.len()
             );
         }
@@ -273,6 +305,27 @@ fn poll_queue_and_record() {
     assert_eq!(s["events"][0]["name"], "RoundWon");
     let (ok, out, _) = e.run(&["live", "show", "--game", "boat-race"], Some(KEY));
     assert!(ok && out.contains("Online now: 1 on 1 server"), "{out}");
+
+    // A busy game: 150 batches wait in the queue, read 100 at a time (Roblox refuses more), and the
+    // first request is rate-limited (429): it is sent again after the wait Roblox asks.
+    {
+        let mut st = state.lock().unwrap();
+        st.queue = (0..150)
+            .map(|n| json!({"v": 1, "s": "job-c", "n": n, "t": t, "p": 0, "e": []}).to_string())
+            .collect();
+        st.throttle = 1;
+        st.log.clear();
+        st.reads.clear(); // the empty reads of the rounds above (nothing to discard)
+    }
+    let r = e.json(&["live", "poll", "--queue-only"]);
+    assert!(r[0]["error"].is_null(), "{r}");
+    assert_eq!(r[0]["batches"], 150, "{r}");
+    {
+        let st = state.lock().unwrap();
+        assert!(st.queue.is_empty() && st.reads.is_empty(), "{:?}", st.log);
+        let reads = st.log.iter().filter(|l| l.ends_with("items:read")).count();
+        assert_eq!(reads, 2, "{:?}", st.log);
+    }
 
     // A key without the permissions: the reason, in words.
     let (ok, _, err) = e.run(&["live", "poll", "--game", "boat-race"], Some("other-key"));
