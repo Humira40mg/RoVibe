@@ -26,7 +26,8 @@ Lists registered games. Argument: `environment` (optional).
 
 ### `game_show`
 
-One game with its resolved folders. Argument: `game` (slug, id or exact name).
+One game with its resolved folders and its context documents (game design, story… given by the user, see
+[ADD_GAME.md](ADD_GAME.md#context-documents)). Argument: `game` (slug, id or exact name).
 
 ```json
 { "name": "game_show", "arguments": { "game": "boat-game" } }
@@ -37,12 +38,16 @@ One game with its resolved folders. Argument: `game` (slug, id or exact name).
   "folders": {
     "game": "/home/you/Roblox/Boat Game",
     "code": "/home/you/Roblox/Boat Game/code",
+    "docs": "/home/you/Roblox/Boat Game/docs",
     "worlds": "/home/you/Roblox/Boat Game/worlds",
     "backups": "/home/you/Roblox/Boat Game/worlds/backups",
     "captures": "/home/you/Roblox/Boat Game/captures",
     "exports": "/home/you/Roblox/Boat Game/exports",
     "library": "/home/you/Roblox/_library"
-  }
+  },
+  "docs": [
+    { "name": "GDD.md", "path": "/home/you/Roblox/Boat Game/docs/GDD.md", "bytes": 18234, "modified": 1765450000, "readable": true }
+  ]
 }
 ```
 

@@ -8,6 +8,7 @@ An environment is where RoVibe saves your work. It has a root folder and subfold
 |---|---|---|
 | `game` | `{game}` | the game's own folder |
 | `code` | `{game}/code` | Git / Rojo repository (overridden by `--repo`) |
+| `docs` | `{game}/docs` | the game's context documents for its agents (see below) |
 | `worlds` | `{game}/worlds` | `world.rbxl` and scratch copies |
 | `backups` | `{game}/worlds/backups` | timestamped world backups |
 | `captures` | `{game}/captures` | screenshots and videos |
@@ -39,6 +40,33 @@ In the window, **+ Game** (Ctrl+Shift+N), the **Add a game…** button of an emp
 
 Nothing you already have is moved, changed or published: a place file is copied, folders are adopted in place.
 
+Every path also takes **context documents** (optional): a game design document, the story, art direction,
+references… They are copied into the game's `docs` folder (the originals stay where they are).
+
+### Context documents
+
+The files of a game's `docs` folder (subfolders included, hidden files left out) are its context documents.
+When one of its agents starts (or after `/clear` or a compaction), it is told about them next to the game memory
+briefing: the path of each document, its size and, for text, its first line, with the instruction to read the
+ones its task needs before planning and to ask you when the game and a document disagree. Agents may read the
+folder without a permission prompt (it is added to their `additionalDirectories`), and `game_show` lists the
+documents too. Markdown, plain text, PDF and images are read as they are; a Word or OpenDocument file is
+flagged, a PDF or Markdown copy works better.
+
+Add or take documents away when you add the game, or later from its menu (**Context documents…**, also in
+**Edit, link, import its code…**): **+** or drop files on the list, the bin icon to take one away. A document
+taken away moves to `.rovibe-removed/` in the docs folder; nothing is deleted. You can also put files in the
+folder yourself. Agents already running learn about new documents at their next start.
+
+```bash
+rovibe game add "Boat Game" --doc ~/GDD.md --doc ~/art-bible.pdf
+rovibe game import-place ~/boat.rbxl --name "Boat Game" --doc ~/GDD.md
+rovibe game docs boat-game                        # list
+rovibe game docs boat-game --add ~/story.md ~/refs/   # files or folders, copied
+rovibe game docs boat-game --rm story.md          # moved to docs/.rovibe-removed/
+rovibe env set-folder roblox docs '{game}/design' # another folder for every game of the environment
+```
+
 **A link brings the game's IDs, not its code.** Roblox does not hand out a game's files without a key, so a game
 added from its link alone starts with an empty code folder. For agents to see every script (server included)
 and the map, save a copy from Studio (open the game, then File › Save to File As… `.rbxl`) and import it: when
@@ -54,7 +82,8 @@ A Creator Hub link with `/places/<place>` holds both IDs and needs no lookup.
 ### Managing a game
 
 Each game in the sidebar has a menu (**⋯**, or a right-click): **Edit, link, import its code…** (name, Roblox
-link, game folder, and importing a place file into a game that has no code yet), **Open its folder**, **New
+link, game folder, context documents, and importing a place file into a game that has no code yet),
+**Context documents…**, **Open its folder**, **New
 shell in its folder** and **Remove from RoVibe…** (asks first; the game's files are never deleted, and it can be
 added again).
 

@@ -88,10 +88,17 @@ pub struct Folders {
     /// The environment's memory vault (Markdown notes, Obsidian-compatible; plan §6.6).
     #[serde(default = "default_memory_folder")]
     pub memory: String,
+    /// The game's context documents (game design, story, art direction…) given to its agents.
+    #[serde(default = "default_docs_folder")]
+    pub docs: String,
 }
 
 fn default_memory_folder() -> String {
     "_memory".into()
+}
+
+fn default_docs_folder() -> String {
+    "{game}/docs".into()
 }
 
 impl Default for Folders {
@@ -105,13 +112,14 @@ impl Default for Folders {
             exports: "{game}/exports".into(),
             library: "_library".into(),
             memory: default_memory_folder(),
+            docs: default_docs_folder(),
         }
     }
 }
 
 /// The folder kinds a game has. Order is the display order.
-pub const FOLDER_KEYS: [&str; 8] = [
-    "game", "code", "worlds", "backups", "captures", "exports", "library", "memory",
+pub const FOLDER_KEYS: [&str; 9] = [
+    "game", "code", "docs", "worlds", "backups", "captures", "exports", "library", "memory",
 ];
 
 /// Folder keys that belong to the environment, not to one game.
@@ -147,6 +155,7 @@ impl Folders {
             "exports" => &self.exports,
             "library" => &self.library,
             "memory" => &self.memory,
+            "docs" => &self.docs,
             _ => return None,
         })
     }
@@ -161,6 +170,7 @@ impl Folders {
             "exports" => &mut self.exports,
             "library" => &mut self.library,
             "memory" => &mut self.memory,
+            "docs" => &mut self.docs,
             _ => bail!(
                 "unknown folder « {key} » (expected one of: {})",
                 FOLDER_KEYS.join(", ")

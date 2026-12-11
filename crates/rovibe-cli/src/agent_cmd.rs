@@ -480,10 +480,11 @@ fn hook(agent: Option<i64>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Prints the game memory briefing as SessionStart context (Claude adds a hook's
-/// `additionalContext` to the conversation). A resumed session already has it.
+/// Prints the game memory briefing and the list of the game's context documents as SessionStart
+/// context (Claude adds a hook's `additionalContext` to the conversation). A resumed session already
+/// has it.
 fn session_briefing(ctx: &Ctx, input: &serde_json::Value, id: Option<i64>, agent: Option<&Agent>) {
-    if !ctx.config.memory.briefing || input["source"] == "resume" {
+    if input["source"] == "resume" {
         return;
     }
     let game = match agent {
@@ -493,18 +494,31 @@ fn session_briefing(ctx: &Ctx, input: &serde_json::Value, id: Option<i64>, agent
             .and_then(|a| a.game),
     };
     let Some(game) = game else { return };
+    let mut parts: Vec<String> = vec![];
     // A broken vault must never stop the session from starting.
-    if let Ok(Some(b)) = rovibe_core::memory::briefing(
-        &ctx.db,
-        &ctx.config,
-        &game,
-        ctx.config.memory.briefing_chars,
-    ) {
-        println!(
-            "{}",
-            json!({ "hookSpecificOutput": { "hookEventName": "SessionStart", "additionalContext": b } })
-        );
+    if ctx.config.memory.briefing {
+        if let Ok(Some(b)) = rovibe_core::memory::briefing(
+            &ctx.db,
+            &ctx.config,
+            &game,
+            ctx.config.memory.briefing_chars,
+        ) {
+            parts.push(b.trim_end().to_string());
+        }
     }
+    if let Some(d) = games::get(&ctx.db, &game)
+        .ok()
+        .and_then(|g| rovibe_core::docs::briefing(&ctx.config, &g))
+    {
+        parts.push(d.trim_end().to_string());
+    }
+    if parts.is_empty() {
+        return;
+    }
+    println!(
+        "{}",
+        json!({ "hookSpecificOutput": { "hookEventName": "SessionStart", "additionalContext": parts.join("\n\n") } })
+    );
 }
 
 fn exec_attach(a: &Agent) -> anyhow::Result<()> {

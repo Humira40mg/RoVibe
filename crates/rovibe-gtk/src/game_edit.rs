@@ -1,5 +1,6 @@
 //! A game's own dialog, from its menu in the sidebar: rename it, give its Roblox link, move its folder,
-//! bring its scripts and world in from a place file, or remove it from RoVibe (files are kept).
+//! add or remove its context documents, bring its scripts and world in from a place file, or remove it
+//! from RoVibe (files are kept).
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -145,6 +146,14 @@ pub fn edit_game(parent: &gtk::Widget, ctx: Shared, slug: &str, done: Done) {
     about.add(&color_row);
     body.append(&about);
 
+    // ------------------------------------------------------------ context documents (applied at once)
+    let toasts = adw::ToastOverlay::new();
+    let toast: Rc<dyn Fn(String)> = {
+        let t = toasts.clone();
+        Rc::new(move |m: String| t.add_toast(adw::Toast::new(&glib::markup_escape_text(&m))))
+    };
+    body.append(&crate::docs_group::existing(ctx.clone(), &g.slug, toast));
+
     // ------------------------------------------------------------ scripts and world
     let (code_text, has_code) = code_state(folders.get("code"));
     let has_world = world.as_ref().is_some_and(|w| w.exists());
@@ -225,11 +234,12 @@ pub fn edit_game(parent: &gtk::Widget, ctx: Shared, slug: &str, done: Done) {
             )
             .build(),
     ));
+    toasts.set_child(Some(&view));
     let dialog = adw::Dialog::builder()
         .title(&g.name)
         .content_width(580)
-        .content_height(640)
-        .child(&view)
+        .content_height(700)
+        .child(&toasts)
         .build();
 
     let fail = {

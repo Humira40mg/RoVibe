@@ -1192,10 +1192,15 @@ pub fn plan_launch(
         env.insert("ROVIBE_HOME".into(), h.to_string_lossy().into_owned());
     }
     let settings = dir.join("settings.json");
-    crate::util::write_atomic(
-        &settings,
-        serde_json::to_string_pretty(&session_settings(cfg, rovibe, a.id, &env))?.as_bytes(),
-    )?;
+    let mut s = session_settings(cfg, rovibe, a.id, &env);
+    // The game's context documents are outside the code folder: reading them needs no permission prompt.
+    if let Some(d) = crate::games::folders(cfg, g)
+        .remove("docs")
+        .filter(|d| d.is_dir())
+    {
+        s["permissions"]["additionalDirectories"] = json!([d]);
+    }
+    crate::util::write_atomic(&settings, serde_json::to_string_pretty(&s)?.as_bytes())?;
 
     let mut claude: Vec<String> = Vec::new();
     // `--mcp-config` takes several values: an option must follow it, never the prompt.
@@ -1577,6 +1582,11 @@ pub fn start(
                     .flatten()
             } else {
                 None
+            };
+            // The game's context documents come with it.
+            let memory = match (memory, crate::docs::briefing(cfg, g)) {
+                (Some(m), Some(d)) => Some(format!("{}\n\n{}", m.trim_end(), d.trim_end())),
+                (m, d) => m.or(d),
             };
             plan_cli_launch(cfg, paths, g, &a, o, p, memory.as_deref(), rovibe, &cwd)?
         }
