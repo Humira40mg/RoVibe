@@ -1041,7 +1041,9 @@ impl StatsPage {
                 pct(r.rate)
             }
         };
-        let tiles: Vec<(&str, String, String, &str)> = vec![
+        let grades = live::grades(&s);
+        // (label, value, under it, help, graded key)
+        let tiles: Vec<(&str, String, String, &str, Option<&str>)> = vec![
             (
                 "Online now",
                 s.online.to_string(),
@@ -1052,27 +1054,37 @@ impl StatsPage {
                     s.peak_today
                 ),
                 "Players on the game's servers right now (each server reports every 10 s)",
+                None,
             ),
             (
                 "Players today",
                 s.players_today.to_string(),
                 format!("{} new · {} sessions", s.new_today, s.sessions_today),
                 "Players who played since midnight (local time); new = first session RoVibe knows of",
+                None,
             ),
             (
-                "Session length",
+                "Average playtime",
+                live::duration(s.playtime_per_player_s),
+                format!("per player today · {} players", s.players_today),
+                "Time played today per player, all their sessions together (Roblox's « playtime per user », \
+                 a key signal of its recommendations, counted up to 60 min a day)",
+                Some("playtime"),
+            ),
+            (
+                "Average session",
                 live::duration(s.avg_session_s),
-                format!(
-                    "playtime/player {}",
-                    live::duration(s.playtime_per_player_s)
-                ),
-                "Average length of today's finished sessions, and time played today per player",
+                format!("{} sessions today", s.sessions_today),
+                "Average length of one session (join to leave), over today's finished sessions",
+                Some("session"),
             ),
             (
                 "Bounce",
                 pct(s.bounce),
                 format!("{} of {} new players", s.bounced, s.bounce_base),
-                "Share of today's new players whose first session lasted less than 60 seconds",
+                "Share of today's new players whose first session lasted less than 60 seconds (Roblox's \
+                 « first-play bounce », a negative signal of its recommendations)",
+                Some("bounce"),
             ),
             (
                 "D1 (so far)",
@@ -1084,6 +1096,7 @@ impl StatsPage {
                     ret(&s.d1)
                 ),
                 "Yesterday's new players who came back today; full day = the day before yesterday's, back yesterday",
+                Some("d1"),
             ),
             (
                 "D7 (so far)",
@@ -1095,22 +1108,46 @@ impl StatsPage {
                     ret(&s.d7)
                 ),
                 "New players of 7 days ago who came back today; full day = 8 days ago, back yesterday",
+                Some("d7"),
             ),
         ];
         let flow = gtk::FlowBox::new();
         flow.set_selection_mode(gtk::SelectionMode::None);
-        flow.set_max_children_per_line(3);
+        flow.set_max_children_per_line(4);
         flow.set_min_children_per_line(3);
         flow.set_column_spacing(12);
         flow.set_row_spacing(12);
         flow.set_homogeneous(true);
-        for (label, value, sub, help) in tiles {
+        for (label, value, sub, help, key) in tiles {
             let card = gtk::Box::new(gtk::Orientation::Vertical, 2);
             card.add_css_class("card");
             card.add_css_class("rv-tile");
+            let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             let l = gtk::Label::new(Some(label));
             l.add_css_class("dim-label");
             l.set_xalign(0.0);
+            l.set_hexpand(true);
+            top.append(&l);
+            let graded = key.and_then(|k| grades.iter().find(|g| g.key == k));
+            let mut tip = help.to_string();
+            if let Some(gr) = graded {
+                match gr.grade {
+                    Some(grade) => {
+                        let class = format!("rv-grade-{}", grade.key());
+                        card.add_css_class(&class);
+                        let badge = gtk::Label::new(Some(grade.label()));
+                        badge.add_css_class("rv-grade-badge");
+                        badge.add_css_class(&class);
+                        top.append(&badge);
+                        tip.push_str(&format!(
+                            "\n\nFor Roblox's recommendations: {} ({}), compared with other Roblox games.",
+                            grade.label().to_lowercase(),
+                            gr.basis
+                        ));
+                    }
+                    None => tip.push_str(&format!("\n\nNot graded yet: {}.", gr.basis)),
+                }
+            }
             let v = gtk::Label::new(Some(&value));
             v.add_css_class("title-1");
             v.set_xalign(0.0);
@@ -1119,10 +1156,10 @@ impl StatsPage {
             d.add_css_class("dim-label");
             d.set_xalign(0.0);
             d.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            card.append(&l);
+            card.append(&top);
             card.append(&v);
             card.append(&d);
-            card.set_tooltip_text(Some(help));
+            card.set_tooltip_text(Some(&tip));
             flow.insert(&card, -1);
         }
         bx.append(&flow);

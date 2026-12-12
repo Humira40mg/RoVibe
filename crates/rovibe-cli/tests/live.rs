@@ -104,6 +104,19 @@ fn fake_roblox(state: Arc<Mutex<Fake>>) -> String {
                             );
                             continue;
                         }
+                        if st.queue.is_empty() {
+                            // Like Roblox: an empty queue is a 404, not an empty list.
+                            drop(st);
+                            let text =
+                                json!({"code": "NOT_FOUND", "message": "Queue items not found."})
+                                    .to_string();
+                            let _ = write!(
+                                stream,
+                                "HTTP/1.1 404 X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                                text.len()
+                            );
+                            continue;
+                        }
                         let n = count.min(st.queue.len());
                         let items: Vec<String> = st.queue.drain(..n).collect();
                         let id = format!("read-{}", st.log.len());
