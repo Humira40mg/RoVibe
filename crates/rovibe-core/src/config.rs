@@ -59,6 +59,9 @@ pub struct Config {
     #[serde(default)]
     pub discord: DiscordSettings,
 
+    #[serde(default, skip_serializing_if = "GddSettings::is_default")]
+    pub gdd: GddSettings,
+
     #[serde(default, rename = "mcp_server", skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<McpServerEntry>,
 }
@@ -792,6 +795,35 @@ impl RobloxSettings {
 }
 
 /// The Discord bot and its orchestrator (discord.rs, orchestrator.rs, docs/DISCORD.md). Off by default.
+/// The game design interview (docs/GDD.md): the AI that asks, proposes, reviews and writes the document.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct GddSettings {
+    /// Claude model; empty: Claude Code's default.
+    pub model: String,
+    /// Language of the questions and of the document: `fr`, `en`, or `auto` (`[voice] language`, then
+    /// the system's `LANG`).
+    pub language: String,
+    /// Longest wait for one answer of the AI, in minutes.
+    pub timeout_min: u64,
+}
+
+impl Default for GddSettings {
+    fn default() -> Self {
+        GddSettings {
+            model: String::new(),
+            language: "auto".into(),
+            timeout_min: 10,
+        }
+    }
+}
+
+impl GddSettings {
+    pub fn is_default(&self) -> bool {
+        *self == GddSettings::default()
+    }
+}
+
 /// The bot token is a key (`rovibe key set discord-bot`), never here.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]

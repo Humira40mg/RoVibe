@@ -526,6 +526,13 @@ impl App {
         if let Ok(slug) = std::env::var("ROVIBE_EDIT_GAME") {
             a.edit_game(slug);
         }
+        if let Ok(slug) = std::env::var("ROVIBE_GDD_GAME") {
+            // Screenshot hook: over the main window once it is shown.
+            let me = a.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
+                me.game_gdd(slug)
+            });
+        }
         if std::env::var_os("ROVIBE_ADD_GAME_DIALOG").is_some() {
             WidgetExt::activate_action(&a.window, "app.add-game", None).unwrap_or_default();
         }
@@ -941,6 +948,7 @@ impl App {
         for (name, f) in [
             ("game-edit", App::edit_game as fn(&Rc<App>, String)),
             ("game-docs", App::edit_game),
+            ("game-gdd", App::game_gdd),
             ("game-open", App::open_game_folder),
             ("agent-on-game", App::agent_on_game),
             ("game-remove", App::remove_game),
@@ -978,6 +986,10 @@ impl App {
                 me.refresh();
             }),
         );
+    }
+
+    fn game_gdd(self: &Rc<Self>, slug: String) {
+        crate::gdd_window::open(Some(self.window.upcast_ref()), self.ctx.clone(), &slug);
     }
 
     fn open_game_folder(self: &Rc<Self>, slug: String) {
@@ -1364,6 +1376,7 @@ impl App {
             for (label, action) in [
                 ("New agent on this game", "agent-on-game"),
                 ("Edit, link, import its code…", "game-edit"),
+                ("Game design document…", "game-gdd"),
                 ("Context documents…", "game-docs"),
                 ("Open its folder", "game-open"),
                 ("Publish to players…", "game-publish"),

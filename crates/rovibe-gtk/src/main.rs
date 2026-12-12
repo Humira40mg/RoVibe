@@ -13,6 +13,7 @@ mod dialogs;
 mod discord;
 mod docs_group;
 mod game_edit;
+mod gdd_window;
 mod mcp_page;
 mod memory_page;
 mod palette;

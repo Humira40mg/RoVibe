@@ -122,6 +122,14 @@ pub fn check(v: &VoiceSettings) -> Check {
     }
 }
 
+/// What dictation into a form field needs (a recorder, whisper.cpp, a model) and is missing; unlike
+/// [`check`], push-to-talk itself may be off (a field's microphone button does not need the key).
+pub fn dictation_missing(v: &VoiceSettings) -> Vec<String> {
+    let mut v = v.clone();
+    v.push_to_talk = true;
+    check(&v).missing
+}
+
 /// Starts recording into `out` (a WAV file). Stop with [`stop`].
 pub fn start(v: &VoiceSettings, out: &Path) -> anyhow::Result<Child> {
     let program = recorder(v).context("no recorder found (arecord, pw-record or rec)")?;

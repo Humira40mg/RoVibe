@@ -43,6 +43,10 @@ Nothing you already have is moved, changed or published: a place file is copied,
 Every path also takes **context documents** (optional): a game design document, the story, art direction,
 references… They are copied into the game's `docs` folder (the originals stay where they are).
 
+No game design document yet? **A new game** offers the [game design interview](GDD.md) (on by default): guided
+questions with an AI game designer, ending in `docs/GDD.md`. Any game can start or resume it from its menu
+(**Game design document…**).
+
 ### Context documents
 
 The files of a game's `docs` folder (subfolders included, hidden files left out) are its context documents.
@@ -83,7 +87,7 @@ A Creator Hub link with `/places/<place>` holds both IDs and needs no lookup.
 
 Each game in the sidebar has a menu (**⋯**, or a right-click): **Edit, link, import its code…** (name, Roblox
 link, game folder, context documents, and importing a place file into a game that has no code yet),
-**Context documents…**, **Open its folder**, **New
+**Game design document…** ([the interview](GDD.md)), **Context documents…**, **Open its folder**, **New
 shell in its folder** and **Remove from RoVibe…** (asks first; the game's files are never deleted, and it can be
 added again).
 

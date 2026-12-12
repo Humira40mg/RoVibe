@@ -295,9 +295,12 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
             .build(),
     );
 
+    // After "A new game": open the game design interview (its switch).
+    let then_gdd: Rc<std::cell::Cell<bool>> = Rc::default();
     // Adds a game from fields; `place_file` → import (scripts + world) through `rovibe game import-place`.
     let finish = {
         let (ctx, done, dialog, env) = (ctx.clone(), done.clone(), dialog.clone(), env.clone());
+        let (then_gdd, parent) = (then_gdd.clone(), parent.clone());
         Rc::new(
             move |f: &Form,
                   name: String,
@@ -387,6 +390,11 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
                 match r {
                     Ok(g) => {
                         dialog.close();
+                        // Only "A new game" asks for it (no folder, link or place file).
+                        if then_gdd.get() && place_file_none && ids.is_none() {
+                            let win = parent.root().and_downcast::<gtk::Window>();
+                            crate::gdd_window::open(win.as_ref(), ctx.clone(), &g.slug);
+                        }
                         let msg = if g.place_id.is_some() && place_file_none {
                             format!(
                                 "« {} » added with its Roblox IDs, without its code: import a place file from its menu (⋯ › Edit…)",
@@ -572,11 +580,23 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
         ));
         let name = adw::EntryRow::builder().title("Name").build();
         f.group.add(&name);
+        let gdd_row = adw::SwitchRow::builder()
+            .title("Build its game design document with the AI")
+            .subtitle(
+                "Next: guided questions (typed or dictated), ideas and reviews from the AI, then a complete \
+                 document its agents read. Later from the game's menu › Game design document…",
+            )
+            .active(true)
+            .build();
+        f.group.add(&gdd_row);
+
         let (docs_group, docs) = crate::docs_group::pending();
         f.body.append(&docs_group);
         let ff = f.clone();
         let fin = finish.clone();
+        let then_gdd = then_gdd.clone();
         f.ok.connect_clicked(move |_| {
+            then_gdd.set(gdd_row.is_active());
             fin(
                 &ff,
                 name.text().to_string(),

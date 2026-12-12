@@ -1,0 +1,851 @@
+# The game design interview (docs/GDD.md in the repository explains it).
+# Every question must get an answer the user confirmed before the document is written.
+# `help` says why the question matters and what a good answer contains; the AI reads it too.
+# Ids are stable: answers are saved by id. Add questions freely; never reuse an id for another question.
+
+[[section]]
+id = "idea"
+title = "Your idea"
+title_fr = "Ton idée"
+intro = "Tell the idea as it comes, out loud if you like. The AI uses it to propose answers for every other question; you only correct and confirm them."
+intro_fr = "Raconte l'idée comme elle vient, à voix haute si tu veux. L'IA s'en sert pour proposer une réponse à toutes les autres questions ; tu n'as plus qu'à corriger et valider."
+
+[[section.question]]
+id = "idea.dump"
+text = "Tell the whole idea freely: what the player does, what is fun, games it reminds you of, anything you already picture."
+text_fr = "Raconte toute l'idée librement : ce que fait le joueur, ce qui est fun, les jeux auxquels ça te fait penser, tout ce que tu imagines déjà."
+help = "No need to be organised: talk for a few minutes. Details, doubts and contradictions are welcome, the next steps sort them out."
+help_fr = "Pas besoin d'être organisé : parle quelques minutes. Les détails, les doutes et même les contradictions sont bienvenus, la suite les trie."
+
+[[section]]
+id = "vision"
+title = "Vision"
+title_fr = "Vision"
+intro = "What the game is, for whom, and what makes it worth playing."
+intro_fr = "Ce qu'est le jeu, pour qui, et pourquoi il vaut la peine d'être joué."
+
+[[section.question]]
+id = "vision.pitch"
+text = "One-sentence pitch: what does the player do, and why is it fun?"
+text_fr = "Le pitch en une phrase : que fait le joueur, et pourquoi c'est fun ?"
+help = "Shape: a [genre] where you [main action] to [goal], with [twist]. If it needs more than a sentence, the idea is not sharp yet."
+help_fr = "Forme : un [genre] où tu [action principale] pour [objectif], avec [particularité]. S'il faut plus d'une phrase, l'idée n'est pas encore nette."
+
+[[section.question]]
+id = "vision.name"
+text = "Working title, and two or three other names."
+text_fr = "Titre de travail, et deux ou trois autres noms possibles."
+help = "Short, easy to type in the Roblox search, and saying the genre (players search \"simulator\", \"tycoon\", \"obby\"…)."
+help_fr = "Court, facile à taper dans la recherche Roblox, et qui dit le genre (les joueurs cherchent « simulator », « tycoon », « obby »…)."
+
+[[section.question]]
+id = "vision.genre"
+text = "Genre and sub-genre on Roblox (simulator, tycoon, obby, horror, roleplay, fighting, survival, tower defense…)."
+text_fr = "Genre et sous-genre sur Roblox (simulator, tycoon, obby, horreur, roleplay, combat, survie, tower defense…)."
+help = "Players compare a game with the best of its genre. Mixing genres is fine; name the main one."
+help_fr = "Les joueurs comparent un jeu aux meilleurs de son genre. Mélanger les genres est possible ; nomme le principal."
+
+[[section.question]]
+id = "vision.fantasy"
+text = "The player fantasy: who does the player get to be, what do they get to feel?"
+text_fr = "Le fantasme du joueur : qui devient-il, que ressent-il ?"
+help = "For example \"a pirate building the biggest fleet\", \"a kid escaping a monster with friends\". Every feature should feed it."
+help_fr = "Par exemple « un pirate qui bâtit la plus grande flotte », « un gamin qui fuit un monstre avec ses potes ». Chaque fonctionnalité doit le nourrir."
+
+[[section.question]]
+id = "vision.references"
+text = "Three reference games (Roblox or not): what exactly do you take from each, and what do you do differently?"
+text_fr = "Trois jeux de référence (Roblox ou pas) : que prends-tu exactement à chacun, et que fais-tu autrement ?"
+help = "Precise borrowings (\"the upgrade shop of X\", \"the round timer of Y\") are far more useful than \"like X\"."
+help_fr = "Des emprunts précis (« la boutique d'améliorations de X », « le minuteur de manche de Y ») valent bien mieux que « comme X »."
+
+[[section.question]]
+id = "vision.hook"
+text = "What is new? Why would someone play this instead of the top game of the same genre?"
+text_fr = "Qu'est-ce qui est nouveau ? Pourquoi jouer à ça plutôt qu'au meilleur jeu du même genre ?"
+help = "One clear difference a player notices in the first minute beats many small ones."
+help_fr = "Une différence claire, visible dès la première minute, vaut mieux que plein de petites."
+
+[[section.question]]
+id = "vision.pillars"
+text = "Three design pillars: the qualities every feature must serve (e.g. \"chaotic fun with friends\", \"always progressing\", \"learned in 10 seconds\")."
+text_fr = "Trois piliers de design : les qualités que chaque fonctionnalité doit servir (ex. « chaos fun entre potes », « on progresse tout le temps », « compris en 10 secondes »)."
+help = "Pillars decide what to cut: a feature that serves none of them waits."
+help_fr = "Les piliers décident de ce qu'on coupe : une fonctionnalité qui n'en sert aucun attend."
+
+[[section.question]]
+id = "vision.not"
+text = "What the game is NOT: what you refuse to do."
+text_fr = "Ce que le jeu n'est PAS : ce que tu refuses de faire."
+help = "For example \"no pay-to-win\", \"no long tutorial\", \"no PvP\". It protects the scope."
+help_fr = "Par exemple « pas de pay-to-win », « pas de long tutoriel », « pas de PvP ». Ça protège le périmètre."
+
+[[section.question]]
+id = "vision.audience"
+text = "Target players: age, casual or competitive, alone or with friends, countries and languages."
+text_fr = "Joueurs visés : âge, casual ou compétitif, seul ou entre amis, pays et langues."
+help = "Most Roblox players are young and play on phones; older audiences exist but play differently (and the maturity rating limits who sees the game)."
+help_fr = "La plupart des joueurs Roblox sont jeunes et jouent sur téléphone ; un public plus âgé existe mais joue autrement (et la classification de maturité limite qui voit le jeu)."
+
+[[section]]
+id = "core"
+title = "Core loop"
+title_fr = "Boucle de jeu"
+intro = "What the player does over and over, and why they keep doing it."
+intro_fr = "Ce que le joueur fait encore et encore, et pourquoi il continue."
+
+[[section.question]]
+id = "core.action"
+text = "The main action, second to second: what does the player physically do most of the time?"
+text_fr = "L'action principale, seconde par seconde : que fait concrètement le joueur la plupart du temps ?"
+help = "It must already be fun with no reward at all: moving, hitting, building, dodging… Say how it feels (weight, speed, feedback)."
+help_fr = "Elle doit déjà être fun sans aucune récompense : bouger, frapper, construire, esquiver… Dis comment elle se ressent (poids, vitesse, retours)."
+
+[[section.question]]
+id = "core.loop"
+text = "The core loop in three to five steps that repeat (e.g. collect → sell → upgrade → collect faster)."
+text_fr = "La boucle principale en trois à cinq étapes qui se répètent (ex. récolter → vendre → améliorer → récolter plus vite)."
+help = "Give the length of one loop in seconds or minutes."
+help_fr = "Donne la durée d'un tour de boucle en secondes ou en minutes."
+
+[[section.question]]
+id = "core.reward"
+text = "What does each loop give? How is the player stronger, richer or further after each one?"
+text_fr = "Que rapporte chaque tour de boucle ? En quoi le joueur est-il plus fort, plus riche ou plus avancé après chacun ?"
+help = "The gain must be visible on screen right away (number going up, new look, new area)."
+help_fr = "Le gain doit se voir tout de suite à l'écran (nombre qui monte, nouveau look, nouvelle zone)."
+
+[[section.question]]
+id = "core.session_goal"
+text = "A good session (15 to 30 minutes): what does the player want to reach before leaving?"
+text_fr = "Une bonne session (15 à 30 minutes) : que veut atteindre le joueur avant de partir ?"
+help = "A goal reachable in one session, announced on screen, keeps people playing longer (playtime weighs in Roblox's recommendations)."
+help_fr = "Un objectif atteignable en une session et affiché à l'écran fait jouer plus longtemps (le temps de jeu pèse dans les recommandations Roblox)."
+
+[[section.question]]
+id = "core.long_goal"
+text = "Long-term goals (weeks): what keeps someone playing after 10 hours?"
+text_fr = "Objectifs à long terme (semaines) : qu'est-ce qui fait encore jouer quelqu'un après 10 heures ?"
+help = "Collections, ranks, rare items, mastery, building something of one's own, competing…"
+help_fr = "Collections, rangs, objets rares, maîtrise, construire quelque chose à soi, compétition…"
+
+[[section.question]]
+id = "core.fail"
+text = "Challenge and failure: what can go wrong, what does the player lose, how do they recover?"
+text_fr = "Défi et échec : qu'est-ce qui peut mal tourner, que perd le joueur, comment s'en remet-il ?"
+help = "Harsh early penalties make new players leave; losses that grow with experience are easier to accept."
+help_fr = "Des pénalités dures au début font fuir les nouveaux ; des pertes qui grandissent avec l'expérience passent mieux."
+
+[[section.question]]
+id = "core.skill_luck"
+text = "Skill, luck, time or money: what mostly decides who is ahead?"
+text_fr = "Habileté, chance, temps ou argent : qu'est-ce qui décide surtout qui est devant ?"
+help = "Name the mix (e.g. 60% time, 30% skill, 10% luck). It shapes balance, monetization and who the game is for."
+help_fr = "Donne le mélange (ex. 60 % temps, 30 % habileté, 10 % chance). Ça décide de l'équilibrage, de la monétisation et du public."
+
+[[section]]
+id = "first_session"
+title = "First session"
+title_fr = "Première session"
+intro = "The first minutes decide whether a new player stays: Roblox counts players who leave right away."
+intro_fr = "Les premières minutes décident si un nouveau joueur reste : Roblox compte ceux qui repartent tout de suite."
+
+[[section.question]]
+id = "fs.spawn"
+text = "Where does a new player appear, and what do they see first?"
+text_fr = "Où apparaît un nouveau joueur, et que voit-il en premier ?"
+help = "Spawn facing the first thing to do, not a wall of signs or a menu."
+help_fr = "Le faire apparaître face à la première chose à faire, pas face à un mur de panneaux ou un menu."
+
+[[section.question]]
+id = "fs.first_action"
+text = "The first action: what does a brand-new player do in the first 10 to 30 seconds, and what do they get for it?"
+text_fr = "La première action : que fait un tout nouveau joueur dans les 10 à 30 premières secondes, et que gagne-t-il ?"
+help = "No loading menu, no text to read: one action, one reward, at once."
+help_fr = "Pas de menu, pas de texte à lire : une action, une récompense, tout de suite."
+
+[[section.question]]
+id = "fs.teach"
+text = "How are the rules taught (by doing, arrows, a guide character, prompts)? What waits until later?"
+text_fr = "Comment les règles sont-elles apprises (en jouant, flèches, personnage guide, messages) ? Qu'est-ce qui attend plus tard ?"
+help = "Teach one thing at a time, while playing. Shops, trading and settings can wait until after the first minutes."
+help_fr = "Une chose à la fois, en jouant. Boutiques, échanges et réglages peuvent attendre après les premières minutes."
+
+[[section.question]]
+id = "fs.first5"
+text = "The first five minutes, step by step."
+text_fr = "Les cinq premières minutes, étape par étape."
+help = "A list like: 0:00 spawn… 0:15 first coin… 1:00 first upgrade… 3:00 first new area…"
+help_fr = "Une liste du genre : 0:00 apparition… 0:15 première pièce… 1:00 première amélioration… 3:00 première nouvelle zone…"
+
+[[section.question]]
+id = "fs.d1_hook"
+text = "Why come back tomorrow? What is left unfinished, or what waits for the player?"
+text_fr = "Pourquoi revenir demain ? Qu'est-ce qui reste inachevé, ou qu'est-ce qui attend le joueur ?"
+help = "Players returning the next day (D1 retention) is one of the strongest signals for Roblox's recommendations."
+help_fr = "Le retour le lendemain (rétention J1) est un des signaux les plus forts pour les recommandations Roblox."
+
+[[section.question]]
+id = "fs.d7"
+text = "What visible goal or reward waits for a player who plays for a week?"
+text_fr = "Quel objectif ou quelle récompense visible attend un joueur qui joue une semaine ?"
+help = "Show it from day one (a locked zone, a rare item, a rank) so it is wanted."
+help_fr = "Montre-le dès le premier jour (zone verrouillée, objet rare, rang) pour qu'il donne envie."
+
+[[section]]
+id = "controls"
+title = "Platforms, controls, camera"
+title_fr = "Plateformes, contrôles, caméra"
+intro = "Most Roblox players are on phones: design for a touch screen first."
+intro_fr = "La plupart des joueurs Roblox sont sur téléphone : pense d'abord à l'écran tactile."
+
+[[section.question]]
+id = "ctl.platforms"
+text = "Target platforms, in order (phone, tablet, PC, console, VR)."
+text_fr = "Plateformes visées, par ordre de priorité (téléphone, tablette, PC, console, VR)."
+help = "Excluding phones excludes most players; say so explicitly if it is a choice."
+help_fr = "Exclure le téléphone exclut la majorité des joueurs ; dis-le clairement si c'est un choix."
+
+[[section.question]]
+id = "ctl.mobile"
+text = "Controls on a phone: which buttons on screen, where, and what each does."
+text_fr = "Contrôles sur téléphone : quels boutons à l'écran, où, et ce que fait chacun."
+help = "Big buttons, away from the edges, nothing that needs precise dragging unless the game is built on it."
+help_fr = "De gros boutons, loin des bords, rien qui demande de glisser précisément sauf si le jeu repose dessus."
+
+[[section.question]]
+id = "ctl.pc_console"
+text = "Controls on PC (keys, mouse) and with a gamepad."
+text_fr = "Contrôles sur PC (touches, souris) et à la manette."
+help = "List each action and its key/button."
+help_fr = "Liste chaque action et sa touche/son bouton."
+
+[[section.question]]
+id = "ctl.camera"
+text = "Camera: third person, first person, top-down, fixed? Can it zoom or lock?"
+text_fr = "Caméra : troisième personne, première personne, vue de dessus, fixe ? Peut-on zoomer ou la verrouiller ?"
+help = "The camera changes what the player can see, aim at and understand."
+help_fr = "La caméra change ce que le joueur voit, vise et comprend."
+
+[[section.question]]
+id = "ctl.movement"
+text = "Movement: walk speed, jump, sprint, climbing, swimming, vehicles… What changes from default Roblox?"
+text_fr = "Déplacements : vitesse, saut, sprint, escalade, nage, véhicules… Qu'est-ce qui change par rapport à Roblox par défaut ?"
+help = "Give numbers when you can (Roblox default: walk speed 16, jump power 50)."
+help_fr = "Donne des chiffres quand tu peux (Roblox par défaut : vitesse 16, saut 50)."
+
+[[section.question]]
+id = "ctl.avatar"
+text = "Avatars: the player's own Roblox avatar (R15 or R6, any body size?) or a set character?"
+text_fr = "Avatars : l'avatar Roblox du joueur (R15 ou R6, toutes tailles ?) ou un personnage imposé ?"
+help = "Own avatars are what players expect; fixed characters suit some genres (horror, sports) but must say why."
+help_fr = "Les joueurs s'attendent à leur avatar ; un personnage imposé convient à certains genres (horreur, sport) mais il faut une raison."
+
+[[section]]
+id = "mechanics"
+title = "Mechanics and systems"
+title_fr = "Mécaniques et systèmes"
+intro = "Every rule of the game, precise enough for someone else to build it."
+intro_fr = "Chaque règle du jeu, assez précise pour que quelqu'un d'autre la construise."
+
+[[section.question]]
+id = "mech.list"
+text = "List every mechanic and system of the game, one line each."
+text_fr = "Liste toutes les mécaniques et tous les systèmes du jeu, une ligne chacun."
+help = "Combat, building, inventory, quests, pets, shop, trading, rebirth… Anything that needs code."
+help_fr = "Combat, construction, inventaire, quêtes, familiers, boutique, échanges, renaissance… Tout ce qui demande du code."
+
+[[section.question]]
+id = "mech.main_detail"
+text = "The main mechanic in detail: rules, numbers, timings, special cases."
+text_fr = "La mécanique principale en détail : règles, chiffres, durées, cas particuliers."
+help = "For example: damage, cooldowns, ranges, what happens if two players do it at once, if a player leaves mid-way."
+help_fr = "Par exemple : dégâts, temps de recharge, portées, ce qui se passe si deux joueurs le font en même temps, si un joueur part en plein milieu."
+
+[[section.question]]
+id = "mech.secondary"
+text = "Each secondary mechanic in detail, and how it connects to the core loop."
+text_fr = "Chaque mécanique secondaire en détail, et comment elle se branche sur la boucle principale."
+help = "A mechanic that does not feed the core loop is a candidate for later."
+help_fr = "Une mécanique qui ne nourrit pas la boucle principale est candidate pour plus tard."
+
+[[section.question]]
+id = "mech.items"
+text = "Items, tools, abilities or pets: which kinds, how they are obtained, what they do, rarities."
+text_fr = "Objets, outils, capacités ou familiers : quels types, comment on les obtient, ce qu'ils font, raretés."
+help = "Give the first few of each kind with their stats, and the rule for the rest."
+help_fr = "Donne les premiers de chaque type avec leurs stats, et la règle pour les suivants."
+
+[[section.question]]
+id = "mech.enemies"
+text = "Enemies, obstacles, characters or hazards: what they are and how they behave."
+text_fr = "Ennemis, obstacles, personnages ou dangers : ce qu'ils sont et comment ils se comportent."
+help = "Write \"none\" only if the game really has none (a pure social or building game)."
+help_fr = "N'écris « aucun » que si le jeu n'en a vraiment pas (jeu purement social ou de construction)."
+
+[[section.question]]
+id = "mech.physics"
+text = "Physical interactions: what can be pushed, built, broken, carried, thrown?"
+text_fr = "Interactions physiques : que peut-on pousser, construire, casser, porter, lancer ?"
+help = "Physics is fun but costly on servers and phones: say what really needs it."
+help_fr = "La physique est fun mais coûte cher aux serveurs et aux téléphones : dis ce qui en a vraiment besoin."
+
+[[section.question]]
+id = "mech.structure"
+text = "Structure: one persistent world, rounds or matches (length, start, end), levels or stages?"
+text_fr = "Structure : un monde persistant, des manches ou parties (durée, début, fin), des niveaux ou étapes ?"
+help = "Rounds need enough players per server and a waiting area; persistent worlds need something to do alone."
+help_fr = "Les manches demandent assez de joueurs par serveur et une zone d'attente ; un monde persistant demande de quoi faire seul."
+
+[[section.question]]
+id = "mech.win"
+text = "Win, lose or completion conditions."
+text_fr = "Conditions de victoire, de défaite ou de fin."
+help = "Even endless games have local wins: a round, a boss, a zone finished."
+help_fr = "Même un jeu sans fin a des victoires locales : une manche, un boss, une zone terminée."
+
+[[section]]
+id = "progression"
+title = "Progression"
+title_fr = "Progression"
+intro = "How the player moves forward, and at what pace."
+intro_fr = "Comment le joueur avance, et à quel rythme."
+
+[[section.question]]
+id = "prog.measure"
+text = "What measures progress: level, rebirths, zones, collection, rank…?"
+text_fr = "Qu'est-ce qui mesure la progression : niveau, renaissances, zones, collection, rang… ?"
+help = "Progress the player can see at all times."
+help_fr = "Une progression que le joueur voit en permanence."
+
+[[section.question]]
+id = "prog.unlocks"
+text = "What unlocks, and when: the first ten unlocks with roughly when they happen."
+text_fr = "Ce qui se débloque, et quand : les dix premiers déblocages avec à peu près leur moment."
+help = "Something new every few minutes at first, then further apart."
+help_fr = "Quelque chose de nouveau toutes les quelques minutes au début, puis de plus en plus espacé."
+
+[[section.question]]
+id = "prog.pacing"
+text = "Pacing: time to the first upgrade, the first new area, halfway, the end (minutes or hours)."
+text_fr = "Rythme : temps jusqu'à la première amélioration, la première nouvelle zone, la moitié, la fin (minutes ou heures)."
+help = "Content that runs out in two or three hours makes players leave; say how long the launch content lasts."
+help_fr = "Un contenu épuisé en deux ou trois heures fait partir les joueurs ; dis combien de temps dure le contenu du lancement."
+
+[[section.question]]
+id = "prog.endgame"
+text = "End game: rebirth/prestige, or what happens when someone reaches the end?"
+text_fr = "Fin de jeu : renaissance/prestige, ou que se passe-t-il quand quelqu'un arrive au bout ?"
+help = "What a player who has everything still does (and wants to show)."
+help_fr = "Ce que fait encore un joueur qui a tout (et ce qu'il veut montrer)."
+
+[[section.question]]
+id = "prog.newcomers"
+text = "How do new players play alongside veterans (catch-up, separate areas, matchmaking)?"
+text_fr = "Comment les nouveaux jouent-ils à côté des anciens (rattrapage, zones séparées, matchmaking) ?"
+help = "A newcomer crushed by veterans in the first minute leaves."
+help_fr = "Un nouveau écrasé par des anciens dès la première minute repart."
+
+[[section]]
+id = "economy"
+title = "Economy"
+title_fr = "Économie"
+intro = "Currencies, what earns them and what spends them."
+intro_fr = "Les monnaies, ce qui les fait gagner et ce qui les dépense."
+
+[[section.question]]
+id = "eco.currencies"
+text = "Currencies: one name each, which are earned by playing, which are premium, what each buys."
+text_fr = "Monnaies : un seul nom chacune, lesquelles se gagnent en jouant, lesquelles sont premium, ce que chacune achète."
+help = "Fewer is clearer: one soft currency (and maybe one premium) is often enough."
+help_fr = "Moins, c'est plus clair : une monnaie de jeu (et éventuellement une premium) suffit souvent."
+
+[[section.question]]
+id = "eco.sources"
+text = "Sources: every way to earn each currency, with rough amounts per minute of play."
+text_fr = "Sources : chaque façon de gagner chaque monnaie, avec des montants approximatifs par minute de jeu."
+help = "Amounts let the AI check the pace against the prices."
+help_fr = "Les montants permettent à l'IA de vérifier le rythme face aux prix."
+
+[[section.question]]
+id = "eco.sinks"
+text = "Sinks: every way to spend, with the price of the first items and of the most expensive."
+text_fr = "Dépenses : chaque façon de dépenser, avec le prix des premiers objets et du plus cher."
+help = "A first purchase within the first minutes feels great."
+help_fr = "Un premier achat dans les premières minutes fait plaisir."
+
+[[section.question]]
+id = "eco.inflation"
+text = "What keeps the currency meaningful after 50 hours (growing costs, rebirth reset, consumables)?"
+text_fr = "Qu'est-ce qui garde de la valeur à la monnaie après 50 heures (coûts croissants, remise à zéro à la renaissance, consommables) ?"
+help = "Without sinks, players end up with millions and nothing to buy."
+help_fr = "Sans dépenses, les joueurs finissent avec des millions et plus rien à acheter."
+
+[[section.question]]
+id = "eco.trading"
+text = "Trading or gifting between players: allowed? What, and how are scams and duplication prevented?"
+text_fr = "Échanges ou cadeaux entre joueurs : autorisés ? Quoi, et comment empêcher arnaques et duplication ?"
+help = "Trading drives social play and value but needs a safe, server-checked trade window."
+help_fr = "Les échanges créent du social et de la valeur mais demandent une fenêtre d'échange sûre, vérifiée par le serveur."
+
+[[section]]
+id = "monetization"
+title = "Monetization"
+title_fr = "Monétisation"
+intro = "What players can buy with Robux, at what price, and how free players stay happy."
+intro_fr = "Ce que les joueurs peuvent acheter en Robux, à quel prix, et comment les joueurs gratuits restent contents."
+
+[[section.question]]
+id = "mon.passes"
+text = "Game passes (bought once): which ones, price in Robux, what each gives."
+text_fr = "Game passes (achetés une fois) : lesquels, prix en Robux, ce que donne chacun."
+help = "Common ones: 2× currency, VIP area, extra slots, cosmetics. Several prices from small to large."
+help_fr = "Classiques : monnaie ×2, zone VIP, emplacements en plus, cosmétiques. Plusieurs prix, du petit au gros."
+
+[[section.question]]
+id = "mon.products"
+text = "Developer products (bought again and again): which ones, price, what each gives."
+text_fr = "Developer products (achetables plusieurs fois) : lesquels, prix, ce que donne chacun."
+help = "Currency packs, boosts, revives, spins…"
+help_fr = "Packs de monnaie, boosts, réanimations, tirages…"
+
+[[section.question]]
+id = "mon.other"
+text = "Subscriptions, private servers, Premium benefits, paid access: which ones and at what price?"
+text_fr = "Abonnements, serveurs privés, avantages Premium, accès payant : lesquels et à quel prix ?"
+help = "Roblox also pays creators for the playtime of Premium members: playtime itself earns."
+help_fr = "Roblox paie aussi les créateurs pour le temps de jeu des membres Premium : le temps de jeu rapporte lui-même."
+
+[[section.question]]
+id = "mon.fairness"
+text = "Pay-to-win: what can money buy that free players cannot get? How do free players stay happy?"
+text_fr = "Pay-to-win : qu'est-ce que l'argent achète qu'un joueur gratuit ne peut pas avoir ? Comment les joueurs gratuits restent-ils contents ?"
+help = "Speed and looks are usually accepted; exclusive power against other players makes most players leave."
+help_fr = "La vitesse et l'apparence passent en général ; une puissance exclusive contre les autres joueurs fait partir la plupart."
+
+[[section.question]]
+id = "mon.moments"
+text = "When and where are purchases offered (shop, after a failure, at a milestone)? What is never interrupted by an offer?"
+text_fr = "Quand et où les achats sont-ils proposés (boutique, après un échec, à une étape clé) ? Qu'est-ce qui n'est jamais interrompu par une offre ?"
+help = "Pop-ups in the first five minutes hurt retention."
+help_fr = "Les fenêtres d'achat dans les cinq premières minutes nuisent à la rétention."
+
+[[section.question]]
+id = "mon.ads"
+text = "Ads: rewarded video ads, in-world ads, brand partnerships? Yes or no, and where."
+text_fr = "Publicités : vidéos récompensées, publicités dans le décor, partenariats de marque ? Oui ou non, et où."
+help = "Rewarded ads let non-payers get boosts; they have audience restrictions."
+help_fr = "Les pubs récompensées donnent des boosts aux non-payeurs ; elles ont des restrictions de public."
+
+[[section]]
+id = "social"
+title = "Multiplayer and social"
+title_fr = "Multijoueur et social"
+intro = "Roblox is social first: friends bring friends."
+intro_fr = "Roblox est social avant tout : les amis amènent leurs amis."
+
+[[section.question]]
+id = "soc.server"
+text = "Players per server, and why that number."
+text_fr = "Joueurs par serveur, et pourquoi ce nombre."
+help = "Too few and the world feels empty; too many and phones and servers struggle."
+help_fr = "Trop peu et le monde paraît vide ; trop et les téléphones et serveurs souffrent."
+
+[[section.question]]
+id = "soc.interaction"
+text = "How players interact: co-op, PvP, trading, racing on leaderboards, just seeing each other?"
+text_fr = "Comment les joueurs interagissent : coopération, PvP, échanges, course au classement, juste se croiser ?"
+help = "Social contact in the first session raises retention."
+help_fr = "Du contact social dès la première session améliore la rétention."
+
+[[section.question]]
+id = "soc.friends"
+text = "What is better with friends? Is there a reward for inviting or playing with friends?"
+text_fr = "Qu'est-ce qui est mieux entre amis ? Y a-t-il une récompense pour inviter ou jouer avec des amis ?"
+help = "Friend invites are free acquisition."
+help_fr = "Les invitations d'amis sont de l'acquisition gratuite."
+
+[[section.question]]
+id = "soc.groups"
+text = "Teams, parties, clans or guilds?"
+text_fr = "Équipes, groupes, clans ou guildes ?"
+help = "Say how they form, their size and what they share."
+help_fr = "Dis comment ils se forment, leur taille et ce qu'ils partagent."
+
+[[section.question]]
+id = "soc.showoff"
+text = "How do players show their progress (titles, auras, pets, leaderboards, bases)?"
+text_fr = "Comment les joueurs montrent-ils leur progression (titres, auras, familiers, classements, bases) ?"
+help = "Visible status makes newcomers want it."
+help_fr = "Un statut visible donne envie aux nouveaux."
+
+[[section.question]]
+id = "soc.safety"
+text = "Chat and safety: text or voice chat, griefing and harassment, AFK players."
+text_fr = "Chat et sécurité : chat texte ou vocal, nuisances et harcèlement, joueurs AFK."
+help = "What a player can do to another player who annoys them, and what the game prevents."
+help_fr = "Ce qu'un joueur peut faire face à un autre qui l'embête, et ce que le jeu empêche."
+
+[[section]]
+id = "world"
+title = "World and levels"
+title_fr = "Monde et niveaux"
+intro = "Where the game happens and how players find their way."
+intro_fr = "Où se passe le jeu et comment les joueurs s'y retrouvent."
+
+[[section.question]]
+id = "world.setting"
+text = "Setting: where and when does the game take place?"
+text_fr = "Univers : où et quand se passe le jeu ?"
+help = "A place players recognise at a glance helps the icon and the thumbnails."
+help_fr = "Un lieu reconnaissable d'un coup d'œil aide l'icône et les miniatures."
+
+[[section.question]]
+id = "world.layout"
+text = "World layout: hub, zones, biomes or levels, how they connect, how big each is."
+text_fr = "Plan du monde : hub, zones, biomes ou niveaux, comment ils se relient, leur taille."
+help = "A rough map in words (\"hub in the middle, four zones around it, each 30 seconds' walk\") is enough."
+help_fr = "Une carte grossière en mots (« hub au centre, quatre zones autour, chacune à 30 secondes de marche ») suffit."
+
+[[section.question]]
+id = "world.zones"
+text = "Zones or levels at launch: name, theme, what unlocks it, what is new there."
+text_fr = "Zones ou niveaux au lancement : nom, thème, ce qui la débloque, ce qu'on y trouve de nouveau."
+help = "One line per zone."
+help_fr = "Une ligne par zone."
+
+[[section.question]]
+id = "world.guidance"
+text = "How do players find their way: landmarks, paths, lights, signs, arrows?"
+text_fr = "Comment les joueurs s'orientent : repères, chemins, lumières, panneaux, flèches ?"
+help = "Tall, distinct landmarks and paths read better than text, especially on phones."
+help_fr = "Des repères hauts et distincts et des chemins se lisent mieux que du texte, surtout sur téléphone."
+
+[[section.question]]
+id = "world.content"
+text = "Amount of content at launch: how many items, enemies, zones, quests… enough for how many hours?"
+text_fr = "Quantité de contenu au lancement : combien d'objets, d'ennemis, de zones, de quêtes… pour combien d'heures ?"
+help = "Check it against the pacing you gave."
+help_fr = "À comparer avec le rythme de progression donné plus haut."
+
+[[section.question]]
+id = "world.social_spaces"
+text = "Social spaces: where do players gather, show off and trade?"
+text_fr = "Espaces sociaux : où les joueurs se retrouvent, frimen et échangent-ils ?"
+help = "Usually near the spawn or the hub, where everyone passes."
+help_fr = "En général près de l'apparition ou du hub, là où tout le monde passe."
+
+[[section]]
+id = "story"
+title = "Story, characters, tone"
+title_fr = "Histoire, personnages, ton"
+intro = "Even a game without a story has a tone."
+intro_fr = "Même un jeu sans histoire a un ton."
+
+[[section.question]]
+id = "story.tone"
+text = "Tone: funny, scary, epic, cute, chill…?"
+text_fr = "Ton : drôle, flippant, épique, mignon, détente… ?"
+help = "One or two words that guide art, sound and writing."
+help_fr = "Un ou deux mots qui guident le visuel, le son et les textes."
+
+[[section.question]]
+id = "story.lore"
+text = "Story or background (even minimal): what happened, is there an ending?"
+text_fr = "Histoire ou contexte (même minimal) : que s'est-il passé, y a-t-il une fin ?"
+help = "Write \"no story\" only if the game truly needs none; a two-line background still helps names and visuals."
+help_fr = "N'écris « pas d'histoire » que si le jeu n'en a vraiment pas besoin ; deux lignes de contexte aident déjà les noms et le visuel."
+
+[[section.question]]
+id = "story.characters"
+text = "Characters and NPCs: name, role, personality, look."
+text_fr = "Personnages et PNJ : nom, rôle, personnalité, apparence."
+help = "Including the guide, the shopkeeper, bosses, the mascot."
+help_fr = "Y compris le guide, le marchand, les boss, la mascotte."
+
+[[section.question]]
+id = "story.delivery"
+text = "How is the story told without slowing play (scenery, short lines, quests, signs)?"
+text_fr = "Comment l'histoire est-elle racontée sans ralentir le jeu (décor, répliques courtes, quêtes, panneaux) ?"
+help = "Players skip long text and cutscenes, especially in the first session."
+help_fr = "Les joueurs zappent les longs textes et cinématiques, surtout à la première session."
+
+[[section]]
+id = "art"
+title = "Art direction"
+title_fr = "Direction artistique"
+intro = "How the game looks and feels."
+intro_fr = "L'apparence et le ressenti du jeu."
+
+[[section.question]]
+id = "art.style"
+text = "Visual style (realistic, low-poly, cartoon, painted, voxel…), with references."
+text_fr = "Style visuel (réaliste, low-poly, cartoon, peint, voxel…), avec des références."
+help = "Name games or pictures the agents can look up."
+help_fr = "Cite des jeux ou des images que les agents peuvent retrouver."
+
+[[section.question]]
+id = "art.palette"
+text = "Colours and lighting: palette, time of day, atmosphere."
+text_fr = "Couleurs et lumière : palette, moment de la journée, ambiance."
+help = "Give each zone its own colour identity if there are zones."
+help_fr = "Donne à chaque zone son identité de couleur s'il y a des zones."
+
+[[section.question]]
+id = "art.ui_style"
+text = "Interface style: shapes, colours, fonts, icons."
+text_fr = "Style de l'interface : formes, couleurs, polices, icônes."
+help = "Rounded and colourful or flat and dark… consistent everywhere."
+help_fr = "Arrondi et coloré, ou plat et sombre… cohérent partout."
+
+[[section.question]]
+id = "art.feedback"
+text = "Effects and \"juice\": what feedback when the player hits, collects, levels up, buys?"
+text_fr = "Effets et « juice » : quels retours quand le joueur frappe, ramasse, monte de niveau, achète ?"
+help = "Particles, sounds, screen shake, numbers popping, camera… per event."
+help_fr = "Particules, sons, tremblement d'écran, chiffres qui sautent, caméra… par événement."
+
+[[section]]
+id = "audio"
+title = "Sound and music"
+title_fr = "Son et musique"
+intro = "Sound makes actions feel good and sets the mood."
+intro_fr = "Le son rend les actions agréables et pose l'ambiance."
+
+[[section.question]]
+id = "audio.music"
+text = "Music: mood per zone or moment, looping or changing with the action."
+text_fr = "Musique : ambiance par zone ou par moment, en boucle ou qui suit l'action."
+help = "Say also whether players can turn it off (they should)."
+help_fr = "Dis aussi si les joueurs peuvent la couper (ils devraient pouvoir)."
+
+[[section.question]]
+id = "audio.sfx"
+text = "The ten most important sound effects."
+text_fr = "Les dix effets sonores les plus importants."
+help = "The sounds of the core loop come first: they are heard thousands of times."
+help_fr = "Les sons de la boucle principale d'abord : on les entend des milliers de fois."
+
+[[section.question]]
+id = "audio.voice"
+text = "Voices: narrator, character lines, or none?"
+text_fr = "Voix : narrateur, répliques de personnages, ou aucune ?"
+help = "Voices need translations if the game targets several languages."
+help_fr = "Les voix demandent des traductions si le jeu vise plusieurs langues."
+
+[[section]]
+id = "ui"
+title = "Interface (UI/UX)"
+title_fr = "Interface (UI/UX)"
+intro = "What is on screen, and how the player reaches everything."
+intro_fr = "Ce qui est à l'écran, et comment le joueur accède à tout."
+
+[[section.question]]
+id = "ui.hud"
+text = "HUD: what is always on screen (currency, goal, progress, buttons) and where?"
+text_fr = "HUD : ce qui est toujours à l'écran (monnaie, objectif, progression, boutons) et où ?"
+help = "Current goal, currency and next reward visible during play; keep thumbs' areas clear on phones."
+help_fr = "Objectif actuel, monnaie et prochaine récompense visibles en jouant ; libère les zones des pouces sur téléphone."
+
+[[section.question]]
+id = "ui.menus"
+text = "Menus: list each one (shop, inventory, quests, settings…) and what it contains."
+text_fr = "Menus : liste chacun (boutique, inventaire, quêtes, réglages…) et ce qu'il contient."
+help = "As few as possible in the first session."
+help_fr = "Le moins possible pendant la première session."
+
+[[section.question]]
+id = "ui.notifications"
+text = "How are rewards, unlocks and errors shown?"
+text_fr = "Comment sont montrés les récompenses, les déblocages et les erreurs ?"
+help = "Loud enough to notice, short enough not to stop the action."
+help_fr = "Assez visible pour être remarqué, assez court pour ne pas couper l'action."
+
+[[section.question]]
+id = "ui.accessibility"
+text = "Readability and accessibility: text size on phones, colour-blind-safe colours, languages."
+text_fr = "Lisibilité et accessibilité : taille du texte sur téléphone, couleurs lisibles par les daltoniens, langues."
+help = "Roblox can translate text automatically; say which languages matter."
+help_fr = "Roblox peut traduire les textes automatiquement ; dis quelles langues comptent."
+
+[[section]]
+id = "retention"
+title = "Retention and live updates"
+title_fr = "Rétention et mises à jour"
+intro = "Why players come back, and what keeps the game alive after launch."
+intro_fr = "Pourquoi les joueurs reviennent, et ce qui fait vivre le jeu après le lancement."
+
+[[section.question]]
+id = "ret.daily"
+text = "Daily and recurring rewards: login rewards, streaks, daily or weekly quests, timed chests?"
+text_fr = "Récompenses quotidiennes et récurrentes : connexion, séries, quêtes du jour ou de la semaine, coffres à minuterie ?"
+help = "Give what each one rewards."
+help_fr = "Dis ce que rapporte chacune."
+
+[[section.question]]
+id = "ret.events"
+text = "Events: limited-time events, seasons, live admin events. How often, what is in them?"
+text_fr = "Événements : temporaires, saisons, événements en direct. À quelle fréquence, avec quoi dedans ?"
+help = "Events bring players back and give a reason to update."
+help_fr = "Les événements font revenir les joueurs et donnent une raison de mettre à jour."
+
+[[section.question]]
+id = "ret.updates"
+text = "Update rhythm after launch, and what a typical update adds."
+text_fr = "Rythme des mises à jour après le lancement, et ce qu'apporte une mise à jour typique."
+help = "Be realistic for the time you have."
+help_fr = "Sois réaliste par rapport au temps dont tu disposes."
+
+[[section.question]]
+id = "ret.community"
+text = "Codes, group rewards, like and favourite goals, community (Discord, group)?"
+text_fr = "Codes, récompenses de groupe, objectifs de likes et favoris, communauté (Discord, groupe) ?"
+help = "Common on Roblox; say which ones you want."
+help_fr = "Courant sur Roblox ; dis lesquels tu veux."
+
+[[section.question]]
+id = "ret.reminders"
+text = "Reminders players opt into (experience notifications): what would bring them back?"
+text_fr = "Rappels acceptés par les joueurs (notifications d'expérience) : qu'est-ce qui les ferait revenir ?"
+help = "For example \"your crops are ready\", \"the event starts in 1 hour\"."
+help_fr = "Par exemple « tes récoltes sont prêtes », « l'événement commence dans 1 heure »."
+
+[[section]]
+id = "discovery"
+title = "Roblox page and discovery"
+title_fr = "Page Roblox et découverte"
+intro = "How players find the game and decide to click on it."
+intro_fr = "Comment les joueurs trouvent le jeu et décident de cliquer dessus."
+
+[[section.question]]
+id = "disc.icon"
+text = "Icon idea: what is on it so that someone scrolling understands the game in one second?"
+text_fr = "Idée d'icône : qu'y a-t-il dessus pour qu'en faisant défiler on comprenne le jeu en une seconde ?"
+help = "The click rate of the icon decides how often Roblox keeps showing the game."
+help_fr = "Le taux de clic de l'icône décide combien Roblox continue de montrer le jeu."
+
+[[section.question]]
+id = "disc.thumbnails"
+text = "Thumbnails: three scene ideas."
+text_fr = "Miniatures : trois idées de scènes."
+help = "Show the action and the fantasy, not the menu."
+help_fr = "Montre l'action et le fantasme, pas le menu."
+
+[[section.question]]
+id = "disc.description"
+text = "Description and search words: what will people type to find it?"
+text_fr = "Description et mots de recherche : que taperont les gens pour le trouver ?"
+help = "The first line of the description is what most people read."
+help_fr = "La première ligne de la description est celle que la plupart lisent."
+
+[[section.question]]
+id = "disc.maturity"
+text = "Maturity: violence, blood, fear, crude humour…? Expected content rating."
+text_fr = "Maturité : violence, sang, peur, humour grossier… ? Classification attendue."
+help = "Roblox's content questionnaire sets who can see and play the game."
+help_fr = "Le questionnaire de contenu Roblox décide qui peut voir et jouer au jeu."
+
+[[section.question]]
+id = "disc.badges"
+text = "Badges: which achievements?"
+text_fr = "Badges : quels succès ?"
+help = "A welcome badge, milestones, secrets."
+help_fr = "Un badge de bienvenue, des étapes, des secrets."
+
+[[section.question]]
+id = "disc.targets"
+text = "Target numbers for the launch: next-day return (D1), one-week return (D7), average session, share of payers."
+text_fr = "Objectifs chiffrés au lancement : retour le lendemain (J1), retour à une semaine (J7), durée moyenne de session, part de payeurs."
+help = "Ask the AI for realistic numbers for the genre. RoVibe's Stats page measures them after launch."
+help_fr = "Demande à l'IA des chiffres réalistes pour le genre. La page Stats de RoVibe les mesure après le lancement."
+
+[[section]]
+id = "tech"
+title = "Technical"
+title_fr = "Technique"
+intro = "What the agents must get right under the hood."
+intro_fr = "Ce que les agents doivent réussir sous le capot."
+
+[[section.question]]
+id = "tech.data"
+text = "What is saved for each player, and what happens if saving or loading fails?"
+text_fr = "Qu'est-ce qui est sauvegardé pour chaque joueur, et que se passe-t-il si la sauvegarde ou le chargement échoue ?"
+help = "Lost progress is the fastest way to lose a player."
+help_fr = "Perdre sa progression est le moyen le plus rapide de perdre un joueur."
+
+[[section.question]]
+id = "tech.authority"
+text = "What must the server check so nobody can cheat (currency, purchases, damage, speed, cooldowns)?"
+text_fr = "Que doit vérifier le serveur pour que personne ne triche (monnaie, achats, dégâts, vitesse, recharges) ?"
+help = "Anything valuable is decided by the server, never by the player's device."
+help_fr = "Tout ce qui a de la valeur est décidé par le serveur, jamais par l'appareil du joueur."
+
+[[section.question]]
+id = "tech.performance"
+text = "Performance on cheap phones: limits on parts, effects, characters; is the world streamed?"
+text_fr = "Performances sur les téléphones modestes : limites de pièces, d'effets, de personnages ; le monde est-il chargé au fur et à mesure (streaming) ?"
+help = "Many players have low-end devices; lag makes them leave."
+help_fr = "Beaucoup de joueurs ont des appareils modestes ; le lag les fait partir."
+
+[[section.question]]
+id = "tech.analytics"
+text = "What to measure: the steps of the first session (funnel), money earned and spent, key events."
+text_fr = "Que mesurer : les étapes de la première session (funnel), la monnaie gagnée et dépensée, les événements clés."
+help = "The game's Stats module in RoVibe records these; list the steps so agents add them."
+help_fr = "Le module Stats du jeu dans RoVibe les enregistre ; liste les étapes pour que les agents les ajoutent."
+
+[[section.question]]
+id = "tech.admin"
+text = "Admin and test tools: give items, teleport, reset a player, start an event…?"
+text_fr = "Outils d'admin et de test : donner des objets, se téléporter, réinitialiser un joueur, lancer un événement… ?"
+help = "They save hours of testing."
+help_fr = "Ils font gagner des heures de test."
+
+[[section]]
+id = "scope"
+title = "Scope and plan"
+title_fr = "Périmètre et plan"
+intro = "What gets built first, and what waits."
+intro_fr = "Ce qui se construit d'abord, et ce qui attend."
+
+[[section.question]]
+id = "scope.mvp"
+text = "The smallest playable version: the minimum needed to find out whether the core loop is fun."
+text_fr = "La plus petite version jouable : le minimum pour savoir si la boucle principale est fun."
+help = "Often buildable in days, with placeholder art."
+help_fr = "Souvent faisable en quelques jours, avec des visuels provisoires."
+
+[[section.question]]
+id = "scope.launch"
+text = "The launch version: what must be in it, and what can wait."
+text_fr = "La version de lancement : ce qui doit y être, et ce qui peut attendre."
+help = "Launch content must last long enough for D1 and D7 (see pacing)."
+help_fr = "Le contenu du lancement doit tenir assez longtemps pour J1 et J7 (voir le rythme)."
+
+[[section.question]]
+id = "scope.later"
+text = "After launch: ideas for later updates, in order."
+text_fr = "Après le lancement : idées pour les mises à jour suivantes, dans l'ordre."
+help = "Ordered by what they bring to retention or revenue."
+help_fr = "Classées selon ce qu'elles apportent en rétention ou en revenus."
+
+[[section.question]]
+id = "scope.time"
+text = "Your time: hours per week, and a target launch date."
+text_fr = "Ton temps : heures par semaine, et une date de lancement visée."
+help = "It decides how big the launch version can be."
+help_fr = "Ça décide de la taille possible de la version de lancement."
+
+[[section.question]]
+id = "scope.risks"
+text = "Biggest risks (not fun, too hard to build, too much competition…) and how to test each early."
+text_fr = "Les plus gros risques (pas fun, trop dur à construire, trop de concurrence…) et comment tester chacun tôt."
+help = "Test the riskiest idea first, with the smallest build."
+help_fr = "Teste l'idée la plus risquée en premier, avec la plus petite version."
+
+[[section.question]]
+id = "scope.cut"
+text = "If you had to cut half, what stays?"
+text_fr = "Si tu devais couper la moitié, qu'est-ce qui reste ?"
+help = "The answer is the heart of the game."
+help_fr = "La réponse, c'est le cœur du jeu."

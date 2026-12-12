@@ -19,7 +19,7 @@ struct State {
 
 /// Installs the key handler on `window` when push-to-talk is on. `put` receives the text.
 pub fn install(
-    window: &adw::ApplicationWindow,
+    window: &impl IsA<gtk::Widget>,
     ctx: Shared,
     status: gtk::Label,
     put: Rc<dyn Fn(&str)>,

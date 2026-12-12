@@ -113,7 +113,7 @@ fn walk(root: &Path, d: &Path, depth: usize, out: &mut Vec<Doc>) {
 }
 
 /// `name.ext`, then `name (2).ext`, `name (3).ext`… the first that does not exist in `dir`.
-fn free_name(dir: &Path, file_name: &str) -> PathBuf {
+pub fn free_name(dir: &Path, file_name: &str) -> PathBuf {
     let first = dir.join(file_name);
     if !first.exists() {
         return first;

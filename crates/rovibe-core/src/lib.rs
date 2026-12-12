@@ -15,6 +15,7 @@ pub mod discord;
 pub mod docs;
 pub mod drift;
 pub mod games;
+pub mod gdd;
 pub mod instrument;
 pub mod journal;
 pub mod langsetup;
