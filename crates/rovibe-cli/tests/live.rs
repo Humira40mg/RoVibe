@@ -131,12 +131,22 @@ fn fake_roblox(state: Arc<Mutex<Fake>>) -> String {
                         (200, json!({}))
                     }
                     ("GET", "data-stores/RoVibeLive/entries") => {
+                        // Like Roblox: without a scope, ids come as `global/<key>` (no URL takes them).
+                        let e: Vec<Value> = st
+                            .store
+                            .iter()
+                            .map(|(id, _)| json!({"id": format!("global/{id}")}))
+                            .collect();
+                        (200, json!({"dataStoreEntries": e}))
+                    }
+                    ("GET", "data-stores/RoVibeLive/scopes/global/entries") => {
                         // One entry a page (Roblox may send fewer than asked), with base64-like tokens
                         // that only read right when percent-encoded.
                         let from = match param("pageToken") {
                             None => Some(0),
                             Some(t) => percent_decode(&t)
-                                .strip_prefix("pg+/")
+                                .split_once("#global/pg+/")
+                                .map(|x| x.1)
                                 .and_then(|x| x.strip_suffix("=="))
                                 .and_then(|n| n.parse::<usize>().ok()),
                         };
@@ -150,7 +160,7 @@ fn fake_roblox(state: Arc<Mutex<Fake>>) -> String {
                                     .map(|(id, _)| json!({"id": id}))
                                     .collect();
                                 let next = if i + 1 < st.store.len() {
-                                    format!("pg+/{}==", i + 1)
+                                    format!("{}#global/pg+/{}==", i + 1, i + 1)
                                 } else {
                                     String::new()
                                 };

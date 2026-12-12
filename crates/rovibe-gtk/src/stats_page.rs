@@ -77,10 +77,18 @@ pub struct StatsPage {
     live_record_at: Cell<i64>,
     live_error: RefCell<Option<String>>,
     live_next: Cell<i64>,
+    /// Days the Live section shows: 1 (today) or 7.
+    live_days: Cell<u32>,
+    /// Starts an agent on a game with a task (the app's « + Agent »).
+    ask_agent: Rc<dyn Fn(String, String)>,
 }
 
 impl StatsPage {
-    pub fn new(ctx: Shared, toast: Rc<dyn Fn(&str)>) -> Rc<StatsPage> {
+    pub fn new(
+        ctx: Shared,
+        toast: Rc<dyn Fn(&str)>,
+        ask_agent: Rc<dyn Fn(String, String)>,
+    ) -> Rc<StatsPage> {
         let game_model = gtk::StringList::new(&[tr!("All games")]);
         let game = gtk::DropDown::builder().model(&game_model).build();
         let period = gtk::DropDown::from_strings(&PERIODS.map(|p| rovibe_core::i18n::tr(p.1)));
@@ -165,6 +173,17 @@ impl StatsPage {
             live_record_at: Cell::new(0),
             live_error: RefCell::new(None),
             live_next: Cell::new(0),
+            // For screenshots: ROVIBE_LIVE_DAYS=7 opens the Live section on the last 7 days.
+            live_days: Cell::new(
+                match std::env::var("ROVIBE_LIVE_DAYS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                {
+                    Some(7) => 7,
+                    _ => 1,
+                },
+            ),
+            ask_agent,
         });
         // Live stats: read the games' queues while the window is open, whatever page is shown.
         let weak = Rc::downgrade(&page);
@@ -1045,10 +1064,57 @@ impl StatsPage {
         state.set_text(&text);
         state.set_tooltip_text(Some(&text));
         head.append(&state);
+        // Today or the last 7 days.
+        let days = self.live_days.get();
+        let today_btn = gtk::ToggleButton::with_label(tr!("Today"));
+        let week_btn = gtk::ToggleButton::with_label(tr!("7 days"));
+        week_btn.set_group(Some(&today_btn));
+        if days == 1 {
+            today_btn.set_active(true);
+        } else {
+            week_btn.set_active(true);
+        }
+        for (b, n) in [(&today_btn, 1u32), (&week_btn, 7u32)] {
+            let me = self.clone();
+            b.connect_toggled(move |b| {
+                if b.is_active() && me.live_days.get() != n {
+                    me.live_days.set(n);
+                    me.refresh_live();
+                }
+            });
+        }
+        let switch = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        switch.add_css_class("linked");
+        switch.append(&today_btn);
+        switch.append(&week_btn);
+        head.append(&switch);
+        let ask = gtk::Button::with_label(tr!("Ask an agent to analyse…"));
+        ask.set_tooltip_text(Some(tr!(
+            "Starts an agent on this game that reads its live stats (7 days and today), Roblox's analytics and the \
+             game's design documents, explains what holds the game back in Roblox's recommendations and proposes \
+             the best improvements. It changes nothing until you choose."
+        )));
+        {
+            let me = self.clone();
+            let slug = g.slug.clone();
+            ask.connect_clicked(move |_| {
+                let lang = rovibe_core::gdd::language_name(rovibe_core::i18n::language());
+                (me.ask_agent)(slug.clone(), live::analysis_task(7, lang));
+            });
+        }
+        head.append(&ask);
         bx.append(&head);
         let Some(s) = snap.filter(|s| s.since.is_some()) else {
             return;
         };
+        if days > 1 {
+            let p = live::period(&self.ctx.borrow().db, g.id, t, days);
+            match p {
+                Ok(p) => self.live_period(&bx, g.id, &p),
+                Err(e) => bx.append(&gtk::Label::new(Some(&e.to_string()))),
+            }
+            return;
+        }
         let pct = |r: Option<f64>| {
             r.map(|x| format!("{:.1} %", x * 100.0))
                 .unwrap_or_else(|| "–".into())
@@ -1062,7 +1128,7 @@ impl StatsPage {
         };
         let grades = live::grades(&s);
         // (label, value, under it, help, graded key)
-        let tiles: Vec<(&str, String, String, &str, Option<&str>)> = vec![
+        let tiles: Vec<LiveTile> = vec![
             (
                 tr!("Online now"),
                 s.online.to_string(),
@@ -1162,53 +1228,7 @@ impl StatsPage {
                 Some("d7"),
             ),
         ];
-        let flow = gtk::FlowBox::new();
-        flow.set_selection_mode(gtk::SelectionMode::None);
-        flow.set_max_children_per_line(4);
-        flow.set_min_children_per_line(3);
-        flow.set_column_spacing(12);
-        flow.set_row_spacing(12);
-        flow.set_homogeneous(true);
-        for (label, value, sub, help, key) in tiles {
-            let card = gtk::Box::new(gtk::Orientation::Vertical, 2);
-            card.add_css_class("card");
-            card.add_css_class("rv-tile");
-            let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            let l = gtk::Label::new(Some(label));
-            l.add_css_class("dim-label");
-            l.set_xalign(0.0);
-            l.set_hexpand(true);
-            top.append(&l);
-            let graded = key.and_then(|k| grades.iter().find(|g| g.key == k));
-            let mut tip = help.to_string();
-            if let Some(gr) = graded {
-                match gr.grade {
-                    Some(grade) => {
-                        let class = format!("rv-grade-{}", grade.key());
-                        card.add_css_class(&class);
-                        let badge = gtk::Label::new(Some(rovibe_core::i18n::tr(grade.label())));
-                        badge.add_css_class("rv-grade-badge");
-                        badge.add_css_class(&class);
-                        top.append(&badge);
-                        tip.push_str(&tr!("\n\nFor Roblox's recommendations: {v1} ({basis}), compared with other Roblox games.", v1 = rovibe_core::i18n::tr(grade.label()).to_lowercase(), basis = gr.basis));
-                    }
-                    None => tip.push_str(&tr!("\n\nNot graded yet: {basis}.", basis = gr.basis)),
-                }
-            }
-            let v = gtk::Label::new(Some(&value));
-            v.add_css_class("title-1");
-            v.set_xalign(0.0);
-            let d = gtk::Label::new(Some(&sub));
-            d.add_css_class("caption");
-            d.add_css_class("dim-label");
-            d.set_xalign(0.0);
-            d.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            card.append(&top);
-            card.append(&v);
-            card.append(&d);
-            card.set_tooltip_text(Some(&tip));
-            flow.insert(&card, -1);
-        }
+        let flow = live_tiles(tiles, &grades);
         bx.append(&flow);
 
         // Players online, last hour.
@@ -1639,5 +1659,312 @@ impl StatsPage {
             }
         });
         d.present(Some(&self.root));
+    }
+}
+
+/// (label, value, under it, help, graded key) of a Live tile.
+type LiveTile<'a> = (&'a str, String, String, &'a str, Option<&'a str>);
+
+/// The Live tiles, coloured by their grade for Roblox's recommendations.
+fn live_tiles(tiles: Vec<LiveTile>, grades: &[live::Graded]) -> gtk::FlowBox {
+    let flow = gtk::FlowBox::new();
+    flow.set_selection_mode(gtk::SelectionMode::None);
+    flow.set_max_children_per_line(4);
+    flow.set_min_children_per_line(3);
+    flow.set_column_spacing(12);
+    flow.set_row_spacing(12);
+    flow.set_homogeneous(true);
+    for (label, value, sub, help, key) in tiles {
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        card.add_css_class("card");
+        card.add_css_class("rv-tile");
+        let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let l = gtk::Label::new(Some(label));
+        l.add_css_class("dim-label");
+        l.set_xalign(0.0);
+        l.set_hexpand(true);
+        top.append(&l);
+        let graded = key.and_then(|k| grades.iter().find(|g| g.key == k));
+        let mut tip = help.to_string();
+        if let Some(gr) = graded {
+            match gr.grade {
+                Some(grade) => {
+                    let class = format!("rv-grade-{}", grade.key());
+                    card.add_css_class(&class);
+                    let badge = gtk::Label::new(Some(rovibe_core::i18n::tr(grade.label())));
+                    badge.add_css_class("rv-grade-badge");
+                    badge.add_css_class(&class);
+                    top.append(&badge);
+                    tip.push_str(&tr!("\n\nFor Roblox's recommendations: {v1} ({basis}), compared with other Roblox games.", v1 = rovibe_core::i18n::tr(grade.label()).to_lowercase(), basis = gr.basis));
+                }
+                None => tip.push_str(&tr!("\n\nNot graded yet: {basis}.", basis = gr.basis)),
+            }
+        }
+        let v = gtk::Label::new(Some(&value));
+        v.add_css_class("title-1");
+        v.set_xalign(0.0);
+        let d = gtk::Label::new(Some(&sub));
+        d.add_css_class("caption");
+        d.add_css_class("dim-label");
+        d.set_xalign(0.0);
+        d.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        card.append(&top);
+        card.append(&v);
+        card.append(&d);
+        card.set_tooltip_text(Some(&tip));
+        flow.insert(&card, -1);
+    }
+    flow
+}
+
+impl StatsPage {
+    /// The Live section over the last days: tiles, one row per day, players online, and the period's
+    /// funnels, events and currencies.
+    fn live_period(self: &Rc<Self>, bx: &gtk::Box, game_id: i64, p: &live::Period) {
+        let pct = |r: Option<f64>| {
+            r.map(|x| format!("{:.1} %", x * 100.0))
+                .unwrap_or_else(|| "–".into())
+        };
+        let ret = |r: &live::Retention| {
+            if r.cohort == 0 {
+                "–".to_string()
+            } else {
+                pct(r.rate)
+            }
+        };
+        let tot = &p.total;
+        let grades = live::grades_over(&p.as_snapshot(), Some(p.days));
+        let tiles: Vec<LiveTile> = vec![
+            (
+                tr!("Players"),
+                tot.players.to_string(),
+                tr!(
+                    "{new} new · {sessions} sessions",
+                    new = tot.new_players,
+                    sessions = tot.sessions
+                ),
+                tr!("Different players over the days shown; new = first session RoVibe knows of"),
+                None,
+            ),
+            (
+                tr!("Peak online"),
+                p.peak_online.to_string(),
+                tr!("most players at once").to_string(),
+                tr!("The most players on the game's servers at the same time"),
+                None,
+            ),
+            (
+                tr!("Average playtime"),
+                live::duration(p.playtime_per_player_day_s()),
+                tr!("per player and day").to_string(),
+                tr!(
+                    "Time played per player on each day they played (Roblox's « playtime per user », a key signal \
+                     of its recommendations, counted up to 60 min a day)"
+                ),
+                Some("playtime"),
+            ),
+            (
+                tr!("Average session"),
+                live::duration(tot.avg_session_s),
+                tr!("{sessions} sessions", sessions = tot.sessions),
+                tr!("Average length of one session (join to leave), over the finished sessions"),
+                Some("session"),
+            ),
+            (
+                tr!("Bounce"),
+                pct(tot.bounce()),
+                tr!(
+                    "{bounced} of {bounce_base} new players",
+                    bounced = tot.bounced,
+                    bounce_base = tot.bounce_base
+                ),
+                tr!(
+                    "Share of new players whose first session lasted less than 60 seconds (Roblox's « first-play \
+                     bounce », a negative signal of its recommendations)"
+                ),
+                Some("bounce"),
+            ),
+            (
+                tr!("D1"),
+                ret(&p.d1),
+                tr!(
+                    "{returned}/{cohort} back the next day",
+                    returned = p.d1.returned,
+                    cohort = p.d1.cohort
+                ),
+                tr!("New players who came back the next day, over the full days shown"),
+                Some("d1"),
+            ),
+            (
+                tr!("D7"),
+                ret(&p.d7),
+                tr!(
+                    "{returned}/{cohort} back 7 days later",
+                    returned = p.d7.returned,
+                    cohort = p.d7.cohort
+                ),
+                tr!("New players of 8 to 14 days ago who came back 7 days after their first day"),
+                Some("d7"),
+            ),
+        ];
+        bx.append(&live_tiles(tiles, &grades));
+
+        if p.since.is_some_and(|s| s > p.from as f64) {
+            let since = p.since.unwrap_or(0.0) as i64;
+            let l = gtk::Label::new(Some(&tr!(
+                "Live data started {v1}: the days before have no numbers, and players from before then count as new.",
+                v1 = crate::app::ago(since)
+            )));
+            l.add_css_class("caption");
+            l.add_css_class("dim-label");
+            l.set_xalign(0.0);
+            l.set_wrap(true);
+            bx.append(&l);
+        }
+
+        // One row per day, today last.
+        let grid = gtk::Grid::new();
+        grid.set_column_spacing(18);
+        grid.set_row_spacing(4);
+        grid.add_css_class("card");
+        grid.add_css_class("rv-tile");
+        let heads = [
+            tr!("Day"),
+            tr!("Players"),
+            tr!("New"),
+            tr!("Sessions"),
+            tr!("Playtime / player"),
+            tr!("Session"),
+            tr!("Bounce"),
+            tr!("D1"),
+            tr!("Peak"),
+        ];
+        for (c, h) in heads.iter().enumerate() {
+            let l = gtk::Label::new(Some(h));
+            l.add_css_class("dim-label");
+            l.add_css_class("caption");
+            l.set_xalign(if c == 0 { 0.0 } else { 1.0 });
+            grid.attach(&l, c as i32, 0, 1, 1);
+        }
+        for (r, d) in p.per_day.iter().enumerate() {
+            let n = &d.numbers;
+            let day = {
+                let t = d.day_start + 43200;
+                glib::DateTime::from_unix_local(t)
+                    .ok()
+                    .and_then(|x| x.format("%a %d/%m").ok())
+                    .map(|x| x.to_string())
+                    .unwrap_or_default()
+            };
+            let cells = [
+                day,
+                n.players.to_string(),
+                n.new_players.to_string(),
+                n.sessions.to_string(),
+                live::duration(n.playtime_per_player_s()),
+                live::duration(n.avg_session_s),
+                pct(n.bounce()),
+                ret(&d.d1),
+                d.peak_online.to_string(),
+            ];
+            for (c, v) in cells.iter().enumerate() {
+                let l = gtk::Label::new(Some(v));
+                l.set_xalign(if c == 0 { 0.0 } else { 1.0 });
+                l.add_css_class("numeric");
+                grid.attach(&l, c as i32, r as i32 + 1, 1, 1);
+            }
+        }
+        bx.append(&grid);
+
+        // Players online over the days: the most of each hour.
+        let series = live::online_series(&self.ctx.borrow().db, game_id, p.from, p.now + 60, 3600)
+            .unwrap_or_default();
+        let area = gtk::DrawingArea::new();
+        area.set_content_height(110);
+        area.set_tooltip_text(Some(tr!("Players online, most of each hour")));
+        let (from, to) = (p.from, p.now);
+        let starts: Vec<i64> = p.per_day.iter().map(|d| d.day_start).collect();
+        area.set_draw_func(move |a, cr, w, h| {
+            let fg = a.color();
+            let (w, h) = (w as f64, h as f64);
+            let max = series.iter().map(|p| p.1).max().unwrap_or(0).max(1) as f64;
+            let span = (to - from).max(1) as f64;
+            let x = |t: i64| 30.0 + (t - from) as f64 / span * (w - 34.0);
+            let y = |n: i64| h - 14.0 - n as f64 / max * (h - 24.0);
+            cr.set_source_rgba(fg.red() as f64, fg.green() as f64, fg.blue() as f64, 0.5);
+            cr.set_font_size(10.0);
+            cr.move_to(2.0, 10.0);
+            let _ = cr.show_text(&format!("{max:.0}"));
+            // Midnights.
+            cr.set_source_rgba(fg.red() as f64, fg.green() as f64, fg.blue() as f64, 0.15);
+            cr.set_line_width(1.0);
+            for &d in starts.iter().skip(1) {
+                cr.move_to(x(d), 4.0);
+                cr.line_to(x(d), h - 12.0);
+            }
+            let _ = cr.stroke();
+            let (r, g, b) = COLORS[0];
+            cr.set_source_rgba(r, g, b, 1.0);
+            cr.set_line_width(2.0);
+            // An hour without any count (no server, or nothing recorded) breaks the line.
+            let mut prev: Option<i64> = None;
+            for p in &series {
+                if prev.is_some_and(|q| p.0 - q <= 3600) {
+                    cr.line_to(x(p.0), y(p.1));
+                } else {
+                    cr.move_to(x(p.0), y(p.1));
+                }
+                prev = Some(p.0);
+            }
+            let _ = cr.stroke();
+        });
+        bx.append(&area);
+
+        // The period's funnels, events and currencies.
+        let mut lines: Vec<String> = vec![];
+        for f in &p.funnels {
+            let first = f.steps.first().map(|x| x.count).unwrap_or(0).max(1) as f64;
+            let steps: Vec<String> = f
+                .steps
+                .iter()
+                .map(|x| {
+                    format!(
+                        "{} {} ({:.0} %)",
+                        x.label,
+                        x.count,
+                        x.count as f64 * 100.0 / first
+                    )
+                })
+                .collect();
+            lines.push(format!("{}: {}", f.name, steps.join(" → ")));
+        }
+        if !p.events.is_empty() {
+            let ev: Vec<String> = p
+                .events
+                .iter()
+                .take(10)
+                .map(|e| format!("{} {}", e.name, e.count))
+                .collect();
+            lines.push(tr!("Events: {v1}", v1 = ev.join(" · ")));
+        }
+        for c in &p.economy {
+            lines.push(tr!(
+                "{currency}: +{earned} earned, −{spent} spent",
+                currency = c.currency,
+                earned = c.earned,
+                spent = c.spent
+            ));
+        }
+        if !lines.is_empty() {
+            let l = gtk::Label::new(Some(&tr!(
+                "{days} days · {v1}",
+                days = p.days,
+                v1 = lines.join("\n")
+            )));
+            l.set_xalign(0.0);
+            l.set_wrap(true);
+            l.set_selectable(true);
+            bx.append(&l);
+        }
     }
 }
