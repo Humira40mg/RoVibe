@@ -16,25 +16,25 @@ use crate::studio_page::run_rovibe;
 
 fn ids_text(g: &games::Game) -> String {
     match (g.place_id, g.universe_id) {
-        (Some(p), Some(u)) => format!("Place {p} · experience {u}"),
-        (Some(p), None) => format!("Place {p}"),
-        (None, Some(u)) => format!("Experience {u}"),
-        (None, None) => "Not linked to Roblox yet".into(),
+        (Some(p), Some(u)) => tr!("Place {p} · experience {u}", p, u),
+        (Some(p), None) => tr!("Place {p}", p),
+        (None, Some(u)) => tr!("Experience {u}", u),
+        (None, None) => tr!("Not linked to Roblox yet").into(),
     }
 }
 
 /// What the code folder holds, in words.
 fn code_state(code: Option<&PathBuf>) -> (String, bool) {
     let Some(code) = code else {
-        return ("No code folder".into(), false);
+        return (tr!("No code folder").into(), false);
     };
     let src = code.join("src");
     let n = std::fs::read_dir(&src).map(|d| d.count()).unwrap_or(0);
     let shown = rovibe_core::util::display_path(code);
     if n > 0 || code.join("default.project.json").exists() {
-        (format!("{shown} — has code"), true)
+        (tr!("{shown} — has code", shown), true)
     } else {
-        (format!("{shown} — no code yet"), false)
+        (tr!("{shown} — no code yet", shown), false)
     }
 }
 
@@ -54,17 +54,20 @@ pub fn edit_game(parent: &gtk::Widget, ctx: Shared, slug: &str, done: Done) {
     let body = gtk::Box::new(gtk::Orientation::Vertical, 18);
 
     // ------------------------------------------------------------ the game
-    let about = adw::PreferencesGroup::builder().title("Game").build();
-    let name = adw::EntryRow::builder().title("Name").text(&g.name).build();
+    let about = adw::PreferencesGroup::builder().title(tr!("Game")).build();
+    let name = adw::EntryRow::builder()
+        .title(tr!("Name"))
+        .text(&g.name)
+        .build();
     let link = link_row(true);
     let ids = adw::ActionRow::builder()
-        .title("On Roblox")
+        .title(tr!("On Roblox"))
         .subtitle(ids_text(&g))
         .build();
     ids.add_css_class("property");
     let game_dir = folders.get("game").cloned();
     let (folder_row, folder) = pick_row(
-        "Game folder",
+        tr!("Game folder"),
         &game_dir
             .as_deref()
             .map(rovibe_core::util::display_path)
@@ -73,7 +76,7 @@ pub fn edit_game(parent: &gtk::Widget, ctx: Shared, slug: &str, done: Done) {
         |_| {},
     );
     let open = gtk::Button::from_icon_name("folder-open-symbolic");
-    open.set_tooltip_text(Some("Open the folder"));
+    open.set_tooltip_text(Some(tr!("Open the folder")));
     open.add_css_class("flat");
     open.set_valign(gtk::Align::Center);
     if let Some(dir) = game_dir.clone() {
@@ -91,25 +94,25 @@ pub fn edit_game(parent: &gtk::Widget, ctx: Shared, slug: &str, done: Done) {
     // Its colour: on its tiles, tabs and sidebar row. `Some(None)`: back to automatic.
     let chosen_color: Rc<RefCell<Option<Option<String>>>> = Rc::default();
     let color_row = adw::ActionRow::builder()
-        .title("Colour")
+        .title(tr!("Colour"))
         .subtitle(if g.color.is_some() {
-            "Its tiles, tabs and sidebar row wear it"
+            tr!("Its tiles, tabs and sidebar row wear it")
         } else {
-            "Automatic. Its tiles, tabs and sidebar row wear it"
+            tr!("Automatic. Its tiles, tabs and sidebar row wear it")
         })
         .build();
     let color_btn = gtk::ColorDialogButton::new(Some(
         gtk::ColorDialog::builder()
-            .title("Colour of the game")
+            .title(tr!("Colour of the game"))
             .with_alpha(false)
             .build(),
     ));
     color_btn.set_valign(gtk::Align::Center);
     color_btn.set_rgba(&gtk::gdk::RGBA::parse(g.color()).unwrap_or(gtk::gdk::RGBA::BLUE));
-    let auto = gtk::Button::with_label("Automatic");
+    let auto = gtk::Button::with_label(tr!("Automatic"));
     auto.add_css_class("flat");
     auto.set_valign(gtk::Align::Center);
-    auto.set_tooltip_text(Some("RoVibe's colour for this game"));
+    auto.set_tooltip_text(Some(tr!("RoVibe's colour for this game")));
     {
         let (chosen, row) = (chosen_color.clone(), color_row.clone());
         color_btn.connect_rgba_notify(move |b| {
@@ -121,7 +124,7 @@ pub fn edit_game(parent: &gtk::Widget, ctx: Shared, slug: &str, done: Done) {
                 (c.blue() * 255.0).round() as u8
             );
             *chosen.borrow_mut() = Some(Some(hex));
-            row.set_subtitle("Its tiles, tabs and sidebar row wear it");
+            row.set_subtitle(tr!("Its tiles, tabs and sidebar row wear it"));
         });
         let (chosen, row, btn, id) = (
             chosen_color.clone(),
@@ -134,7 +137,7 @@ pub fn edit_game(parent: &gtk::Widget, ctx: Shared, slug: &str, done: Done) {
                 &gtk::gdk::RGBA::parse(games::auto_color(id)).unwrap_or(gtk::gdk::RGBA::BLUE),
             );
             *chosen.borrow_mut() = Some(None);
-            row.set_subtitle("Automatic. Its tiles, tabs and sidebar row wear it");
+            row.set_subtitle(tr!("Automatic. Its tiles, tabs and sidebar row wear it"));
         });
     }
     color_row.add_suffix(&auto);
@@ -158,35 +161,38 @@ pub fn edit_game(parent: &gtk::Widget, ctx: Shared, slug: &str, done: Done) {
     let (code_text, has_code) = code_state(folders.get("code"));
     let has_world = world.as_ref().is_some_and(|w| w.exists());
     let code = adw::PreferencesGroup::builder()
-        .title("Scripts and world")
+        .title(tr!("Scripts and world"))
         .description(
-            "The Roblox link does not bring the game's files: Roblox does not hand them out. To give agents \
+            tr!("The Roblox link does not bring the game's files: Roblox does not hand them out. To give agents \
              every script (server included) and the map, save a copy from Studio (open the game, then \
-             File › Save to File As… .rbxl) and import it here.",
+             File › Save to File As… .rbxl) and import it here."),
         )
         .build();
     let code_row = adw::ActionRow::builder()
-        .title("Code folder")
+        .title(tr!("Code folder"))
         .subtitle(&code_text)
         .build();
     code_row.add_css_class("property");
     code.add(&code_row);
     let world_row = adw::ActionRow::builder()
-        .title("World file")
+        .title(tr!("World file"))
         .subtitle(match &world {
             Some(w) if w.exists() => rovibe_core::util::display_path(w),
-            Some(w) => format!("{} — not there yet", rovibe_core::util::display_path(w)),
-            None => "None".into(),
+            Some(w) => tr!(
+                "{v1} — not there yet",
+                v1 = rovibe_core::util::display_path(w)
+            ),
+            None => tr!("None").into(),
         })
         .build();
     world_row.add_css_class("property");
     code.add(&world_row);
     let import_row = adw::ActionRow::builder()
-        .title("Import a place file (.rbxl / .rbxlx)…")
+        .title(tr!("Import a place file (.rbxl / .rbxlx)…"))
         .subtitle(if has_code || has_world {
-            "Not possible here: this game already has code or a world (RoVibe never overwrites them)"
+            tr!("Not possible here: this game already has code or a world (RoVibe never overwrites them)")
         } else {
-            "Scripts → a Rojo project in the code folder, the rest → the world file. The file is copied, never changed."
+            tr!("Scripts → a Rojo project in the code folder, the rest → the world file. The file is copied, never changed.")
         })
         .activatable(!(has_code || has_world))
         .sensitive(!(has_code || has_world))
@@ -197,7 +203,7 @@ pub fn edit_game(parent: &gtk::Widget, ctx: Shared, slug: &str, done: Done) {
 
     // ------------------------------------------------------------ remove
     let danger = adw::PreferencesGroup::new();
-    let remove = gtk::Button::with_label("Remove from RoVibe…");
+    let remove = gtk::Button::with_label(tr!("Remove from RoVibe…"));
     remove.add_css_class("destructive-action");
     remove.set_halign(gtk::Align::Start);
     danger.add(&remove);
@@ -211,7 +217,7 @@ pub fn edit_game(parent: &gtk::Widget, ctx: Shared, slug: &str, done: Done) {
     body.append(&err);
 
     let header = adw::HeaderBar::new();
-    let save = gtk::Button::with_label("Save");
+    let save = gtk::Button::with_label(tr!("Save"));
     save.add_css_class("suggested-action");
     header.pack_end(&save);
     let spinner = gtk::Spinner::new();
@@ -287,7 +293,7 @@ pub fn edit_game(parent: &gtk::Widget, ctx: Shared, slug: &str, done: Done) {
             with_link(link.text().to_string(), move |r| {
                 let ids = match r {
                     Ok(ids) => ids,
-                    Err(e) => return fail(&format!("{e}. {LINK_HELP}")),
+                    Err(e) => return fail(&format!("{e}. {}", rovibe_core::i18n::tr(LINK_HELP))),
                 };
                 let mut e = games::GameEdit {
                     name: Some(new_name),
@@ -306,7 +312,7 @@ pub fn edit_game(parent: &gtk::Widget, ctx: Shared, slug: &str, done: Done) {
                 match r {
                     Ok(g) => {
                         dialog.close();
-                        done(format!("« {} » saved", g.name));
+                        done(tr!("« {name} » saved", name = g.name));
                     }
                     Err(e) => fail(&format!("{e:#}")),
                 }
@@ -325,11 +331,11 @@ pub fn edit_game(parent: &gtk::Widget, ctx: Shared, slug: &str, done: Done) {
         );
         import_row.connect_activated(move |row| {
             let fd = gtk::FileDialog::builder()
-                .title("Place file saved from Studio")
+                .title(tr!("Place file saved from Studio"))
                 .modal(true)
                 .build();
             let filter = gtk::FileFilter::new();
-            filter.set_name(Some("Roblox places (.rbxl, .rbxlx)"));
+            filter.set_name(Some(tr!("Roblox places (.rbxl, .rbxlx)")));
             filter.add_suffix("rbxl");
             filter.add_suffix("rbxlx");
             let filters = gio::ListStore::new::<gtk::FileFilter>();
@@ -363,10 +369,7 @@ pub fn edit_game(parent: &gtk::Widget, ctx: Shared, slug: &str, done: Done) {
                         Ok(v) => {
                             let n = v["report"]["scripts_extracted"].as_u64().unwrap_or(0);
                             dialog.close();
-                            done(format!(
-                                "« {} »: {n} script(s) imported into its code folder, the rest into its world file",
-                                v["game"]["name"].as_str().unwrap_or("game")
-                            ));
+                            done(tr!("« {v1} »: {n} script(s) imported into its code folder, the rest into its world file", v1 = v["game"]["name"].as_str().unwrap_or("game"), n));
                         }
                         Err(e) => fail(&e),
                     });
@@ -399,13 +402,14 @@ pub fn confirm_remove(parent: &gtk::Widget, ctx: Shared, g: &games::Game, done: 
         .map(|p| rovibe_core::util::display_path(p))
         .unwrap_or_default();
     let d = adw::AlertDialog::new(
-        Some(&format!("Remove « {} » from RoVibe?", g.name)),
-        Some(&format!(
+        Some(&tr!("Remove « {name} » from RoVibe?", name = g.name)),
+        Some(&tr!(
             "It leaves the sidebar. Its files stay where they are ({folder}): nothing is deleted on \
-             disk, and you can add it again later."
+             disk, and you can add it again later.",
+            folder
         )),
     );
-    d.add_responses(&[("cancel", "Cancel"), ("remove", "Remove")]);
+    d.add_responses(&[("cancel", tr!("Cancel")), ("remove", tr!("Remove"))]);
     d.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
     d.set_default_response(Some("cancel"));
     let slug = g.slug.clone();
@@ -415,7 +419,7 @@ pub fn confirm_remove(parent: &gtk::Widget, ctx: Shared, g: &games::Game, done: 
         }
         let res = games::remove(&ctx.borrow().db, &slug);
         done(match res {
-            Ok(g) => format!("« {} » removed from RoVibe (files kept)", g.name),
+            Ok(g) => tr!("« {name} » removed from RoVibe (files kept)", name = g.name),
             Err(e) => format!("{e:#}"),
         });
     });

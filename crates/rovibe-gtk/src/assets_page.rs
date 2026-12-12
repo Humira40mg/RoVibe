@@ -112,10 +112,10 @@ fn subtitle(a: &Asset) -> String {
         parts.push(format!("{w}×{h}"));
     }
     if let Some(p) = a.polycount {
-        parts.push(format!("{p} polygons"));
+        parts.push(tr!("{p} polygons", p));
     }
     if !a.uploads.is_empty() {
-        parts.push("on Roblox".into());
+        parts.push(tr!("on Roblox").into());
     }
     parts.join(" · ")
 }
@@ -171,19 +171,19 @@ pub struct AssetsPage {
 impl AssetsPage {
     pub fn new(ctx: Shared, toast: Rc<dyn Fn(&str)>) -> Rc<AssetsPage> {
         let search = gtk::SearchEntry::new();
-        search.set_placeholder_text(Some("Search sounds, music, voices, textures, models…"));
+        search.set_placeholder_text(Some(tr!("Search sounds, music, voices, textures, models…")));
         search.set_hexpand(true);
-        let mut kinds = vec!["All kinds"];
+        let mut kinds = vec![tr!("All kinds")];
         kinds.extend(ASSET_KINDS.iter().map(|(k, _)| *k));
         let kind = gtk::DropDown::from_strings(&kinds);
         let count = gtk::Label::new(None);
         count.add_css_class("dim-label");
-        let import_files = gtk::Button::with_label("Import files…");
-        import_files.set_tooltip_text(Some("Copy files into the library"));
-        let import_folder = gtk::Button::with_label("Index a folder…");
-        import_folder.set_tooltip_text(Some(
-            "Index every asset of a folder where it is (nothing is copied), with its asset_ids.json",
-        ));
+        let import_files = gtk::Button::with_label(tr!("Import files…"));
+        import_files.set_tooltip_text(Some(tr!("Copy files into the library")));
+        let import_folder = gtk::Button::with_label(tr!("Index a folder…"));
+        import_folder.set_tooltip_text(Some(tr!(
+            "Index every asset of a folder where it is (nothing is copied), with its asset_ids.json"
+        )));
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         bar.set_margin_top(8);
         bar.set_margin_bottom(8);
@@ -425,11 +425,11 @@ impl AssetsPage {
         self.clear_detail();
         let s = adw::StatusPage::new();
         s.set_icon_name(Some("folder-pictures-symbolic"));
-        s.set_title("Asset library");
-        s.set_description(Some(
+        s.set_title(tr!("Asset library"));
+        s.set_description(Some(tr!(
             "Select an asset to preview it. Agents search this library before generating anything, \
-             and what they generate lands here.",
-        ));
+             and what they generate lands here."
+        )));
         s.set_vexpand(true);
         self.detail.append(&s);
     }
@@ -466,10 +466,10 @@ impl AssetsPage {
         let file = expand_tilde(&a.file_path);
         if rovibe_core::blender::is_model(&file) && file.is_file() {
             if let Some(open) = self.view_3d.borrow().clone() {
-                let b = gtk::Button::with_label("View in 3D");
-                b.set_tooltip_text(Some(
-                    "Open it in RoVibe's Blender: turn around it, render other views",
-                ));
+                let b = gtk::Button::with_label(tr!("View in 3D"));
+                b.set_tooltip_text(Some(tr!(
+                    "Open it in RoVibe's Blender: turn around it, render other views"
+                )));
                 b.set_halign(gtk::Align::Start);
                 b.connect_clicked(move |_| open(file.clone()));
                 d.append(&b);
@@ -481,7 +481,7 @@ impl AssetsPage {
                 // GStreamer costs tens of MB: it is loaded on the first press of Play, not on selection.
                 let slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
                 let play = gtk::Button::from_icon_name("media-playback-start-symbolic");
-                play.set_tooltip_text(Some("Play"));
+                play.set_tooltip_text(Some(tr!("Play")));
                 slot.append(&play);
                 d.append(&slot);
                 let me = self.clone();
@@ -513,14 +513,14 @@ impl AssetsPage {
         };
         let file = row(
             if a.stored {
-                "File (in the library)"
+                tr!("File (in the library)")
             } else {
-                "File (indexed where it is)"
+                tr!("File (indexed where it is)")
             },
             &a.file_path,
         );
         let open = gtk::Button::from_icon_name("folder-open-symbolic");
-        open.set_tooltip_text(Some("Show in the file manager"));
+        open.set_tooltip_text(Some(tr!("Show in the file manager")));
         open.set_valign(gtk::Align::Center);
         open.add_css_class("flat");
         let path = PathBuf::from(&a.file_path);
@@ -538,13 +538,13 @@ impl AssetsPage {
         file.add_suffix(&open);
         info.append(&file);
         for (t, v) in [
-            ("Description", &a.description),
-            ("Keywords", &a.keywords),
-            ("Style", &a.style),
-            ("License", &a.license),
-            ("Generated by", &a.origin_tool),
-            ("Prompt", &a.origin_prompt),
-            ("Seed", &a.origin_seed),
+            (tr!("Description"), &a.description),
+            (tr!("Keywords"), &a.keywords),
+            (tr!("Style"), &a.style),
+            (tr!("License"), &a.license),
+            (tr!("Generated by"), &a.origin_tool),
+            (tr!("Prompt"), &a.origin_prompt),
+            (tr!("Seed"), &a.origin_seed),
         ] {
             if let Some(v) = v.as_deref().filter(|v| !v.is_empty()) {
                 info.append(&row(t, v));
@@ -556,14 +556,14 @@ impl AssetsPage {
             .and_then(|r| r.get("justification"))
             .and_then(|j| j.as_str())
         {
-            info.append(&row("Why it was generated", j));
+            info.append(&row(tr!("Why it was generated"), j));
         }
         if !a.games.is_empty() {
-            info.append(&row("Games", &a.games.join(", ")));
+            info.append(&row(tr!("Games"), &a.games.join(", ")));
         }
         for u in &a.uploads {
             let r = row(
-                "Roblox asset",
+                tr!("Roblox asset"),
                 &format!(
                     "rbxassetid://{}{}",
                     u.roblox_asset_id,
@@ -574,14 +574,14 @@ impl AssetsPage {
                 ),
             );
             let copy = gtk::Button::from_icon_name("edit-copy-symbolic");
-            copy.set_tooltip_text(Some("Copy the id"));
+            copy.set_tooltip_text(Some(tr!("Copy the id")));
             copy.set_valign(gtk::Align::Center);
             copy.add_css_class("flat");
             let id = u.roblox_asset_id.to_string();
             let me = self.clone();
             copy.connect_clicked(move |b| {
                 b.clipboard().set_text(&id);
-                (me.toast)("Roblox id copied");
+                (me.toast)(tr!("Roblox id copied"));
             });
             r.add_suffix(&copy);
             info.append(&r);
@@ -600,19 +600,21 @@ impl AssetsPage {
             edit.append(&e);
             e
         };
-        let name = entry("Name", &a.name);
-        let desc = entry("Description", a.description.as_deref().unwrap_or(""));
-        let keys = entry("Keywords", a.keywords.as_deref().unwrap_or(""));
-        let style = entry("Style", a.style.as_deref().unwrap_or(""));
+        let name = entry(tr!("Name"), &a.name);
+        let desc = entry(tr!("Description"), a.description.as_deref().unwrap_or(""));
+        let keys = entry(tr!("Keywords"), a.keywords.as_deref().unwrap_or(""));
+        let style = entry(tr!("Style"), a.style.as_deref().unwrap_or(""));
         d.append(&edit);
 
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         buttons.set_margin_top(6);
-        let save = gtk::Button::with_label("Save changes");
+        let save = gtk::Button::with_label(tr!("Save changes"));
         save.add_css_class("suggested-action");
-        let forget = gtk::Button::with_label("Forget…");
+        let forget = gtk::Button::with_label(tr!("Forget…"));
         forget.add_css_class("destructive-action");
-        forget.set_tooltip_text(Some("Remove it from the library; the file itself is kept"));
+        forget.set_tooltip_text(Some(tr!(
+            "Remove it from the library; the file itself is kept"
+        )));
         buttons.append(&save);
         buttons.append(&forget);
         d.append(&buttons);
@@ -641,7 +643,7 @@ impl AssetsPage {
             };
             match r {
                 Ok(_) => {
-                    (me.toast)("Saved");
+                    (me.toast)(tr!("Saved"));
                     me.reload();
                 }
                 Err(e) => (me.toast)(&format!("{e:#}")),
@@ -654,18 +656,18 @@ impl AssetsPage {
     fn external_player(self: &Rc<Self>, file: &str) -> gtk::Widget {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let Some(cmd) = external_player_cmd() else {
-            let l = gtk::Label::new(Some(
-                "No audio player found (install gst-plugins-base or pipewire).",
-            ));
+            let l = gtk::Label::new(Some(tr!(
+                "No audio player found (install gst-plugins-base or pipewire)."
+            )));
             l.add_css_class("dim-label");
             l.set_wrap(true);
             row.append(&l);
             return row.upcast();
         };
         let play = gtk::Button::from_icon_name("media-playback-start-symbolic");
-        play.set_tooltip_text(Some("Play"));
+        play.set_tooltip_text(Some(tr!("Play")));
         let stop = gtk::Button::from_icon_name("media-playback-stop-symbolic");
-        stop.set_tooltip_text(Some("Stop"));
+        stop.set_tooltip_text(Some(tr!("Stop")));
         row.append(&play);
         row.append(&stop);
         let running: Rc<RefCell<Option<gio::Subprocess>>> = Rc::default();
@@ -708,12 +710,12 @@ impl AssetsPage {
 
     fn confirm_forget(self: &Rc<Self>, id: i64) {
         let dlg = adw::AlertDialog::new(
-            Some("Forget this asset?"),
-            Some(
-                "It leaves the library and its previews are deleted. The file itself stays on disk.",
-            ),
+            Some(tr!("Forget this asset?")),
+            Some(tr!(
+                "It leaves the library and its previews are deleted. The file itself stays on disk."
+            )),
         );
-        dlg.add_responses(&[("cancel", "Cancel"), ("forget", "Forget")]);
+        dlg.add_responses(&[("cancel", tr!("Cancel")), ("forget", tr!("Forget"))]);
         dlg.set_response_appearance("forget", adw::ResponseAppearance::Destructive);
         dlg.set_default_response(Some("cancel"));
         let me = self.clone();
@@ -740,7 +742,7 @@ impl AssetsPage {
                     for p in &a.preview_paths {
                         me.thumbs.borrow_mut().forget(p);
                     }
-                    (me.toast)(&format!("Forgot {}", a.name));
+                    (me.toast)(&tr!("Forgot {name}", name = a.name));
                     me.reload();
                 }
                 Err(e) => (me.toast)(&format!("{e:#}")),
@@ -754,7 +756,7 @@ impl AssetsPage {
         if paths.is_empty() {
             return;
         }
-        (self.toast)(&format!("Importing {what}…"));
+        (self.toast)(&tr!("Importing {what}…", what));
         let mut args = vec!["assets".to_string(), "import".to_string()];
         args.extend(paths.iter().map(|p| p.to_string_lossy().into_owned()));
         let me = self.clone();
@@ -773,8 +775,11 @@ impl AssetsPage {
                             known += 1;
                         }
                     }
-                    (me.toast)(&format!(
-                        "{added} added, {known} already known, {failed} failed"
+                    (me.toast)(&tr!(
+                        "{added} added, {known} already known, {failed} failed",
+                        added,
+                        known,
+                        failed
                     ));
                 }
                 Err(e) => (me.toast)(&e),
@@ -785,7 +790,7 @@ impl AssetsPage {
 
     fn pick_files(self: &Rc<Self>) {
         let d = gtk::FileDialog::new();
-        d.set_title("Import into the asset library");
+        d.set_title(tr!("Import into the asset library"));
         let me = self.clone();
         let w = self.window.borrow().clone();
         d.open_multiple(w.as_ref(), gio::Cancellable::NONE, move |r| {
@@ -795,18 +800,18 @@ impl AssetsPage {
                 .filter_map(|f| f.path())
                 .collect();
             let n = paths.len();
-            me.import(paths, &format!("{n} files"));
+            me.import(paths, &tr!("{n} files", n));
         });
     }
 
     fn pick_folder(self: &Rc<Self>) {
         let d = gtk::FileDialog::new();
-        d.set_title("Index a folder of assets");
+        d.set_title(tr!("Index a folder of assets"));
         let me = self.clone();
         let w = self.window.borrow().clone();
         d.select_folder(w.as_ref(), gio::Cancellable::NONE, move |r| {
             if let Some(p) = r.ok().and_then(|f| f.path()) {
-                me.import(vec![p], "the folder");
+                me.import(vec![p], tr!("the folder"));
             }
         });
     }

@@ -39,18 +39,14 @@ pub const OUTPUT: &str = "GDD.md";
 pub struct Question {
     pub id: String,
     pub text: String,
-    pub text_fr: String,
     pub help: String,
-    pub help_fr: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct Section {
     pub id: String,
     pub title: String,
-    pub title_fr: String,
     pub intro: String,
-    pub intro_fr: String,
     #[serde(rename = "question")]
     pub questions: Vec<Question>,
 }
@@ -80,55 +76,47 @@ pub fn question(id: &str) -> Option<(&'static Section, &'static Question)> {
         .find_map(|s| s.questions.iter().find(|q| q.id == id).map(|q| (s, q)))
 }
 
-/// `fr` or `en`.
+/// The interview's language: `[gdd] language` when it names one, else the window's (`[ui] language`).
+/// The questions are written in English in `questions.toml`; their translations are in the window's
+/// catalogs (`i18n/<code>.toml`).
 pub fn lang(cfg: &Config) -> &'static str {
-    let pick = |s: &str| -> Option<&'static str> {
-        let s = s.trim().to_lowercase();
-        if s.starts_with("fr") {
-            Some("fr")
-        } else if s.starts_with("en") {
-            Some("en")
-        } else {
-            None
-        }
-    };
-    pick(&cfg.gdd.language)
-        .or_else(|| pick(&cfg.voice.language))
-        .or_else(|| {
-            ["LC_ALL", "LC_MESSAGES", "LANG"]
-                .iter()
-                .filter_map(|k| std::env::var(k).ok())
-                .find(|v| !v.is_empty())
-                .and_then(|v| pick(&v))
-        })
+    crate::i18n::normalize(&cfg.gdd.language)
+        .or_else(|| crate::i18n::normalize(&cfg.ui.language))
         .unwrap_or("en")
 }
 
-/// One of two texts, by language.
-pub fn tr<'a>(lang: &str, en: &'a str, fr: &'a str) -> &'a str {
-    if lang == "fr" { fr } else { en }
+/// A text of the interview in `lang` (English when the catalog has none).
+pub fn tr(lang: &str, en: &str) -> String {
+    crate::i18n::tr_in(lang, en)
 }
 
 impl Section {
-    pub fn title(&self, lang: &str) -> &str {
-        tr(lang, &self.title, &self.title_fr)
+    pub fn title(&self, lang: &str) -> String {
+        tr(lang, &self.title)
     }
-    pub fn intro(&self, lang: &str) -> &str {
-        tr(lang, &self.intro, &self.intro_fr)
+    pub fn intro(&self, lang: &str) -> String {
+        tr(lang, &self.intro)
     }
 }
 
 impl Question {
-    pub fn text(&self, lang: &str) -> &str {
-        tr(lang, &self.text, &self.text_fr)
+    pub fn text(&self, lang: &str) -> String {
+        tr(lang, &self.text)
     }
-    pub fn help(&self, lang: &str) -> &str {
-        tr(lang, &self.help, &self.help_fr)
+    pub fn help(&self, lang: &str) -> String {
+        tr(lang, &self.help)
     }
 }
 
+/// The language's name in English, for the AI's instructions.
 fn language_name(lang: &str) -> &'static str {
-    tr(lang, "English", "French")
+    match lang {
+        "fr" => "French",
+        "es" => "Spanish",
+        "pt" => "Brazilian Portuguese",
+        "de" => "German",
+        _ => "English",
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -242,13 +230,7 @@ pub fn questions_of<'a>(
     let mut out: Vec<(String, String, String)> = s
         .questions
         .iter()
-        .map(|q| {
-            (
-                q.id.clone(),
-                q.text(lang).to_string(),
-                q.help(lang).to_string(),
-            )
-        })
+        .map(|q| (q.id.clone(), q.text(lang), q.help(lang)))
         .collect();
     out.extend(
         iv.followups
@@ -558,7 +540,9 @@ pub fn prompt_review(iv: &Interview, game: &str, key: &str, lang: &str) -> Strin
          or what Roblox rewards"
             .to_string()
     } else {
-        let s = section(key).map(|s| s.title(lang)).unwrap_or(key);
+        let s = section(key)
+            .map(|s| s.title(lang))
+            .unwrap_or_else(|| key.to_string());
         format!(
             "the section \"{s}\" [{key}]: each answer in it, and how it fits the rest of the design"
         )
@@ -996,23 +980,19 @@ pub fn assemble(iv: &Interview, game: &str, lang: &str, parts_md: &[String]) -> 
     let date = crate::memory::today();
     let mut doc = format!(
         "# {game} — {title}\n\n> {note}\n\n",
-        title = tr(lang, "Game design document", "Game design document (GDD)"),
-        note = tr(
-            lang,
-            &format!(
+        title = tr(lang, "Game design document"),
+        note = crate::i18n::fill(
+            &tr(
+                lang,
                 "Written by RoVibe on {date} from the game design interview. Change the answers \
                  (game menu › Game design document…) and write it again rather than editing it by hand: \
                  the previous version is kept in docs/.rovibe-gdd/history/."
             ),
-            &format!(
-                "Écrit par RoVibe le {date} à partir de l'entretien game design. Modifie les réponses \
-                 (menu du jeu › Game design document…) et réécris-le plutôt que de l'éditer à la main : \
-                 la version précédente est gardée dans docs/.rovibe-gdd/history/."
-            ),
+            &[("date", &date)],
         ),
     );
-    doc.push_str(&format!("## {}\n\n", tr(lang, "Contents", "Sommaire")));
-    doc.push_str(&format!("- 0. {}\n", tr(lang, "Summary", "Résumé")));
+    doc.push_str(&format!("## {}\n\n", tr(lang, "Contents")));
+    doc.push_str(&format!("- 0. {}\n", tr(lang, "Summary")));
     for (_, secs) in parts().iter().skip(1) {
         for id in secs {
             if let Some(s) = section(id) {
@@ -1021,24 +1001,15 @@ pub fn assemble(iv: &Interview, game: &str, lang: &str, parts_md: &[String]) -> 
         }
     }
     let gl = parts().iter().flat_map(|p| p.1.iter()).count() + 1;
-    doc.push_str(&format!(
-        "- {gl}. {}\n\n",
-        tr(lang, "Glossary", "Glossaire")
-    ));
+    doc.push_str(&format!("- {gl}. {}\n\n", tr(lang, "Glossary")));
     for p in parts_md {
         doc.push_str(p.trim());
         doc.push_str("\n\n");
     }
-    doc.push_str(&format!(
-        "## {gl}. {}\n\n",
-        tr(lang, "Glossary", "Glossaire")
-    ));
+    doc.push_str(&format!("## {gl}. {}\n\n", tr(lang, "Glossary")));
     if iv.glossary.is_empty() {
-        doc.push_str(tr(
-            lang,
-            "_No game-specific words yet._\n",
-            "_Pas encore de mots propres au jeu._\n",
-        ));
+        doc.push_str(&tr(lang, "_No game-specific words yet._"));
+        doc.push('\n');
     } else {
         for (k, v) in &iv.glossary {
             doc.push_str(&format!("- **{k}**: {v}\n"));
@@ -1154,11 +1125,11 @@ mod tests {
         assert_eq!(secs[0].id, "idea");
         let mut ids = std::collections::HashSet::new();
         for s in secs {
-            assert!(!s.title_fr.is_empty() && !s.intro.is_empty() && !s.intro_fr.is_empty());
+            assert!(!s.title.is_empty() && !s.intro.is_empty());
             assert!(!s.questions.is_empty(), "{} has no question", s.id);
             for q in &s.questions {
                 assert!(ids.insert(q.id.clone()), "duplicate id {}", q.id);
-                for t in [&q.text, &q.text_fr, &q.help, &q.help_fr] {
+                for t in [&q.text, &q.help] {
                     assert!(!t.trim().is_empty(), "{} has an empty text", q.id);
                 }
             }

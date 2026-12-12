@@ -93,23 +93,23 @@ fn status_line(ctx: &Shared) -> String {
         (c.config.discord.enabled, c.paths.clone())
     };
     match orchestrator::running_bot(&paths) {
-        Some(b) if b.connected => format!(
-            "Running while RoVibe is open, connected{}{}",
-            b.bot_name.map(|n| format!(" as {n}")).unwrap_or_default(),
-            if b.busy {
-                " · the orchestrator is answering"
+        Some(b) if b.connected => tr!(
+            "Running while RoVibe is open, connected{v1}{v2}",
+            v1 = b.bot_name.map(|n| tr!(" as {n}", n)).unwrap_or_default(),
+            v2 = if b.busy {
+                tr!(" · the orchestrator is answering")
             } else {
                 ""
             }
         ),
-        Some(b) => format!(
-            "Running, not connected{}",
-            b.error.map(|e| format!(": {e}")).unwrap_or_default()
+        Some(b) => tr!(
+            "Running, not connected{v1}",
+            v1 = b.error.map(|e| format!(": {e}")).unwrap_or_default()
         ),
-        None if !on => "Off".into(),
+        None if !on => tr!("Off").into(),
         None => match orchestrator::read_status(&paths).and_then(|b| b.error) {
-            Some(e) => format!("Stopped: {e}"),
-            None => "Stopped".into(),
+            Some(e) => tr!("Stopped: {e}", e),
+            None => tr!("Stopped").into(),
         },
     }
 }
@@ -123,7 +123,7 @@ pub fn settings(parent: &gtk::Widget, ctx: Shared, toast: impl Fn(String) + 'sta
     let current = secrets::get(&paths, KEY).ok().flatten();
     let body = gtk::Box::new(gtk::Orientation::Vertical, 18);
 
-    let intro = gtk::Label::new(Some(
+    let intro = gtk::Label::new(Some(tr!(
         "Talk to RoVibe from anywhere through a Discord bot of your own: an orchestrator answers, starts \
          agents on your games, gives them their next tasks and tells you when they finish. The bot only \
          connects out to Discord (no port to open) and answers you alone.\n\n\
@@ -132,8 +132,8 @@ pub fn settings(parent: &gtk::Widget, ctx: Shared, toast: impl Fn(String) + 'sta
          2. OAuth2 › URL Generator: scopes “bot” and “applications.commands”, permissions Send Messages and \
          Read Message History; open the link and add the bot to a server you are in (your own is fine).\n\
          3. In Discord: Settings › Advanced › Developer Mode, then right-click your name › Copy User ID.\n\
-         Then write anything to the bot, or type / for its commands.",
-    ));
+         Then write anything to the bot, or type / for its commands."
+    )));
     intro.set_wrap(true);
     intro.set_xalign(0.0);
     intro.add_css_class("dim-label");
@@ -141,36 +141,44 @@ pub fn settings(parent: &gtk::Widget, ctx: Shared, toast: impl Fn(String) + 'sta
 
     let group = adw::PreferencesGroup::new();
     let token_state = adw::ActionRow::builder()
-        .title("Bot token")
+        .title(tr!("Bot token"))
         .subtitle(match &current {
             Some((k, Store::Env)) => {
-                format!("{} · from ROVIBE_KEY_DISCORD_BOT", secrets::masked(k))
+                tr!(
+                    "{v1} · from ROVIBE_KEY_DISCORD_BOT",
+                    v1 = secrets::masked(k)
+                )
             }
             Some((k, Store::SecretService)) => {
-                format!("{} · saved in the desktop keyring", secrets::masked(k))
+                tr!(
+                    "{v1} · saved in the desktop keyring",
+                    v1 = secrets::masked(k)
+                )
             }
-            Some((k, Store::File)) => format!("{} · saved in a private file", secrets::masked(k)),
-            None => "Not set".into(),
+            Some((k, Store::File)) => {
+                tr!("{v1} · saved in a private file", v1 = secrets::masked(k))
+            }
+            None => tr!("Not set").into(),
         })
         .build();
     let token = adw::PasswordEntryRow::builder()
         .title(if current.is_some() {
-            "Replace the token"
+            tr!("Replace the token")
         } else {
-            "Paste the bot token"
+            tr!("Paste the bot token")
         })
         .build();
     let owner = adw::EntryRow::builder()
-        .title("Your Discord user id (only you can use the bot)")
+        .title(tr!("Your Discord user id (only you can use the bot)"))
         .text(&cfg.owner_id)
         .build();
     let events = adw::ComboRow::builder()
-        .title("When an agent finishes, waits or fails")
-        .subtitle("The orchestrator can also give it its next task")
+        .title(tr!("When an agent finishes, waits or fails"))
+        .subtitle(tr!("The orchestrator can also give it its next task"))
         .model(&gtk::StringList::new(&[
-            "Orchestrator reports",
-            "Plain message",
-            "Nothing",
+            tr!("Orchestrator reports"),
+            tr!("Plain message"),
+            tr!("Nothing"),
         ]))
         .selected(match cfg.events.as_str() {
             "notify" => 1,
@@ -179,8 +187,10 @@ pub fn settings(parent: &gtk::Widget, ctx: Shared, toast: impl Fn(String) + 'sta
         })
         .build();
     let enabled = adw::SwitchRow::builder()
-        .title("Run the bot")
-        .subtitle("While RoVibe is open: it starts with the window and stops when you close it")
+        .title(tr!("Run the bot"))
+        .subtitle(tr!(
+            "While RoVibe is open: it starts with the window and stops when you close it"
+        ))
         .active(cfg.enabled)
         .build();
     group.add(&token_state);
@@ -192,25 +202,25 @@ pub fn settings(parent: &gtk::Widget, ctx: Shared, toast: impl Fn(String) + 'sta
 
     let state_group = adw::PreferencesGroup::new();
     let state = adw::ActionRow::builder()
-        .title("Bot")
+        .title(tr!("Bot"))
         .subtitle(status_line(&ctx))
         .build();
-    let test = gtk::Button::with_label("Send me a test");
+    let test = gtk::Button::with_label(tr!("Send me a test"));
     test.add_css_class("flat");
     test.set_valign(gtk::Align::Center);
-    test.set_tooltip_text(Some(
-        "The bot sends you a direct message: checks the token, your id and the shared server",
-    ));
+    test.set_tooltip_text(Some(tr!(
+        "The bot sends you a direct message: checks the token, your id and the shared server"
+    )));
     state.add_suffix(&test);
     state_group.add(&state);
     body.append(&state_group);
 
-    let hint = gtk::Label::new(Some(
+    let hint = gtk::Label::new(Some(tr!(
         "Agents started from Discord use “Agent settings…” (their permission mode too: nobody is at the \
          computer to answer a permission prompt, so acceptEdits or auto keep them going). In Discord, any \
          message goes to the orchestrator; slash commands: /ask, /agents, /games, /start, /send, /read, \
-         /stop-agent, /stop, /new, /help.",
-    ));
+         /stop-agent, /stop, /new, /help."
+    )));
     hint.set_wrap(true);
     hint.set_xalign(0.0);
     hint.add_css_class("dim-label");
@@ -232,19 +242,19 @@ pub fn settings(parent: &gtk::Widget, ctx: Shared, toast: impl Fn(String) + 'sta
                 b.set_sensitive(true);
                 state.set_subtitle(&status_line(&ctx));
                 match r {
-                    Ok(_) => (*t)("Test sent: check your direct messages on Discord".into()),
-                    Err(e) => (*t)(format!("Discord: {e}")),
+                    Ok(_) => (*t)(tr!("Test sent: check your direct messages on Discord").into()),
+                    Err(e) => (*t)(tr!("Discord: {e}", e)),
                 }
             });
         });
     }
 
     let dialog = adw::Dialog::builder()
-        .title("Discord bot")
+        .title(tr!("Discord bot"))
         .content_width(560)
         .build();
     let header = adw::HeaderBar::new();
-    let ok = gtk::Button::with_label("Save");
+    let ok = gtk::Button::with_label(tr!("Save"));
     ok.add_css_class("suggested-action");
     header.pack_end(&ok);
     let view = adw::ToolbarView::new();
@@ -282,10 +292,10 @@ pub fn settings(parent: &gtk::Widget, ctx: Shared, toast: impl Fn(String) + 'sta
         let owner_id = owner.text().trim().to_string();
         let on = enabled.is_active();
         if on && !has_token {
-            return fail("Paste the bot token first.".into());
+            return fail(tr!("Paste the bot token first.").into());
         }
         if on && owner_id.is_empty() {
-            return fail("Your Discord user id is needed: the bot answers only you.".into());
+            return fail(tr!("Your Discord user id is needed: the bot answers only you.").into());
         }
         let r = {
             let mut c = ctx.borrow_mut();
@@ -308,9 +318,9 @@ pub fn settings(parent: &gtk::Widget, ctx: Shared, toast: impl Fn(String) + 'sta
         restart(&ctx);
         (*toast)(
             if on {
-                "Discord bot running while RoVibe is open: write to it on Discord"
+                tr!("Discord bot running while RoVibe is open: write to it on Discord")
             } else {
-                "Discord bot off"
+                tr!("Discord bot off")
             }
             .into(),
         );

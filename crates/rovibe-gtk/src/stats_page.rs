@@ -17,7 +17,11 @@ use rovibe_core::live;
 use crate::dialogs::Shared;
 use crate::studio_page::run_rovibe;
 
-const PERIODS: [(u32, &str); 3] = [(28, "28 days"), (90, "90 days"), (365, "1 year")];
+const PERIODS: [(u32, &str); 3] = [
+    (28, tr_noop!("28 days")),
+    (90, tr_noop!("90 days")),
+    (365, tr_noop!("1 year")),
+];
 const COLORS: [(f64, f64, f64); 6] = [
     (0.38, 0.63, 0.92),
     (0.97, 0.66, 0.30),
@@ -77,23 +81,25 @@ pub struct StatsPage {
 
 impl StatsPage {
     pub fn new(ctx: Shared, toast: Rc<dyn Fn(&str)>) -> Rc<StatsPage> {
-        let game_model = gtk::StringList::new(&["All games"]);
+        let game_model = gtk::StringList::new(&[tr!("All games")]);
         let game = gtk::DropDown::builder().model(&game_model).build();
-        let period = gtk::DropDown::from_strings(&PERIODS.map(|p| p.1));
+        let period = gtk::DropDown::from_strings(&PERIODS.map(|p| rovibe_core::i18n::tr(p.1)));
         let status = gtk::Label::new(None);
         status.add_css_class("dim-label");
         status.set_hexpand(true);
         status.set_xalign(0.0);
         status.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        let fetch_btn = gtk::Button::with_label("Fetch now");
-        fetch_btn.set_tooltip_text(Some("Get the last days from Roblox (also done once a day)"));
-        let annotate = gtk::Button::with_label("Annotate…");
-        annotate.set_tooltip_text(Some(
-            "Mark a day on the charts: a publish, an update, an ad campaign…",
-        ));
-        let instrument = gtk::Button::with_label("Add Stats module");
+        let fetch_btn = gtk::Button::with_label(tr!("Fetch now"));
+        fetch_btn.set_tooltip_text(Some(tr!(
+            "Get the last days from Roblox (also done once a day)"
+        )));
+        let annotate = gtk::Button::with_label(tr!("Annotate…"));
+        annotate.set_tooltip_text(Some(tr!(
+            "Mark a day on the charts: a publish, an update, an ad campaign…"
+        )));
+        let instrument = gtk::Button::with_label(tr!("Add Stats module"));
         instrument.set_tooltip_text(Some(
-            "Add the RoVibe Stats module to the game's code, so its own events, funnels and currency are measured",
+            tr!("Add the RoVibe Stats module to the game's code, so its own events, funnels and currency are measured"),
         ));
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         bar.set_margin_top(8);
@@ -111,8 +117,10 @@ impl StatsPage {
             bar.append(w);
         }
         let banner = adw::Banner::builder()
-            .title("No analytics key yet: RoVibe cannot read your games' stats")
-            .button_label("Add the key…")
+            .title(tr!(
+                "No analytics key yet: RoVibe cannot read your games' stats"
+            ))
+            .button_label(tr!("Add the key…"))
             .revealed(false)
             .build();
         let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -260,7 +268,7 @@ impl StatsPage {
         }
         let keep = self.selected().map(|g| g.slug);
         self.filling.set(true);
-        let mut names = vec!["All games".to_string()];
+        let mut names = vec![tr!("All games").to_string()];
         names.extend(list.iter().map(|g| g.name.clone()));
         self.game_model.splice(
             0,
@@ -302,25 +310,26 @@ impl StatsPage {
 
     fn fetch_status(&self, g: &Game) -> String {
         if g.universe_id.is_none() {
-            return "No universe id yet (game settings, or rovibe game edit --universe)".into();
+            return tr!("No universe id yet (game settings, or rovibe game edit --universe)")
+                .into();
         }
         match stats::last_fetch(&self.ctx.borrow().db, g.id)
             .ok()
             .flatten()
         {
-            Some(f) if f.errors.is_empty() => format!("Fetched {}", crate::app::ago(f.at)),
-            Some(f) if f.points == 0 => format!(
-                "Fetch failed {}: {}",
-                crate::app::ago(f.at),
-                f.errors.values().next().cloned().unwrap_or_default()
+            Some(f) if f.errors.is_empty() => tr!("Fetched {v1}", v1 = crate::app::ago(f.at)),
+            Some(f) if f.points == 0 => tr!(
+                "Fetch failed {v1}: {v2}",
+                v1 = crate::app::ago(f.at),
+                v2 = f.errors.values().next().cloned().unwrap_or_default()
             ),
-            Some(f) => format!(
-                "Fetched {} · {} series failed: {}",
-                crate::app::ago(f.at),
-                f.errors.len(),
-                f.errors.values().next().cloned().unwrap_or_default()
+            Some(f) => tr!(
+                "Fetched {v1} · {errors} series failed: {v3}",
+                v1 = crate::app::ago(f.at),
+                errors = f.errors.len(),
+                v3 = f.errors.values().next().cloned().unwrap_or_default()
             ),
-            None => "Never fetched".into(),
+            None => tr!("Never fetched").into(),
         }
     }
 
@@ -330,7 +339,7 @@ impl StatsPage {
     fn show_overview(self: &Rc<Self>) {
         self.status.set_text("");
         self.status.set_tooltip_text(None);
-        self.instrument_btn.set_label("Add Stats module");
+        self.instrument_btn.set_label(tr!("Add Stats module"));
         let list: Vec<Game> = self
             .env_name
             .borrow()
@@ -341,10 +350,10 @@ impl StatsPage {
             self.body.append(
                 &adw::StatusPage::builder()
                     .icon_name("x-office-spreadsheet-symbolic")
-                    .title("Game stats")
-                    .description(
-                        "Add a game with its universe id to see its Roblox analytics here.",
-                    )
+                    .title(tr!("Game stats"))
+                    .description(tr!(
+                        "Add a game with its universe id to see its Roblox analytics here."
+                    ))
                     .vexpand(true)
                     .build(),
             );
@@ -362,9 +371,14 @@ impl StatsPage {
             l.set_xalign(if c == 0 { 0.0 } else { 1.0 });
             grid.attach(&l, c, 0, 1, 1);
         };
-        head("Game (7-day averages)", 0);
+        head(tr!("Game (7-day averages)"), 0);
         for (i, k) in keys.iter().enumerate() {
-            head(stats::def(k).map(|d| d.label).unwrap_or(k), i as i32 + 1);
+            head(
+                stats::def(k)
+                    .map(|d| rovibe_core::i18n::tr(d.label))
+                    .unwrap_or(k),
+                i as i32 + 1,
+            );
         }
         let t = today();
         for (r, g) in list.iter().enumerate() {
@@ -413,16 +427,13 @@ impl StatsPage {
         };
         match added {
             Some(dir) => {
-                self.instrument_btn.set_label("Stats module ✓");
-                self.instrument_btn.set_tooltip_text(Some(&format!(
-                    "The game has the RoVibe Stats module ({}). Click to restore missing files and refresh the agents' skill",
-                    dir.display()
-                )));
+                self.instrument_btn.set_label(tr!("Stats module ✓"));
+                self.instrument_btn.set_tooltip_text(Some(&tr!("The game has the RoVibe Stats module ({dir}). Click to restore missing files and refresh the agents' skill", dir = dir.display())));
             }
             None => {
-                self.instrument_btn.set_label("Add Stats module");
+                self.instrument_btn.set_label(tr!("Add Stats module"));
                 self.instrument_btn.set_tooltip_text(Some(
-                    "Add the RoVibe Stats module to the game's code, so its own events, funnels and currency are measured",
+                    tr!("Add the RoVibe Stats module to the game's code, so its own events, funnels and currency are measured"),
                 ));
             }
         }
@@ -430,7 +441,7 @@ impl StatsPage {
         self.body.append(&live);
         *self.live_box.borrow_mut() = Some((live, g.clone()));
         self.refresh_live();
-        let daily = gtk::Label::new(Some("Roblox analytics (daily)"));
+        let daily = gtk::Label::new(Some(tr!("Roblox analytics (daily)")));
         daily.add_css_class("heading");
         daily.set_xalign(0.0);
         daily.set_margin_top(8);
@@ -449,7 +460,7 @@ impl StatsPage {
             let card = gtk::Box::new(gtk::Orientation::Vertical, 2);
             card.add_css_class("card");
             card.add_css_class("rv-tile");
-            let l = gtk::Label::new(Some(tile.label));
+            let l = gtk::Label::new(Some(rovibe_core::i18n::tr(tile.label)));
             l.add_css_class("dim-label");
             l.set_xalign(0.0);
             let v = gtk::Label::new(Some(
@@ -464,39 +475,41 @@ impl StatsPage {
                 Some(x) => {
                     let good = (x >= 0.0) != lower_is_better(tile.key);
                     format!(
-                        "{span} <span foreground=\"{}\">{x:+.0} %</span>",
+                        "{span} <span foreground=\"{}\">{:+.0} %</span>",
                         if x.abs() < 0.5 {
                             "#999999"
                         } else if good {
                             "#57e389"
                         } else {
                             "#ff7b63"
-                        }
+                        },
+                        x
                     )
                 }
                 None => String::new(),
             };
             let d = gtk::Label::new(None);
             d.set_markup(&[delta(tile.delta7, "7 d"), delta(tile.delta28, "28 d")].join("   "));
-            d.set_tooltip_text(Some(
-                "Average of the last 7 (28) days against the 7 (28) days before",
-            ));
+            d.set_tooltip_text(Some(tr!(
+                "Average of the last 7 (28) days against the 7 (28) days before"
+            )));
             d.add_css_class("caption");
             d.set_xalign(0.0);
             let last = gtk::Label::new(Some(&match &tile.last {
-                Some(p) => format!(
-                    "7-day avg · {}: {}{}",
-                    &p.day[5..],
-                    p.value
+                Some(p) => tr!(
+                    "7-day avg · {v1}: {v2}{v3}",
+                    v1 = &p.day[5..],
+                    v2 = p
+                        .value
                         .map(|x| stats::format_value(tile.unit, x, tile.fractions))
                         .unwrap_or_default(),
-                    match p.status.as_deref() {
-                        Some("Projected") => " (estimate)",
-                        Some("NotStatisticallySignificant") => " (too few players)",
+                    v3 = match p.status.as_deref() {
+                        Some("Projected") => tr!(" (estimate)"),
+                        Some("NotStatisticallySignificant") => tr!(" (too few players)"),
                         _ => "",
                     }
                 ),
-                None => "no data yet".into(),
+                None => tr!("no data yet").into(),
             }));
             last.add_css_class("caption");
             last.add_css_class("dim-label");
@@ -504,7 +517,7 @@ impl StatsPage {
             for w in [&l, &v, &d, &last] {
                 card.append(w);
             }
-            card.set_tooltip_text(Some(tile.help));
+            card.set_tooltip_text(Some(rovibe_core::i18n::tr(tile.help)));
             let click = gtk::GestureClick::new();
             let me = self.clone();
             let key = tile.key;
@@ -525,16 +538,19 @@ impl StatsPage {
 
         // Chart of one series, with its annotations.
         let defs: Vec<&'static Def> = DEFS.iter().filter(|d| !d.snapshot).collect();
-        let names: Vec<&str> = defs.iter().map(|d| d.label).collect();
+        let names: Vec<&str> = defs
+            .iter()
+            .map(|d| rovibe_core::i18n::tr(d.label))
+            .collect();
         let pick = gtk::DropDown::from_strings(&names);
         let idx = self.chart_def.get().min(defs.len() - 1);
         pick.set_selected(idx as u32);
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let ht = gtk::Label::new(Some("Chart"));
+        let ht = gtk::Label::new(Some(tr!("Chart")));
         ht.add_css_class("heading");
         head.append(&ht);
         head.append(&pick);
-        let help = gtk::Label::new(Some(defs[idx].help));
+        let help = gtk::Label::new(Some(rovibe_core::i18n::tr(defs[idx].help)));
         help.add_css_class("dim-label");
         help.set_ellipsize(gtk::pango::EllipsizeMode::End);
         head.append(&help);
@@ -570,10 +586,12 @@ impl StatsPage {
         });
         if empty {
             let l = gtk::Label::new(Some(if def.breakdown.contains(&"CustomEventName") {
-                "No events yet: the game logs its own events through the RoVibe Stats module (button above), \
+                tr!(
+                    "No events yet: the game logs its own events through the RoVibe Stats module (button above), \
                  and Roblox shows them a day after a published session."
+                )
             } else {
-                "No values stored for this period yet."
+                tr!("No values stored for this period yet.")
             }));
             l.add_css_class("dim-label");
             l.set_wrap(true);
@@ -593,7 +611,7 @@ impl StatsPage {
             )
             .unwrap_or_default();
             if !snap.is_empty() {
-                let l = gtk::Label::new(Some("Funnels (last 28 days)"));
+                let l = gtk::Label::new(Some(tr!("Funnels (last 28 days)")));
                 l.add_css_class("heading");
                 l.set_xalign(0.0);
                 self.body.append(&l);
@@ -638,7 +656,7 @@ impl StatsPage {
 
         // Annotations of the period.
         if !annotations.is_empty() {
-            let l = gtk::Label::new(Some("Annotations"));
+            let l = gtk::Label::new(Some(tr!("Annotations")));
             l.add_css_class("heading");
             l.set_xalign(0.0);
             self.body.append(&l);
@@ -661,7 +679,7 @@ impl StatsPage {
                 if let Some(id) = a.id {
                     let rm = gtk::Button::from_icon_name("user-trash-symbolic");
                     rm.add_css_class("flat");
-                    rm.set_tooltip_text(Some("Remove this annotation"));
+                    rm.set_tooltip_text(Some(tr!("Remove this annotation")));
                     let me = self.clone();
                     rm.connect_clicked(move |_| {
                         let _ = stats::remove_annotation(&me.ctx.borrow().db, id);
@@ -735,7 +753,7 @@ impl StatsPage {
                 let v = max * (4 - i) as f64 / 4.0;
                 let label = match c.def.unit {
                     Unit::Rate => format!("{v:.decimals$} %"),
-                    Unit::Minutes => format!("{v:.decimals$} min"),
+                    Unit::Minutes => tr!("{v} min", v = format!("{:.decimals$}", v)),
                     _ if v >= 10_000.0 => format!("{}k", v / 1000.0),
                     _ => format!("{v:.decimals$}"),
                 };
@@ -866,8 +884,9 @@ impl StatsPage {
                                     },
                                     stats::format_value(c.def.unit, v, c.fractions),
                                     match p.status.as_deref() {
-                                        Some("Projected") => " (estimate)",
-                                        Some("NotStatisticallySignificant") => " (too few players)",
+                                        Some("Projected") => tr!(" (estimate)"),
+                                        Some("NotStatisticallySignificant") =>
+                                            tr!(" (too few players)"),
                                         _ => "",
                                     }
                                 ));
@@ -988,7 +1007,7 @@ impl StatsPage {
             bx.remove(&c);
         }
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let title = gtk::Label::new(Some("Live"));
+        let title = gtk::Label::new(Some(tr!("Live")));
         title.add_css_class("heading");
         head.append(&title);
         let t = now();
@@ -1007,19 +1026,19 @@ impl StatsPage {
         state.set_ellipsize(gtk::pango::EllipsizeMode::End);
         let has_key = live::key(&self.ctx.borrow().paths).ok().flatten().is_some();
         let text = if g.universe_id.is_none() {
-            "needs the game's universe id".to_string()
+            tr!("needs the game's universe id").to_string()
         } else if !has_key {
-            format!(
-                "needs a key: add the live permissions to your analytics key, or set a « live » key (menu › API keys…). Needed: {}",
-                live::SCOPES
+            tr!(
+                "needs a key: add the live permissions to your analytics key, or set a « live » key (menu › API keys…). Needed: {v1}",
+                v1 = live::SCOPES
             )
         } else if let Some(e) = self.live_error.borrow().as_ref() {
-            format!("read failed: {e}")
+            tr!("read failed: {e}", e)
         } else {
             match snap.as_ref().and_then(|s| s.last_batch) {
-                Some(b) if t as f64 - b < 90.0 => format!("updated {} s ago", (t as f64 - b).max(0.0) as i64),
-                Some(b) => format!("no data since {} (no server online)", crate::app::ago(b as i64)),
-                None => "waiting for the game's first data (it needs the Live module and a published server)"
+                Some(b) if t as f64 - b < 90.0 => tr!("updated {v1} s ago", v1 = (t as f64 - b).max(0.0) as i64),
+                Some(b) => tr!("no data since {v1} (no server online)", v1 = crate::app::ago(b as i64)),
+                None => tr!("waiting for the game's first data (it needs the Live module and a published server)")
                     .to_string(),
             }
         };
@@ -1045,69 +1064,101 @@ impl StatsPage {
         // (label, value, under it, help, graded key)
         let tiles: Vec<(&str, String, String, &str, Option<&str>)> = vec![
             (
-                "Online now",
+                tr!("Online now"),
                 s.online.to_string(),
-                format!(
-                    "{} server{} · peak today {}",
-                    s.servers,
-                    if s.servers == 1 { "" } else { "s" },
-                    s.peak_today
-                ),
-                "Players on the game's servers right now (each server reports every 10 s)",
+                if s.servers == 1 {
+                    tr!(
+                        "1 server · peak today {peak_today}",
+                        peak_today = s.peak_today
+                    )
+                } else {
+                    tr!(
+                        "{servers} servers · peak today {peak_today}",
+                        servers = s.servers,
+                        peak_today = s.peak_today
+                    )
+                },
+                tr!("Players on the game's servers right now (each server reports every 10 s)"),
                 None,
             ),
             (
-                "Players today",
+                tr!("Players today"),
                 s.players_today.to_string(),
-                format!("{} new · {} sessions", s.new_today, s.sessions_today),
-                "Players who played since midnight (local time); new = first session RoVibe knows of",
+                tr!(
+                    "{new_today} new · {sessions_today} sessions",
+                    new_today = s.new_today,
+                    sessions_today = s.sessions_today
+                ),
+                tr!(
+                    "Players who played since midnight (local time); new = first session RoVibe knows of"
+                ),
                 None,
             ),
             (
-                "Average playtime",
+                tr!("Average playtime"),
                 live::duration(s.playtime_per_player_s),
-                format!("per player today · {} players", s.players_today),
-                "Time played today per player, all their sessions together (Roblox's « playtime per user », \
-                 a key signal of its recommendations, counted up to 60 min a day)",
+                tr!(
+                    "per player today · {players_today} players",
+                    players_today = s.players_today
+                ),
+                tr!(
+                    "Time played today per player, all their sessions together (Roblox's « playtime per user », \
+                 a key signal of its recommendations, counted up to 60 min a day)"
+                ),
                 Some("playtime"),
             ),
             (
-                "Average session",
+                tr!("Average session"),
                 live::duration(s.avg_session_s),
-                format!("{} sessions today", s.sessions_today),
-                "Average length of one session (join to leave), over today's finished sessions",
+                tr!(
+                    "{sessions_today} sessions today",
+                    sessions_today = s.sessions_today
+                ),
+                tr!(
+                    "Average length of one session (join to leave), over today's finished sessions"
+                ),
                 Some("session"),
             ),
             (
-                "Bounce",
+                tr!("Bounce"),
                 pct(s.bounce),
-                format!("{} of {} new players", s.bounced, s.bounce_base),
-                "Share of today's new players whose first session lasted less than 60 seconds (Roblox's \
-                 « first-play bounce », a negative signal of its recommendations)",
+                tr!(
+                    "{bounced} of {bounce_base} new players",
+                    bounced = s.bounced,
+                    bounce_base = s.bounce_base
+                ),
+                tr!(
+                    "Share of today's new players whose first session lasted less than 60 seconds (Roblox's \
+                 « first-play bounce », a negative signal of its recommendations)"
+                ),
                 Some("bounce"),
             ),
             (
-                "D1 (so far)",
+                tr!("D1 (so far)"),
                 ret(&s.d1_today),
-                format!(
-                    "{}/{} · full day {}",
-                    s.d1_today.returned,
-                    s.d1_today.cohort,
-                    ret(&s.d1)
+                tr!(
+                    "{returned}/{cohort} · full day {v3}",
+                    returned = s.d1_today.returned,
+                    cohort = s.d1_today.cohort,
+                    v3 = ret(&s.d1)
                 ),
-                "Yesterday's new players who came back today; full day = the day before yesterday's, back yesterday",
+                tr!(
+                    "Yesterday's new players who came back today; full day = the day before yesterday's, back yesterday"
+                ),
                 Some("d1"),
             ),
             (
-                "D7 (so far)",
+                tr!("D7 (so far)"),
                 ret(&s.d7_today),
-                format!(
-                    "{}/{} · full day {}",
-                    s.d7_today.returned,
-                    s.d7_today.cohort,
-                    ret(&s.d7)
+                tr!(
+                    "{returned}/{cohort} · full day {v3}",
+                    returned = s.d7_today.returned,
+                    cohort = s.d7_today.cohort,
+                    v3 = ret(&s.d7)
                 ),
-                "New players of 7 days ago who came back today; full day = 8 days ago, back yesterday",
+                tr!(
+                    "New players of 7 days ago who came back today; full day = 8 days ago, back yesterday"
+                ),
                 Some("d7"),
             ),
         ];
@@ -1135,17 +1186,13 @@ impl StatsPage {
                     Some(grade) => {
                         let class = format!("rv-grade-{}", grade.key());
                         card.add_css_class(&class);
-                        let badge = gtk::Label::new(Some(grade.label()));
+                        let badge = gtk::Label::new(Some(rovibe_core::i18n::tr(grade.label())));
                         badge.add_css_class("rv-grade-badge");
                         badge.add_css_class(&class);
                         top.append(&badge);
-                        tip.push_str(&format!(
-                            "\n\nFor Roblox's recommendations: {} ({}), compared with other Roblox games.",
-                            grade.label().to_lowercase(),
-                            gr.basis
-                        ));
+                        tip.push_str(&tr!("\n\nFor Roblox's recommendations: {v1} ({basis}), compared with other Roblox games.", v1 = rovibe_core::i18n::tr(grade.label()).to_lowercase(), basis = gr.basis));
                     }
-                    None => tip.push_str(&format!("\n\nNot graded yet: {}.", gr.basis)),
+                    None => tip.push_str(&tr!("\n\nNot graded yet: {basis}.", basis = gr.basis)),
                 }
             }
             let v = gtk::Label::new(Some(&value));
@@ -1167,7 +1214,7 @@ impl StatsPage {
         // Players online, last hour.
         let area = gtk::DrawingArea::new();
         area.set_content_height(90);
-        area.set_tooltip_text(Some("Players online, last 60 minutes"));
+        area.set_tooltip_text(Some(tr!("Players online, last 60 minutes")));
         let from = t - 3600;
         area.set_draw_func(move |a, cr, w, h| {
             let fg = a.color();
@@ -1178,7 +1225,7 @@ impl StatsPage {
             cr.move_to(2.0, 10.0);
             let _ = cr.show_text(&format!("{max:.0}"));
             cr.move_to(2.0, h - 2.0);
-            let _ = cr.show_text("−60 min");
+            let _ = cr.show_text(tr!("−60 min"));
             let x = |t: i64| 30.0 + (t - from) as f64 / 3600.0 * (w - 34.0);
             let y = |n: i64| h - 14.0 - n as f64 / max * (h - 24.0);
             let (r, g, b) = COLORS[0];
@@ -1220,16 +1267,18 @@ impl StatsPage {
                 .take(8)
                 .map(|e| format!("{} {}", e.name, e.count))
                 .collect();
-            lines.push(format!("Events: {}", ev.join(" · ")));
+            lines.push(tr!("Events: {v1}", v1 = ev.join(" · ")));
         }
         for c in &s.economy {
-            lines.push(format!(
-                "{}: +{} earned, −{} spent",
-                c.currency, c.earned, c.spent
+            lines.push(tr!(
+                "{currency}: +{earned} earned, −{spent} spent",
+                currency = c.currency,
+                earned = c.earned,
+                spent = c.spent
             ));
         }
         if !lines.is_empty() {
-            let l = gtk::Label::new(Some(&format!("Today · {}", lines.join("\n"))));
+            let l = gtk::Label::new(Some(&tr!("Today · {v1}", v1 = lines.join("\n"))));
             l.set_xalign(0.0);
             l.set_wrap(true);
             l.set_selectable(true);
@@ -1247,7 +1296,7 @@ impl StatsPage {
             _ => vec!["stats".into(), "fetch".into(), "--all".into()],
         };
         self.fetch_btn.set_sensitive(false);
-        self.status.set_text("Fetching from Roblox…");
+        self.status.set_text(tr!("Fetching from Roblox…"));
         let me = self.clone();
         run_rovibe(args, move |r| {
             me.fetching.set(false);
@@ -1276,9 +1325,9 @@ impl StatsPage {
                             })
                             .collect();
                         (me.toast)(&if errs.is_empty() {
-                            format!("{n} values fetched")
+                            tr!("{n} values fetched", n)
                         } else {
-                            format!("{n} values fetched; {}", errs[0])
+                            tr!("{n} values fetched; {v1}", n, v1 = errs[0])
                         });
                     }
                 }
@@ -1312,7 +1361,7 @@ impl StatsPage {
 
     fn instrument(self: &Rc<Self>, b: &gtk::Button) {
         let Some(g) = self.selected() else {
-            return (self.toast)("Choose a game first");
+            return (self.toast)(tr!("Choose a game first"));
         };
         b.set_sensitive(false);
         let b = b.clone();
@@ -1329,9 +1378,9 @@ impl StatsPage {
                             .iter()
                             .any(|f| f.as_str().is_some_and(|f| !f.ends_with("SKILL.md"))))
                         {
-                            "added: ask an agent to set the game's onboarding steps"
+                            tr!("added: ask an agent to set the game's onboarding steps")
                         } else {
-                            "is already there"
+                            tr!("is already there")
                         }
                     )),
                     Err(e) => (me.toast)(&e),
@@ -1380,53 +1429,63 @@ impl StatsPage {
         use rovibe_core::secrets::{self, Store};
         let paths = self.ctx.borrow().paths.clone();
         let where_ = |s: Store| match s {
-            Store::Env => "from its ROVIBE_KEY_… variable",
-            Store::SecretService => "saved in the desktop keyring",
-            Store::File => "saved in a private file",
+            Store::Env => tr!("from its ROVIBE_KEY_… variable"),
+            Store::SecretService => tr!("saved in the desktop keyring"),
+            Store::File => tr!("saved in a private file"),
         };
         // (key, title, without it, how to create it)
         let specs: [(&str, &str, &str, &str); 5] = [
             (
                 "analytics",
-                "Stats (analytics)",
-                "Not set: RoVibe cannot read your games' stats",
-                "API system universe-analytics, operation read, on your experiences.",
+                tr!("Stats (analytics)"),
+                tr!("Not set: RoVibe cannot read your games' stats"),
+                tr!("API system universe-analytics, operation read, on your experiences."),
             ),
             (
                 "live",
-                "Live stats (optional)",
-                "Not set: live stats use the analytics key, if it has these permissions too",
-                "API systems memory-store (queue: dequeue, discard; sorted map: write) and universe-datastores \
+                tr!("Live stats (optional)"),
+                tr!("Not set: live stats use the analytics key, if it has these permissions too"),
+                tr!(
+                    "API systems memory-store (queue: dequeue, discard; sorted map: write) and universe-datastores \
                  (objects: list, read, delete), on your experiences. Or add them to the analytics key and \
-                 leave this empty.",
+                 leave this empty."
+                ),
             ),
             (
                 "agent-save",
-                "Saved versions (agents)",
-                "Not set: agents cannot upload Saved versions (players never see those)",
-                "API system universe-places, operation write, on your experiences. The Publish dialog \
-                 (Ctrl+Shift+P) uses it too, after you confirm.",
+                tr!("Saved versions (agents)"),
+                tr!("Not set: agents cannot upload Saved versions (players never see those)"),
+                tr!(
+                    "API system universe-places, operation write, on your experiences. The Publish dialog \
+                 (Ctrl+Shift+P) uses it too, after you confirm."
+                ),
             ),
             (
                 "agent-cloud",
-                "Cloud actions for agents (optional)",
-                "Not set: agents cannot run Luau tests in the cloud or manage events and thumbnails",
-                "API systems luau-execution-sessions (write), game events (universe.event: read, write) and \
-                 assets (asset: read, write), on your experiences. Agents then ask you before each call.",
+                tr!("Cloud actions for agents (optional)"),
+                tr!(
+                    "Not set: agents cannot run Luau tests in the cloud or manage events and thumbnails"
+                ),
+                tr!(
+                    "API systems luau-execution-sessions (write), game events (universe.event: read, write) and \
+                 assets (asset: read, write), on your experiences. Agents then ask you before each call."
+                ),
             ),
             (
                 "datastore",
-                "Data stores (optional)",
-                "Not set: the Stats page does not read values your games save",
-                "API system universe-datastores, operation read (objects), on your experiences.",
+                tr!("Data stores (optional)"),
+                tr!("Not set: the Stats page does not read values your games save"),
+                tr!(
+                    "API system universe-datastores, operation read (objects), on your experiences."
+                ),
             ),
         ];
         let body = gtk::Box::new(gtk::Orientation::Vertical, 18);
-        let intro = gtk::Label::new(Some(
+        let intro = gtk::Label::new(Some(tr!(
             "Create each key on create.roblox.com › Creator Dashboard › Open Cloud › API Keys, from your own \
              account, also for group games (group keys cannot read analytics or upload places). One key per \
-             line below, with only what it needs. Keys never go into the config, the database or the logs.",
-        ));
+             line below, with only what it needs. Keys never go into the config, the database or the logs."
+        )));
         intro.set_wrap(true);
         intro.set_xalign(0.0);
         intro.add_css_class("dim-label");
@@ -1445,7 +1504,7 @@ impl StatsPage {
                 })
                 .build();
             if matches!(current, Some((_, Store::SecretService | Store::File))) {
-                let rm = gtk::Button::with_label("Remove");
+                let rm = gtk::Button::with_label(tr!("Remove"));
                 rm.add_css_class("flat");
                 rm.set_valign(gtk::Align::Center);
                 let (me, p, st) = (self.clone(), paths.clone(), state.clone());
@@ -1454,7 +1513,7 @@ impl StatsPage {
                         Ok(_) => {
                             st.set_title(unset);
                             b.set_visible(false);
-                            (me.toast)(&format!("{title} key removed"));
+                            (me.toast)(&tr!("{title} key removed", title));
                         }
                         Err(e) => (me.toast)(&format!("{e:#}")),
                     }
@@ -1464,9 +1523,9 @@ impl StatsPage {
             }
             let entry = adw::PasswordEntryRow::builder()
                 .title(if current.is_some() {
-                    "Replace with a new key"
+                    tr!("Replace with a new key")
                 } else {
-                    "Paste the key here"
+                    tr!("Paste the key here")
                 })
                 .build();
             group.add(&state);
@@ -1474,10 +1533,10 @@ impl StatsPage {
             body.append(&group);
             entries.push((key, entry));
         }
-        let publish = gtk::Label::new(Some(
+        let publish = gtk::Label::new(Some(tr!(
             "Publishing to players (Ctrl+Shift+P) uses the Saved versions key too, after you confirm in the \
-             Publish dialog; agents' tools can only send Saved versions.",
-        ));
+             Publish dialog; agents' tools can only send Saved versions."
+        )));
         publish.set_wrap(true);
         publish.set_xalign(0.0);
         publish.add_css_class("dim-label");
@@ -1485,12 +1544,12 @@ impl StatsPage {
         body.append(&publish);
 
         let d = adw::Dialog::builder()
-            .title("API keys")
+            .title(tr!("API keys"))
             .content_width(560)
             .content_height(680)
             .build();
         let header = adw::HeaderBar::new();
-        let ok = gtk::Button::with_label("Save");
+        let ok = gtk::Button::with_label(tr!("Save"));
         ok.add_css_class("suggested-action");
         header.pack_end(&ok);
         let tv = adw::ToolbarView::new();
@@ -1529,7 +1588,7 @@ impl StatsPage {
             if saved.is_empty() {
                 return;
             }
-            (me.toast)(&format!("Key saved: {}", saved.join(", ")));
+            (me.toast)(&tr!("Key saved: {v1}", v1 = saved.join(", ")));
             me.reload();
             if saved.iter().any(|s| s.starts_with("analytics")) {
                 me.fetch(false);
@@ -1540,19 +1599,22 @@ impl StatsPage {
 
     fn annotate_dialog(self: &Rc<Self>) {
         let Some(g) = self.selected() else {
-            return (self.toast)("Choose a game first");
+            return (self.toast)(tr!("Choose a game first"));
         };
         let day = adw::EntryRow::builder()
-            .title("Day (YYYY-MM-DD)")
+            .title(tr!("Day (YYYY-MM-DD)"))
             .text(today())
             .build();
         let kinds = gtk::StringList::new(&stats::ANNOTATION_KINDS);
-        let kind = adw::ComboRow::builder().title("Kind").model(&kinds).build();
-        let text = adw::EntryRow::builder().title("What happened").build();
+        let kind = adw::ComboRow::builder()
+            .title(tr!("Kind"))
+            .model(&kinds)
+            .build();
+        let text = adw::EntryRow::builder().title(tr!("What happened")).build();
         let (d, ok) = self.dialog(
-            &format!("Annotate « {} »", g.name),
+            &tr!("Annotate « {name} »", name = g.name),
             &[day.upcast_ref(), kind.upcast_ref(), text.upcast_ref()],
-            "Add",
+            tr!("Add"),
         );
         let me = self.clone();
         let dd = d.clone();

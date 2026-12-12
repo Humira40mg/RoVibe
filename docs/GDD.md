@@ -65,7 +65,7 @@ with everything answered so far. Settings, all optional:
 ```toml
 [gdd]
 model = ""          # empty: Claude Code's default; e.g. "opus" for the strongest designer
-language = "auto"   # fr or en; auto: [voice] language, then the system's LANG
+language = "auto"   # en, fr, es, pt or de; auto: the window's language (Settings, [ui] language)
 timeout_min = 10    # longest wait for one answer
 ```
 

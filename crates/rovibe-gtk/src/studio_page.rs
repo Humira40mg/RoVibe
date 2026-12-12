@@ -56,9 +56,9 @@ pub fn mins_left(t: i64) -> String {
     if d <= 0 {
         "expired".into()
     } else if d < 60 {
-        format!("{d} s left")
+        tr!("{d} s left", d)
     } else {
-        format!("{} min left", (d + 59) / 60)
+        tr!("{v1} min left", v1 = (d + 59) / 60)
     }
 }
 
@@ -79,14 +79,14 @@ impl StudioPage {
         content.set_margin_end(12);
 
         let locks = boxed();
-        content.append(&heading("Locks"));
+        content.append(&heading(tr!("Locks")));
         content.append(&locks);
 
         let queue = boxed();
-        content.append(&heading("Waiting"));
+        content.append(&heading(tr!("Waiting")));
         content.append(&queue);
 
-        content.append(&heading("Open in Studio"));
+        content.append(&heading(tr!("Open in Studio")));
         let open_box = boxed();
         let row = adw::ActionRow::new();
         let open_title = gtk::Label::new(None);
@@ -96,16 +96,16 @@ impl StudioPage {
         let open_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         open_buttons.set_valign(gtk::Align::Center);
         for (label, target, tip) in [
-            ("World", "world", "The game's world file"),
+            (tr!("World"), "world", tr!("The game's world file")),
             (
-                "Scratch copy",
+                tr!("Scratch copy"),
                 "scratch",
-                "A throwaway copy of the world, for tests",
+                tr!("A throwaway copy of the world, for tests"),
             ),
             (
-                "Cloud place",
+                tr!("Cloud place"),
                 "cloud",
-                "The place on Roblox (needs its ids)",
+                tr!("The place on Roblox (needs its ids)"),
             ),
         ] {
             let b = gtk::Button::with_label(label);
@@ -117,9 +117,9 @@ impl StudioPage {
         row.add_suffix(&open_buttons);
         open_box.append(&row);
         content.append(&open_box);
-        let hint = gtk::Label::new(Some(
-            "Opening takes the studio lock as you if it is free. What was open is saved first, never published.",
-        ));
+        let hint = gtk::Label::new(Some(tr!(
+            "Opening takes the studio lock as you if it is free. What was open is saved first, never published."
+        )));
         hint.add_css_class("dim-label");
         hint.set_xalign(0.0);
         hint.set_wrap(true);
@@ -127,7 +127,7 @@ impl StudioPage {
         content.append(&hint);
 
         let recent = boxed();
-        content.append(&heading("Recent"));
+        content.append(&heading(tr!("Recent")));
         content.append(&recent);
 
         let clamp = adw::Clamp::builder()
@@ -175,7 +175,7 @@ impl StudioPage {
         for res in Resource::ALL {
             let row = adw::ActionRow::new();
             row.set_title(match res {
-                Resource::Studio => "Roblox Studio",
+                Resource::Studio => tr!("Roblox Studio"),
                 Resource::Gpu => "GPU",
             });
             match st.locks.iter().find(|l| l.resource == res) {
@@ -187,29 +187,35 @@ impl StudioPage {
                     let idle = l
                         .idle_deadline()
                         .filter(|d| *d < l.expires_at)
-                        .map(|d| format!(", freed at {} if Studio stays unused", clock(d)))
+                        .map(|d| tr!(", freed at {v1} if Studio stays unused", v1 = clock(d)))
                         .unwrap_or_default();
-                    row.set_subtitle(&format!(
-                        "{}{}{game} · {} (until {}, hard cap {}{idle})",
-                        l.holder_label,
-                        if mine { " (this window)" } else { "" },
-                        mins_left(l.deadline()),
-                        clock(l.expires_at),
-                        clock(l.max_until)
+                    row.set_subtitle(&tr!(
+                        "{holder_label}{v2}{game} · {v3} (until {v4}, hard cap {v5}{idle})",
+                        holder_label = l.holder_label,
+                        v2 = if mine { tr!(" (this window)") } else { "" },
+                        game,
+                        v3 = mins_left(l.deadline()),
+                        v4 = clock(l.expires_at),
+                        v5 = clock(l.max_until),
+                        idle
                     ));
                     if mine {
-                        row.add_suffix(&self.button("Release", StudioAction::Release(res), None));
+                        row.add_suffix(&self.button(
+                            tr!("Release"),
+                            StudioAction::Release(res),
+                            None,
+                        ));
                     } else {
                         row.add_suffix(&self.button(
-                            "Break",
+                            tr!("Break"),
                             StudioAction::Break(res),
                             Some("destructive-action"),
                         ));
                     }
                 }
                 None => {
-                    row.set_subtitle("free");
-                    row.add_suffix(&self.button("Take", StudioAction::Take(res), None));
+                    row.set_subtitle(tr!("free"));
+                    row.add_suffix(&self.button(tr!("Take"), StudioAction::Take(res), None));
                 }
             }
             self.locks.append(&row);
@@ -218,29 +224,35 @@ impl StudioPage {
         clear(&self.queue);
         if st.queue.is_empty() {
             let r = adw::ActionRow::new();
-            r.set_title("Nobody is waiting");
+            r.set_title(tr!("Nobody is waiting"));
             self.queue.append(&r);
         }
         for (i, w) in st.queue.iter().enumerate() {
             let r = adw::ActionRow::new();
             r.set_title(&format!("#{} {} — {}", i + 1, w.holder_label, w.resource));
             let game = game_name(w.game_id).unwrap_or_default();
-            r.set_subtitle(&format!("{game} waiting since {}", clock(w.enqueued_at)));
+            r.set_subtitle(&tr!(
+                "{game} waiting since {v1}",
+                game,
+                v1 = clock(w.enqueued_at)
+            ));
             self.queue.append(&r);
         }
 
         let selected = selected_game.and_then(|s| games::get(&ctx.db, s).ok());
         match &selected {
-            Some(g) => self.open_title.set_markup(&format!(
-                "<b>{}</b>\n<small>{}</small>",
-                glib::markup_escape_text(&g.name),
-                glib::markup_escape_text(
+            Some(g) => self.open_title.set_markup(&tr!(
+                "<b>{v1}</b>\n<small>{v2}</small>",
+                v1 = glib::markup_escape_text(&g.name),
+                v2 = glib::markup_escape_text(
                     &games::world_file(&ctx.config, g)
                         .map(|p| rovibe_core::util::display_path(&p))
                         .unwrap_or_default()
                 )
             )),
-            None => self.open_title.set_text("Select a game in the sidebar"),
+            None => self
+                .open_title
+                .set_text(tr!("Select a game in the sidebar")),
         }
         self.open_buttons.set_sensitive(selected.is_some());
 
@@ -264,7 +276,7 @@ impl StudioPage {
         }
         if shown == 0 {
             let r = adw::ActionRow::new();
-            r.set_title("Nothing yet");
+            r.set_title(tr!("Nothing yet"));
             self.recent.append(&r);
         }
     }
@@ -304,7 +316,7 @@ pub fn run_rovibe(
         };
         let v: serde_json::Value = match serde_json::from_str(&out) {
             Ok(v) => v,
-            Err(_) => return done(Err(format!("unexpected answer: {out}"))),
+            Err(_) => return done(Err(tr!("unexpected answer: {out}", out))),
         };
         match v.get("error").and_then(|e| e.as_str()) {
             Some(e) => done(Err(e.to_string())),

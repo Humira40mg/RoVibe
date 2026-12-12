@@ -240,11 +240,11 @@ impl Terminals {
             .child(
                 &adw::ButtonContent::builder()
                     .icon_name("view-grid-symbolic")
-                    .label("Side by side")
+                    .label(tr!("Side by side"))
                     .build(),
             )
             .action_name("app.tile")
-            .tooltip_text("Show every open session side by side (Ctrl+Shift+G)")
+            .tooltip_text(tr!("Show every open session side by side (Ctrl+Shift+G)"))
             .build();
         tiles.add_css_class("flat");
         notebook.set_action_widget(&tiles, gtk::PackType::End);
@@ -566,7 +566,7 @@ impl Terminals {
         let close = gtk::Button::from_icon_name("window-close-symbolic");
         close.add_css_class("flat");
         close.add_css_class("rv-tab-close");
-        close.set_tooltip_text(Some("Close (Ctrl+Shift+W)"));
+        close.set_tooltip_text(Some(tr!("Close (Ctrl+Shift+W)")));
         let tab = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         if let Some(g) = &game {
             let dot = gtk::Label::new(Some("●"));
@@ -590,7 +590,7 @@ impl Terminals {
         let bar_close = gtk::Button::from_icon_name("window-close-symbolic");
         bar_close.add_css_class("flat");
         bar_close.add_css_class("rv-tab-close");
-        bar_close.set_tooltip_text(Some("Close (Ctrl+Shift+W)"));
+        bar_close.set_tooltip_text(Some(tr!("Close (Ctrl+Shift+W)")));
         let me = self.clone();
         let t2 = term.clone();
         bar_close.connect_clicked(move |_| me.close(&t2));
@@ -727,7 +727,7 @@ impl Terminals {
             gio::Cancellable::NONE,
             move |res| {
                 if let Err(e) = res {
-                    t3.feed(format!("\r\nRoVibe: cannot start the program: {e}\r\n").as_bytes());
+                    t3.feed(tr!("\r\nRoVibe: cannot start the program: {e}\r\n", e).as_bytes());
                 }
             },
         );

@@ -74,10 +74,10 @@ fn inline_md(s: &str) -> String {
                     None => (inner, inner.rsplit('/').next().unwrap_or(inner)),
                 };
                 let target = target.split('#').next().unwrap_or(target).trim();
-                out.push_str(&format!(
-                    "<a href=\"note:{}\">{}</a>",
-                    esc(target),
-                    esc(label.trim())
+                out.push_str(&tr!(
+                    "<a href=\"note:{v1}\">{v2}</a>",
+                    v1 = esc(target),
+                    v2 = esc(label.trim())
                 ));
                 rest = &r[j + 2..];
                 continue;
@@ -156,23 +156,23 @@ pub struct MemoryPage {
 impl MemoryPage {
     pub fn new(ctx: Shared, toast: Rc<dyn Fn(&str)>) -> Rc<MemoryPage> {
         let search = gtk::SearchEntry::new();
-        search.set_placeholder_text(Some("Search systems, modules, decisions, lessons…"));
+        search.set_placeholder_text(Some(tr!("Search systems, modules, decisions, lessons…")));
         search.set_hexpand(true);
-        let mut kinds = vec!["All kinds"];
+        let mut kinds = vec![tr!("All kinds")];
         kinds.extend(KINDS.iter().copied().filter(|k| *k != "index"));
         let kind = gtk::DropDown::from_strings(&kinds);
-        let game_model = gtk::StringList::new(&["All games"]);
+        let game_model = gtk::StringList::new(&[tr!("All games")]);
         let game = gtk::DropDown::builder().model(&game_model).build();
         let count = gtk::Label::new(None);
         count.add_css_class("dim-label");
-        let scan = gtk::Button::with_label("Map the code");
+        let scan = gtk::Button::with_label(tr!("Map the code"));
         scan.set_tooltip_text(Some(
-            "Write one note per script module of the chosen game (or every game), with its require/import links",
+            tr!("Write one note per script module of the chosen game (or every game), with its require/import links"),
         ));
         let vault = gtk::Button::from_icon_name("folder-open-symbolic");
-        vault.set_tooltip_text(Some(
-            "Open the vault folder (open it in Obsidian as a vault)",
-        ));
+        vault.set_tooltip_text(Some(tr!(
+            "Open the vault folder (open it in Obsidian as a vault)"
+        )));
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         bar.set_margin_top(8);
         bar.set_margin_bottom(8);
@@ -357,7 +357,7 @@ impl MemoryPage {
         }
         let keep = self.selected_game();
         self.filling_games.set(true);
-        let mut names = vec!["All games".to_string()];
+        let mut names = vec![tr!("All games").to_string()];
         names.extend(list.iter().map(|g| g.name.clone()));
         self.game_model.splice(
             0,
@@ -524,11 +524,11 @@ impl MemoryPage {
         *self.current.borrow_mut() = None;
         let s = adw::StatusPage::builder()
             .icon_name("x-office-document-symbolic")
-            .title("Game memory")
+            .title(tr!("Game memory"))
             .description(
-                "Markdown notes on each game's systems, script modules, decisions and lessons, written by \
+                tr!("Markdown notes on each game's systems, script modules, decisions and lessons, written by \
                  you and by agents. Agents search it before building something and get a short briefing \
-                 when they start.\n\nThe folder is an Obsidian vault: open it there to edit and see the full graph.",
+                 when they start.\n\nThe folder is an Obsidian vault: open it there to edit and see the full graph."),
             )
             .vexpand(true)
             .build();
@@ -599,7 +599,7 @@ impl MemoryPage {
             flow.insert(&self.link_button(r), -1);
         }
         for u in extra {
-            let x = gtk::Label::new(Some(&format!("{u} (no note yet)")));
+            let x = gtk::Label::new(Some(&tr!("{u} (no note yet)", u)));
             x.add_css_class("dim-label");
             flow.insert(&x, -1);
         }
@@ -614,7 +614,7 @@ impl MemoryPage {
         title.set_hexpand(true);
         title.set_wrap(true);
         head.append(&title);
-        let obsidian = gtk::Button::with_label("Open in Obsidian");
+        let obsidian = gtk::Button::with_label(tr!("Open in Obsidian"));
         obsidian.set_tooltip_text(Some(&memory::obsidian_uri(env, &n.path)));
         let uri = memory::obsidian_uri(env, &n.path);
         let me = self.clone();
@@ -624,13 +624,13 @@ impl MemoryPage {
             gtk::UriLauncher::new(&uri).launch(w.as_ref(), gio::Cancellable::NONE, move |r| {
                 if r.is_err() {
                     (me2.toast)(
-                        "Obsidian is not installed (or does not know this vault yet: open the vault folder in Obsidian once)",
+                        tr!("Obsidian is not installed (or does not know this vault yet: open the vault folder in Obsidian once)"),
                     );
                 }
             });
         });
         let edit = gtk::Button::from_icon_name("document-edit-symbolic");
-        edit.set_tooltip_text(Some("Open the Markdown file in your editor"));
+        edit.set_tooltip_text(Some(tr!("Open the Markdown file in your editor")));
         let file = n.file.clone();
         let me = self.clone();
         edit.connect_clicked(move |_| {
@@ -654,10 +654,10 @@ impl MemoryPage {
             Some(n.path.clone()),
             n.kind.clone(),
             (!n.tags.is_empty()).then(|| format!("#{}", n.tags.join(" #"))),
-            n.updated.clone().map(|u| format!("updated {u}")),
-            n.by.clone().map(|b| format!("by {b}")),
+            n.updated.clone().map(|u| tr!("updated {u}", u)),
+            n.by.clone().map(|b| tr!("by {b}", b)),
             n.generated
-                .then(|| "written by the module scan".to_string()),
+                .then(|| tr!("written by the module scan").to_string()),
         ]
         .into_iter()
         .flatten()
@@ -669,7 +669,7 @@ impl MemoryPage {
         m.set_selectable(true);
         self.detail.append(&m);
         if !n.files.is_empty() {
-            let f = gtk::Label::new(Some(&format!("Files: {}", n.files.join(", "))));
+            let f = gtk::Label::new(Some(&tr!("Files: {v1}", v1 = n.files.join(", "))));
             f.set_xalign(0.0);
             f.set_wrap(true);
             f.add_css_class("caption");
@@ -677,9 +677,10 @@ impl MemoryPage {
             self.detail.append(&f);
         }
         if !n.assets.is_empty() {
-            let a = gtk::Label::new(Some(&format!(
-                "Assets: {}",
-                n.assets
+            let a = gtk::Label::new(Some(&tr!(
+                "Assets: {v1}",
+                v1 = n
+                    .assets
                     .iter()
                     .map(|a| format!("#{} {} ({})", a.id, a.name, a.kind))
                     .collect::<Vec<_>>()
@@ -696,8 +697,8 @@ impl MemoryPage {
         frame.set_child(Some(&text));
         self.detail.append(&frame);
 
-        self.links_row("Links to", &n.links, &n.unresolved);
-        self.links_row("Linked from", &n.backlinks, &[]);
+        self.links_row(tr!("Links to"), &n.links, &n.unresolved);
+        self.links_row(tr!("Linked from"), &n.backlinks, &[]);
 
         if self
             .graph
@@ -705,7 +706,7 @@ impl MemoryPage {
             .as_ref()
             .is_some_and(|g| g.nodes.len() > 1)
         {
-            let l = gtk::Label::new(Some("Neighbourhood"));
+            let l = gtk::Label::new(Some(tr!("Neighbourhood")));
             l.set_xalign(0.0);
             l.add_css_class("heading");
             self.detail.append(&l);
@@ -740,7 +741,7 @@ impl MemoryPage {
                 let t = target.to_string();
                 glib::idle_add_local_once(move || me.show(&t));
             } else {
-                (me.toast)(&format!("No note « {target} » yet"));
+                (me.toast)(&tr!("No note « {target} » yet", target));
             }
             glib::Propagation::Stop
         });
@@ -869,16 +870,16 @@ impl MemoryPage {
                         .into_iter()
                         .flatten()
                         .map(|x| match x.get("skipped") {
-                            Some(s) => format!(
-                                "{}: skipped ({})",
-                                x["game"].as_str().unwrap_or(""),
-                                s.as_str().unwrap_or("")
+                            Some(s) => tr!(
+                                "{v1}: skipped ({v2})",
+                                v1 = x["game"].as_str().unwrap_or(""),
+                                v2 = s.as_str().unwrap_or("")
                             ),
-                            None => format!(
-                                "{}: {} modules, {} links",
-                                x["game"].as_str().unwrap_or(""),
-                                x["modules"],
-                                x["links"]
+                            None => tr!(
+                                "{v1}: {v2} modules, {v3} links",
+                                v1 = x["game"].as_str().unwrap_or(""),
+                                v2 = x["modules"],
+                                v3 = x["links"]
                             ),
                         })
                         .collect();

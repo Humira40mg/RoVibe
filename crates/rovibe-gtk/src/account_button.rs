@@ -54,10 +54,10 @@ impl AccountButton {
             .justify(gtk::Justification::Center)
             .build();
         let entry = gtk::Entry::builder()
-            .placeholder_text("Roblox username or user id")
+            .placeholder_text(tr!("Roblox username or user id"))
             .hexpand(true)
             .build();
-        let use_button = gtk::Button::with_label("Use");
+        let use_button = gtk::Button::with_label(tr!("Use"));
         use_button.add_css_class("suggested-action");
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         row.append(&entry);
@@ -68,7 +68,7 @@ impl AccountButton {
             .max_width_chars(34)
             .visible(false)
             .build();
-        let profile = gtk::Button::with_label("Open the Roblox profile");
+        let profile = gtk::Button::with_label(tr!("Open the Roblox profile"));
         profile.add_css_class("flat");
         let body = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -91,7 +91,7 @@ impl AccountButton {
         let button = gtk::MenuButton::builder()
             .child(&small)
             .popover(&popover)
-            .tooltip_text("Roblox account")
+            .tooltip_text(tr!("Roblox account"))
             .build();
         button.add_css_class("flat");
         button.add_css_class("rv-account");
@@ -216,24 +216,22 @@ impl AccountButton {
                 self.subtitle.set_label(&format!("@{}", a.name));
                 self.subtitle.set_visible(true);
                 let src = match a.source.strip_prefix("key:") {
-                    Some(k) => format!(
-                        "Owner of the « {k} » API key. Type another account below to show it instead."
-                    ),
-                    None => "Change it below; leave it empty and press Use to go back to the owner of your API key.".into(),
+                    Some(k) => tr!("Owner of the « {k} » API key. Type another account below to show it instead.", k),
+                    None => tr!("Change it below; leave it empty and press Use to go back to the owner of your API key.").into(),
                 };
                 self.source.set_label(&src);
                 self.entry
-                    .set_placeholder_text(Some("Another username or user id"));
+                    .set_placeholder_text(Some(tr!("Another username or user id")));
             }
             None => {
-                self.button.set_tooltip_text(Some("Roblox account"));
-                self.title.set_label("No Roblox account");
+                self.button.set_tooltip_text(Some(tr!("Roblox account")));
+                self.title.set_label(tr!("No Roblox account"));
                 self.subtitle.set_visible(false);
                 self.source.set_label(
-                    "Type your Roblox username to show your avatar here (an API key also tells RoVibe who you are).",
+                    tr!("Type your Roblox username to show your avatar here (an API key also tells RoVibe who you are)."),
                 );
                 self.entry
-                    .set_placeholder_text(Some("Roblox username or user id"));
+                    .set_placeholder_text(Some(tr!("Roblox username or user id")));
             }
         }
     }

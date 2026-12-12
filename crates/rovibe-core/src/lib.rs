@@ -16,6 +16,7 @@ pub mod docs;
 pub mod drift;
 pub mod games;
 pub mod gdd;
+pub mod i18n;
 pub mod instrument;
 pub mod journal;
 pub mod langsetup;

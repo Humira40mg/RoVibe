@@ -55,7 +55,7 @@ pub fn matches(query: &str, text: &str) -> bool {
 impl Palette {
     pub fn new() -> Palette {
         let entry = gtk::SearchEntry::builder()
-            .placeholder_text("Type a command…")
+            .placeholder_text(tr!("Type a command…"))
             .hexpand(true)
             .build();
         let list = gtk::ListBox::new();
