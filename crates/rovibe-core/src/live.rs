@@ -149,14 +149,18 @@ impl Client {
                 universe,
                 &format!("data-stores/{NAME}/entries?maxPageSize=256"),
             );
+            // Tokens are base64 (`+`, `/`, `=`): sent as is, Roblox reads another token and refuses it.
             if !token.is_empty() {
                 url.push_str("&pageToken=");
-                url.push_str(&token);
+                url.push_str(&crate::cloud::urlencode(&token));
             }
             let v = match send(|| self.agent.get(&url).header("x-api-key", &self.key).call()) {
                 Ok((_, v)) => v,
                 // No server has written the record yet: the data store does not exist.
                 Err(e) if e.status == 404 => break,
+                // A later page refused: read what was listed (finished hours are deleted once read, so
+                // the next rounds list fewer and reach the rest).
+                Err(e) if !token.is_empty() && e.status == 400 && !ids.is_empty() => break,
                 Err(e) => return Err(e),
             };
             for e in v["dataStoreEntries"].as_array().into_iter().flatten() {
