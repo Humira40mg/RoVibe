@@ -131,9 +131,36 @@ fn fake_roblox(state: Arc<Mutex<Fake>>) -> String {
                         (200, json!({}))
                     }
                     ("GET", "data-stores/RoVibeLive/entries") => {
-                        let e: Vec<Value> =
-                            st.store.iter().map(|(id, _)| json!({"id": id})).collect();
-                        (200, json!({"dataStoreEntries": e}))
+                        // One entry a page (Roblox may send fewer than asked), with base64-like tokens
+                        // that only read right when percent-encoded.
+                        let from = match param("pageToken") {
+                            None => Some(0),
+                            Some(t) => percent_decode(&t)
+                                .strip_prefix("pg+/")
+                                .and_then(|x| x.strip_suffix("=="))
+                                .and_then(|n| n.parse::<usize>().ok()),
+                        };
+                        match from {
+                            Some(i) => {
+                                let e: Vec<Value> = st
+                                    .store
+                                    .iter()
+                                    .skip(i)
+                                    .take(1)
+                                    .map(|(id, _)| json!({"id": id}))
+                                    .collect();
+                                let next = if i + 1 < st.store.len() {
+                                    format!("pg+/{}==", i + 1)
+                                } else {
+                                    String::new()
+                                };
+                                (200, json!({"dataStoreEntries": e, "nextPageToken": next}))
+                            }
+                            None => (
+                                400,
+                                json!({"code": "INVALID_ARGUMENT", "message": "Invalid page token."}),
+                            ),
+                        }
                     }
                     ("GET", r) if r.starts_with("data-stores/RoVibeLive/entries/") => {
                         let id = r.rsplit('/').next().unwrap();
@@ -160,6 +187,22 @@ fn fake_roblox(state: Arc<Mutex<Fake>>) -> String {
         }
     });
     base
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = vec![];
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            out.push(u8::from_str_radix(&s[i + 1..i + 3], 16).unwrap());
+            i += 3;
+        } else {
+            out.push(if b[i] == b'+' { b' ' } else { b[i] });
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap()
 }
 
 struct Env {
