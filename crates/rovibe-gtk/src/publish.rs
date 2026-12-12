@@ -150,8 +150,8 @@ fn check_and_merge(
     let conn = rovibe_core::db::open(&paths.db_file())?;
     if rovibe_core::cloud_merge::world_open_in_studio(&conn, g.id) {
         st.pull_error = Some(
-            "Studio has the world open, so RoVibe cannot bring this work into it now: it does so by itself \
-             the next time an agent opens the world, or close the world in Studio and open this window again."
+            tr!("Studio has the world open, so RoVibe cannot bring this work into it now: it does so by itself \
+             the next time an agent opens the world, or close the world in Studio and open this window again.")
                 .into(),
         );
         return Ok(st);
@@ -179,23 +179,25 @@ fn describe(p: &Prepared) -> String {
         .map(|d| crate::app::ago(d.as_secs() as i64))
         .unwrap_or_default();
     match &p.code {
-        Some(code) => format!(
-            "{} (world saved {age}) + code {} · {} scripts · {:.1} MB{}",
-            p.world.display(),
-            code.parent().unwrap_or(code).display(),
-            p.scripts,
-            p.size_bytes as f64 / 1048576.0,
-            if p.reused {
-                " · unchanged since the last upload"
+        Some(code) => tr!(
+            "{world} (world saved {age}) + code {v2} · {scripts} scripts · {v4} MB{v5}",
+            world = p.world.display(),
+            age,
+            v2 = code.parent().unwrap_or(code).display(),
+            scripts = p.scripts,
+            v4 = format!("{:.1}", p.size_bytes as f64 / 1048576.0),
+            v5 = if p.reused {
+                tr!(" · unchanged since the last upload")
             } else {
                 ""
             }
         ),
-        None => format!(
-            "{} · saved {age} · {} scripts · {:.1} MB",
-            p.file.display(),
-            p.scripts,
-            p.size_bytes as f64 / 1048576.0
+        None => tr!(
+            "{file} · saved {age} · {scripts} scripts · {v3} MB",
+            file = p.file.display(),
+            age,
+            scripts = p.scripts,
+            v3 = format!("{:.1}", p.size_bytes as f64 / 1048576.0)
         ),
     }
 }
@@ -215,20 +217,20 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
         (c.paths.clone(), c.config.clone())
     };
     let info = adw::PreferencesGroup::builder()
-        .description("Players get this version as soon as Roblox has it: press Publish to confirm. Agents can only upload Saved versions; this is the only place in RoVibe that publishes.")
+        .description(tr!("Players get this version as soon as Roblox has it: press Publish to confirm. Agents can only upload Saved versions; this is the only place in RoVibe that publishes."))
         .build();
     // Checked before anything is sent: the world must exist; its code is merged in below.
     let file = places::place_file(&cfg, &g, None);
     info.add(&row(
-        "Place",
+        tr!("Place"),
         &g.place_id
             .map(|p| p.to_string())
-            .unwrap_or_else(|| "no place id: set it in the game first".into()),
+            .unwrap_or_else(|| tr!("no place id: set it in the game first").into()),
     ));
     let file_row = row(
-        "File",
+        tr!("File"),
         &match &file {
-            Ok((f, _)) => format!("{} · adding the game's code…", f.display()),
+            Ok((f, _)) => tr!("{f} · adding the game's code…", f = f.display()),
             Err(e) => format!("{e:#}"),
         },
     );
@@ -245,8 +247,10 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
         > 0;
     if studio_open {
         let w = row(
-            "Studio has this world open",
-            "Unsaved changes in Studio are not in the file: save in Studio (or release the studio lock) first.",
+            tr!("Studio has this world open"),
+            tr!(
+                "Unsaved changes in Studio are not in the file: save in Studio (or release the studio lock) first."
+            ),
         );
         w.add_css_class("warning");
         info.add(&w);
@@ -254,11 +258,13 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
 
     // Others at work on the game: the upload takes their unfinished code and world.
     let busy = rovibe_core::drift::busy(&ctx.borrow().db, g.id, None, None).unwrap_or_default();
-    let busy_ok = gtk::CheckButton::with_label("Publish anyway");
+    let busy_ok = gtk::CheckButton::with_label(tr!("Publish anyway"));
     if !busy.is_empty() {
         let w = row(
-            &format!("At work on this game: {}", busy.join(", ")),
-            "Publishing sends the whole world and code folder, their unfinished work included.",
+            &tr!("At work on this game: {v1}", v1 = busy.join(", ")),
+            tr!(
+                "Publishing sends the whole world and code folder, their unfinished work included."
+            ),
         );
         w.add_css_class("warning");
         busy_ok.set_valign(gtk::Align::Center);
@@ -267,11 +273,11 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
     }
     // Work saved only in the place on Roblox, that publishing the world would erase (filled below).
     let cloud_row = row(
-        "Place on Roblox",
-        "checking for work the world does not have…",
+        tr!("Place on Roblox"),
+        tr!("checking for work the world does not have…"),
     );
     info.add(&cloud_row);
-    let cloud_ok = gtk::CheckButton::with_label("Erase it");
+    let cloud_ok = gtk::CheckButton::with_label(tr!("Erase it"));
     cloud_ok.set_valign(gtk::Align::Center);
     cloud_ok.set_visible(false);
     cloud_row.add_suffix(&cloud_ok);
@@ -288,12 +294,14 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
         .map(|(k, _)| k);
     if key.is_none() {
         let w = row(
-            "No key yet",
-            "Publishing uses the key for saved versions: menu › API keys… › Saved versions (universe-places \
-             system, write, for this experience, created from your own account).",
+            tr!("No key yet"),
+            tr!(
+                "Publishing uses the key for saved versions: menu › API keys… › Saved versions (universe-places \
+             system, write, for this experience, created from your own account)."
+            ),
         );
         w.add_css_class("warning");
-        let open = gtk::Button::with_label("API keys…");
+        let open = gtk::Button::with_label(tr!("API keys…"));
         open.set_valign(gtk::Align::Center);
         open.set_action_name(Some("app.api-keys"));
         w.add_suffix(&open);
@@ -313,11 +321,11 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
     body.append(&spinner);
 
     let d = adw::Dialog::builder()
-        .title(format!("Publish « {} » to players", g.name))
+        .title(tr!("Publish « {name} » to players", name = g.name))
         .content_width(560)
         .build();
     let header = adw::HeaderBar::new();
-    let ok = gtk::Button::with_label("Publish");
+    let ok = gtk::Button::with_label(tr!("Publish"));
     ok.add_css_class("destructive-action");
     ok.set_sensitive(false);
     header.pack_end(&ok);
@@ -386,15 +394,10 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
                     let mut extra: Vec<String> = vec![];
                     if let Some(p) = &st.pulled {
                         if !p.merged.is_empty() {
-                            extra.push(format!(
-                                "Brought into the world from Roblox (v{}): {} — the world before is backed up{}.",
-                                p.cloud_version,
-                                p.summary,
-                                p.backup
+                            extra.push(tr!("Brought into the world from Roblox (v{cloud_version}): {summary} — the world before is backed up{v3}.", cloud_version = p.cloud_version, summary = p.summary, v3 = p.backup
                                     .as_ref()
                                     .map(|b| format!(" ({})", b.display()))
-                                    .unwrap_or_default()
-                            ));
+                                    .unwrap_or_default()));
                         }
                     }
                     if let Some(e) = &st.pull_error {
@@ -414,12 +417,10 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
                     };
                     match (&st.cloud, &st.cloud_error) {
                         (Some(c), _) if c.blocked => {
-                            cloud_row
-                                .set_title("The place on Roblox has work the world does not have");
-                            cloud_row.set_subtitle(&format!(
-                                "{} Publishing erases it: redo it in the world first, or tick « Erase it ».",
-                                c.summary
+                            cloud_row.set_title(tr!(
+                                "The place on Roblox has work the world does not have"
                             ));
+                            cloud_row.set_subtitle(&tr!("{summary} Publishing erases it: redo it in the world first, or tick « Erase it ».", summary = c.summary));
                             cloud_row.add_css_class("error");
                             cloud_ok.set_visible(true);
                             let mut lines: Vec<String> = c
@@ -449,20 +450,20 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
                             }
                         }
                         (None, Some(e)) => {
-                            cloud_row.set_subtitle(&format!("not checked: {e}"));
+                            cloud_row.set_subtitle(&tr!("not checked: {e}", e));
                             cloud_row.add_css_class("warning");
                         }
                         (None, None) => {
-                            cloud_row.set_subtitle("not checked ([sync] check = false)")
+                            cloud_row.set_subtitle(tr!("not checked ([sync] check = false)"))
                         }
                     }
                     *check.borrow_mut() = Some(st);
                     update();
                 }
                 Err(e) => {
-                    file_row.set_subtitle("cannot be sent (below)");
+                    file_row.set_subtitle(tr!("cannot be sent (below)"));
                     file_row.add_css_class("error");
-                    cloud_row.set_subtitle("not checked");
+                    cloud_row.set_subtitle(tr!("not checked"));
                     err.set_text(&format!("{e:#}"));
                     err.set_visible(true);
                 }
@@ -533,7 +534,11 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
                         "place.published",
                         &detail,
                     );
-                    toast(&format!("« {} » published: version {version}", g.name));
+                    toast(&tr!(
+                        "« {name} » published: version {version}",
+                        name = g.name,
+                        version
+                    ));
                     dd.close();
                 }
                 Err(e) => {

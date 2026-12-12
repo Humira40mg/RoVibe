@@ -4,6 +4,9 @@
 //! never redraw; data is reloaded on events (focus, user actions, inotify on the database), not by polling.
 //! The only periodic wake-up is a 30 s tick while a lock is held, to update the time left.
 
+#[macro_use]
+extern crate rovibe_core;
+
 mod account_button;
 mod add_game;
 mod app;
@@ -26,6 +29,9 @@ mod terminals;
 use adw::prelude::*;
 
 pub const APP_ID: &str = "io.github.humira40mg.RoVibe";
+
+/// Set by Settings when the language changed and the user asked to restart now.
+pub static RESTART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn main() -> gtk::glib::ExitCode {
     // Measured on the target laptop (docs/MEASUREMENTS.md): the Cairo renderer uses ~12 MB less and
@@ -72,5 +78,27 @@ fn main() -> gtk::glib::ExitCode {
         }
     });
     app.connect_shutdown(|_| discord::stop());
-    app.run()
+    let code = app.run();
+    drop(app);
+    if RESTART.load(std::sync::atomic::Ordering::SeqCst) {
+        restart();
+    }
+    code
+}
+
+/// Starts RoVibe again once this process is gone (GApplication allows one window process).
+fn restart() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let r = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(r#"sleep 0.5; exec "$0" "$@""#)
+        .arg(exe)
+        .args(std::env::args_os().skip(1))
+        .stdin(std::process::Stdio::null())
+        .spawn();
+    if let Err(e) = r {
+        eprintln!("rovibe-app: could not restart: {e}");
+    }
 }

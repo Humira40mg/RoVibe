@@ -81,13 +81,21 @@ pub struct App {
 }
 
 const PAGES: [(&str, &str, &str); 7] = [
-    ("agents", "Agents", "utilities-terminal-symbolic"),
-    ("assets", "Assets", "folder-pictures-symbolic"),
-    ("memory", "Memory", "x-office-document-symbolic"),
-    ("stats", "Stats", "x-office-spreadsheet-symbolic"),
-    ("studio", "Studio & locks", "system-lock-screen-symbolic"),
-    ("mcp", "MCP Control", "network-server-symbolic"),
-    ("blender", "Blender", "applications-graphics-symbolic"),
+    ("agents", tr_noop!("Agents"), "utilities-terminal-symbolic"),
+    ("assets", tr_noop!("Assets"), "folder-pictures-symbolic"),
+    ("memory", tr_noop!("Memory"), "x-office-document-symbolic"),
+    ("stats", tr_noop!("Stats"), "x-office-spreadsheet-symbolic"),
+    (
+        "studio",
+        tr_noop!("Studio & locks"),
+        "system-lock-screen-symbolic",
+    ),
+    ("mcp", tr_noop!("MCP Control"), "network-server-symbolic"),
+    (
+        "blender",
+        tr_noop!("Blender"),
+        "applications-graphics-symbolic",
+    ),
 ];
 
 // French AZERTY keyboards type digits with Shift: register the unshifted symbols too.
@@ -115,6 +123,7 @@ fn placeholder(title: &str, text: &str, icon: &str) -> gtk::Widget {
 impl App {
     pub fn build(app: &adw::Application) -> anyhow::Result<Rc<App>> {
         let ctx: Shared = Rc::new(RefCell::new(Ctx::open()?));
+        rovibe_core::i18n::set_language(&ctx.borrow().config.ui.language);
 
         // Header: environment picker, page switcher, menu.
         let stack = adw::ViewStack::new();
@@ -127,20 +136,21 @@ impl App {
         let env_model = gtk::StringList::new(&[]);
         let env_drop = gtk::DropDown::builder()
             .model(&env_model)
-            .tooltip_text("Environment")
+            .tooltip_text(tr!("Environment"))
             .build();
         header.pack_start(&crate::account_button::logo());
         header.pack_start(&env_drop);
         let menu = gio::Menu::new();
-        menu.append(Some("Command palette"), Some("app.palette"));
-        menu.append(Some("Add or import a game…"), Some("app.add-game"));
-        menu.append(Some("Agent settings…"), Some("app.agent-settings"));
-        menu.append(Some("New environment…"), Some("app.add-env"));
-        menu.append(Some("API keys…"), Some("app.api-keys"));
-        menu.append(Some("Discord bot…"), Some("app.discord"));
-        menu.append(Some("Publish to players…"), Some("app.publish"));
-        menu.append(Some("Back up now"), Some("app.backup"));
-        menu.append(Some("Quit"), Some("app.quit"));
+        menu.append(Some(tr!("Command palette")), Some("app.palette"));
+        menu.append(Some(tr!("Add or import a game…")), Some("app.add-game"));
+        menu.append(Some(tr!("Agent settings…")), Some("app.agent-settings"));
+        menu.append(Some(tr!("Settings (language)…")), Some("app.settings"));
+        menu.append(Some(tr!("New environment…")), Some("app.add-env"));
+        menu.append(Some(tr!("API keys…")), Some("app.api-keys"));
+        menu.append(Some(tr!("Discord bot…")), Some("app.discord"));
+        menu.append(Some(tr!("Publish to players…")), Some("app.publish"));
+        menu.append(Some(tr!("Back up now")), Some("app.backup"));
+        menu.append(Some(tr!("Quit")), Some("app.quit"));
         let menu_button = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")
             .menu_model(&menu)
@@ -151,16 +161,16 @@ impl App {
             .child(
                 &adw::ButtonContent::builder()
                     .icon_name("view-grid-symbolic")
-                    .label("Side by side")
+                    .label(tr!("Side by side"))
                     .build(),
             )
-            .tooltip_text("Show every open session side by side (Ctrl+Shift+G)")
+            .tooltip_text(tr!("Show every open session side by side (Ctrl+Shift+G)"))
             .build();
         let layout_menu = gio::Menu::new();
         for (label, target) in [
-            ("Grid (balanced)", "grid"),
-            ("Columns", "columns"),
-            ("Rows", "rows"),
+            (tr!("Grid (balanced)"), "grid"),
+            (tr!("Columns"), "columns"),
+            (tr!("Rows"), "rows"),
         ] {
             let item = gio::MenuItem::new(Some(label), None);
             item.set_action_and_target_value(Some("app.tile-layout"), Some(&target.to_variant()));
@@ -168,7 +178,9 @@ impl App {
         }
         let layout_button = gtk::MenuButton::builder()
             .menu_model(&layout_menu)
-            .tooltip_text("Layout of the tiles (drag between tiles to resize them)")
+            .tooltip_text(tr!(
+                "Layout of the tiles (drag between tiles to resize them)"
+            ))
             .build();
         let tile_group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         tile_group.add_css_class("linked");
@@ -181,10 +193,10 @@ impl App {
         let agents_stack = gtk::Stack::new();
         agents_stack.add_named(
             &placeholder(
-                "No session open",
-                "Ctrl+Shift+A starts an agent (Claude Code in the background) on the selected game.\n\
+                tr!("No session open"),
+                tr!("Ctrl+Shift+A starts an agent (Claude Code in the background) on the selected game.\n\
                  Click an agent in the sidebar to open its session; closing the tab leaves it running.\n\
-                 Ctrl+Shift+T opens a shell in the game's folder.",
+                 Ctrl+Shift+T opens a shell in the game's folder."),
                 "utilities-terminal-symbolic",
             ),
             Some("empty"),
@@ -268,7 +280,7 @@ impl App {
             } else {
                 mcp.root.clone()
             };
-            stack.add_titled_with_icon(&child, Some(name), title, icon);
+            stack.add_titled_with_icon(&child, Some(name), rovibe_core::i18n::tr(title), icon);
         }
 
         // Sidebar.
@@ -286,21 +298,28 @@ impl App {
         side_buttons.set_margin_bottom(6);
         for (label, action, tip) in [
             (
-                "+ Game",
+                tr!("+ Game"),
                 "app.add-game",
-                "Add a game: new, already on Roblox, a place file or your folders (Ctrl+Shift+N)",
+                tr!(
+                    "Add a game: new, already on Roblox, a place file or your folders (Ctrl+Shift+N)"
+                ),
             ),
             (
-                "+ Agent",
+                tr!("+ Agent"),
                 "app.new-agent",
-                "Start an agent on the selected game (Ctrl+Shift+A). Arrow: with a task, or Agent settings",
+                tr!(
+                    "Start an agent on the selected game (Ctrl+Shift+A). Arrow: with a task, or Agent settings"
+                ),
             ),
-            ("+ Shell", "app.new-terminal", "Ctrl+Shift+T"),
+            (tr!("+ Shell"), "app.new-terminal", "Ctrl+Shift+T"),
         ] {
             if action == "app.new-agent" {
                 let menu = gio::Menu::new();
-                menu.append(Some("New agent with a task…"), Some("app.new-agent-form"));
-                menu.append(Some("Agent settings…"), Some("app.agent-settings"));
+                menu.append(
+                    Some(tr!("New agent with a task…")),
+                    Some("app.new-agent-form"),
+                );
+                menu.append(Some(tr!("Agent settings…")), Some("app.agent-settings"));
                 let b = adw::SplitButton::builder()
                     .label(label)
                     .action_name(action)
@@ -363,7 +382,7 @@ impl App {
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
         status.append(&spacer);
-        let hint = gtk::Label::new(Some("Ctrl+Shift+K: commands"));
+        let hint = gtk::Label::new(Some(tr!("Ctrl+Shift+K: commands")));
         hint.add_css_class("dim-label");
         status.append(&hint);
 
@@ -492,6 +511,9 @@ impl App {
         if std::env::var_os("ROVIBE_AGENT_SETTINGS").is_some() {
             a.agent_settings();
         }
+        if std::env::var_os("ROVIBE_SETTINGS_DIALOG").is_some() {
+            a.settings();
+        }
         if std::env::var_os("ROVIBE_DISCORD_DIALOG").is_some() {
             a.discord_settings();
         }
@@ -563,7 +585,7 @@ impl App {
                         }
                         None => {
                             me.window.clipboard().set_text(text);
-                            me.toast("Dictated text copied (no terminal open)");
+                            me.toast(tr!("Dictated text copied (no terminal open)"));
                         }
                     }
                 }),
@@ -595,9 +617,9 @@ impl App {
             me.tile_button.set_sensitive(can);
             if !me.terminals.is_tiled() {
                 me.tile_button.set_tooltip_text(Some(if can {
-                    "Show every open session side by side (Ctrl+Shift+G)"
+                    tr!("Show every open session side by side (Ctrl+Shift+G)")
                 } else {
-                    "Open two sessions or more to see them side by side (Ctrl+Shift+G)"
+                    tr!("Open two sessions or more to see them side by side (Ctrl+Shift+G)")
                 }));
             }
             me.refresh_sidebar();
@@ -606,9 +628,9 @@ impl App {
         self.tile_button.connect_toggled(move |b| {
             me.terminals.set_tiled(b.is_active());
             b.set_tooltip_text(Some(if b.is_active() {
-                "Back to tabs (Ctrl+Shift+G)"
+                tr!("Back to tabs (Ctrl+Shift+G)")
             } else {
-                "Show every open session side by side (Ctrl+Shift+G)"
+                tr!("Show every open session side by side (Ctrl+Shift+G)")
             }));
         });
         self.tile_button.set_sensitive(false);
@@ -713,15 +735,15 @@ impl App {
 
     /// `rovibe backup now` in the background (database, config, game memory; libraries per config).
     fn backup_now(self: &Rc<Self>) {
-        self.toast("Backing up…");
+        self.toast(tr!("Backing up…"));
         let me = self.clone();
         run_rovibe(vec!["backup".into(), "now".into()], move |r| match r {
-            Ok(v) => me.toast(&format!(
-                "Backup written: {} ({:.1} MB)",
-                v["archive"].as_str().unwrap_or("?"),
-                v["bytes"].as_f64().unwrap_or(0.0) / 1048576.0
+            Ok(v) => me.toast(&tr!(
+                "Backup written: {v1} ({v2} MB)",
+                v1 = v["archive"].as_str().unwrap_or("?"),
+                v2 = format!("{:.1}", v["bytes"].as_f64().unwrap_or(0.0) / 1048576.0)
             )),
-            Err(e) => me.toast(&format!("Backup failed: {e}")),
+            Err(e) => me.toast(&tr!("Backup failed: {e}", e)),
         });
     }
 
@@ -860,7 +882,10 @@ impl App {
                 c.config.agents.tile_layout = layout;
                 if let Err(e) = c.save_config() {
                     drop(c);
-                    me.toast(&format!("Could not save the layout: {e:#}"));
+                    me.toast(&tr!(
+                        "Could not save the layout: {e}",
+                        e = format!("{:#}", e)
+                    ));
                 }
             }
         });
@@ -872,6 +897,7 @@ impl App {
         self.action(app, "new-agent", &["<Ctrl><Shift>a"], |a| a.new_agent());
         self.action(app, "new-agent-form", &[], |a| a.new_agent_form());
         self.action(app, "agent-settings", &[], |a| a.agent_settings());
+        self.action(app, "settings", &["<Ctrl>comma"], |a| a.settings());
         self.action(app, "discord", &[], |a| a.discord_settings());
         self.action(app, "publish", &["<Ctrl><Shift>p"], |a| a.publish());
         let w = self.window.clone();
@@ -1001,9 +1027,9 @@ impl App {
         };
         let Some(dir) = dir else { return };
         if !dir.is_dir() {
-            return self.toast(&format!(
-                "{} does not exist yet",
-                rovibe_core::util::display_path(&dir)
+            return self.toast(&tr!(
+                "{v1} does not exist yet",
+                v1 = rovibe_core::util::display_path(&dir)
             ));
         }
         let me = self.clone();
@@ -1038,79 +1064,80 @@ impl App {
 
     fn commands(self: &Rc<Self>) -> Vec<Command> {
         let mut c = vec![
-            Command::new("New agent", "Ctrl+Shift+A", "app.new-agent"),
-            Command::new("New agent with a task…", "", "app.new-agent-form"),
+            Command::new(tr!("New agent"), "Ctrl+Shift+A", "app.new-agent"),
+            Command::new(tr!("New agent with a task…"), "", "app.new-agent-form"),
             Command::new(
-                "Agent settings (command, start directly)…",
+                tr!("Agent settings (command, start directly)…"),
                 "",
                 "app.agent-settings",
             ),
-            Command::new("New shell", "Ctrl+Shift+T", "app.new-terminal"),
-            Command::new("Close terminal", "Ctrl+Shift+W", "app.close-terminal"),
+            Command::new(tr!("Settings: language…"), "Ctrl+,", "app.settings"),
+            Command::new(tr!("New shell"), "Ctrl+Shift+T", "app.new-terminal"),
+            Command::new(tr!("Close terminal"), "Ctrl+Shift+W", "app.close-terminal"),
             Command::new(
-                "Sessions side by side / back to tabs",
+                tr!("Sessions side by side / back to tabs"),
                 "Ctrl+Shift+G",
                 "app.tile",
             ),
             Command::new(
-                "Equal sizes for the tiles",
+                tr!("Equal sizes for the tiles"),
                 "Ctrl+Shift+E",
                 "app.tile-equal",
             ),
             Command::new(
-                "Swap the tile with the one on its left",
+                tr!("Swap the tile with the one on its left"),
                 "Alt+Shift+←",
                 "app.tile-move",
             )
             .with_target("left".to_string()),
             Command::new(
-                "Swap the tile with the one on its right",
+                tr!("Swap the tile with the one on its right"),
                 "Alt+Shift+→",
                 "app.tile-move",
             )
             .with_target("right".to_string()),
             Command::new(
-                "Swap the tile with the one above",
+                tr!("Swap the tile with the one above"),
                 "Alt+Shift+↑",
                 "app.tile-move",
             )
             .with_target("up".to_string()),
             Command::new(
-                "Swap the tile with the one below",
+                tr!("Swap the tile with the one below"),
                 "Alt+Shift+↓",
                 "app.tile-move",
             )
             .with_target("down".to_string()),
-            Command::new("Next terminal", "Ctrl+PgDn", "app.next-terminal"),
-            Command::new("Previous terminal", "Ctrl+PgUp", "app.prev-terminal"),
-            Command::new("Add or import a game…", "Ctrl+Shift+N", "app.add-game"),
-            Command::new("Import games from a folder…", "", "app.import-games"),
-            Command::new("New environment…", "", "app.add-env"),
-            Command::new("API keys…", "", "app.api-keys"),
+            Command::new(tr!("Next terminal"), "Ctrl+PgDn", "app.next-terminal"),
+            Command::new(tr!("Previous terminal"), "Ctrl+PgUp", "app.prev-terminal"),
+            Command::new(tr!("Add or import a game…"), "Ctrl+Shift+N", "app.add-game"),
+            Command::new(tr!("Import games from a folder…"), "", "app.import-games"),
+            Command::new(tr!("New environment…"), "", "app.add-env"),
+            Command::new(tr!("API keys…"), "", "app.api-keys"),
             Command::new(
-                "Discord bot (talk to your agents from anywhere)…",
+                tr!("Discord bot (talk to your agents from anywhere)…"),
                 "",
                 "app.discord",
             ),
             Command::new(
-                "Back up now (database, config, game memory)",
+                tr!("Back up now (database, config, game memory)"),
                 "",
                 "app.backup",
             ),
             Command::new(
-                "Publish the selected game to players…",
+                tr!("Publish the selected game to players…"),
                 "Ctrl+Shift+P",
                 "app.publish",
             ),
-            Command::new("Zoom terminals in", "Ctrl++", "app.zoom-in"),
-            Command::new("Zoom terminals out", "Ctrl+-", "app.zoom-out"),
-            Command::new("Reset terminal zoom", "Ctrl+0", "app.zoom-reset"),
-            Command::new("Quit", "Ctrl+Shift+Q", "app.quit"),
+            Command::new(tr!("Zoom terminals in"), "Ctrl++", "app.zoom-in"),
+            Command::new(tr!("Zoom terminals out"), "Ctrl+-", "app.zoom-out"),
+            Command::new(tr!("Reset terminal zoom"), "Ctrl+0", "app.zoom-reset"),
+            Command::new(tr!("Quit"), "Ctrl+Shift+Q", "app.quit"),
         ];
         for (i, (name, title, _)) in PAGES.iter().enumerate() {
             c.push(
                 Command::new(
-                    format!("Go to {title}"),
+                    tr!("Go to {title}", title = rovibe_core::i18n::tr(title)),
                     format!("Ctrl+{}", i + 1),
                     "app.page",
                 )
@@ -1120,8 +1147,12 @@ impl App {
         let ctx = self.ctx.borrow();
         for e in &ctx.config.environments {
             c.push(
-                Command::new(format!("Use environment {}", e.name), "", "app.use-env")
-                    .with_target(e.name.clone()),
+                Command::new(
+                    tr!("Use environment {name}", name = e.name),
+                    "",
+                    "app.use-env",
+                )
+                .with_target(e.name.clone()),
             );
         }
         let env = ctx.config.default_environment().map(|e| e.name.clone());
@@ -1129,7 +1160,7 @@ impl App {
             for g in list {
                 c.push(
                     Command::new(
-                        format!("New terminal in {}", g.name),
+                        tr!("New terminal in {name}", name = g.name),
                         "",
                         "app.terminal-in-game",
                     )
@@ -1140,22 +1171,38 @@ impl App {
         if let Ok(list) = rovibe_core::agents::list(&ctx.db, false, None) {
             for a in list {
                 c.push(
-                    Command::new(format!("Open agent {}", a.name), "", "app.open-agent")
-                        .with_target(a.id),
+                    Command::new(
+                        tr!("Open agent {name}", name = a.name),
+                        "",
+                        "app.open-agent",
+                    )
+                    .with_target(a.id),
                 );
                 if a.is_active() {
                     c.push(
-                        Command::new(format!("Stop agent {}", a.name), "", "app.stop-agent")
-                            .with_target(a.id),
+                        Command::new(
+                            tr!("Stop agent {name}", name = a.name),
+                            "",
+                            "app.stop-agent",
+                        )
+                        .with_target(a.id),
                     );
                 }
                 c.push(
-                    Command::new(format!("Archive agent {}", a.name), "", "app.archive-agent")
-                        .with_target(a.id),
+                    Command::new(
+                        tr!("Archive agent {name}", name = a.name),
+                        "",
+                        "app.archive-agent",
+                    )
+                    .with_target(a.id),
                 );
                 c.push(
-                    Command::new(format!("Delete agent {}…", a.name), "", "app.delete-agent")
-                        .with_target(a.id),
+                    Command::new(
+                        tr!("Delete agent {name}…", name = a.name),
+                        "",
+                        "app.delete-agent",
+                    )
+                    .with_target(a.id),
                 );
             }
         }
@@ -1163,7 +1210,7 @@ impl App {
             for a in list {
                 c.push(
                     Command::new(
-                        format!("Open archived agent {}", a.name),
+                        tr!("Open archived agent {name}", name = a.name),
                         "",
                         "app.open-agent",
                     )
@@ -1171,7 +1218,7 @@ impl App {
                 );
                 c.push(
                     Command::new(
-                        format!("Restore archived agent {}", a.name),
+                        tr!("Restore archived agent {name}", name = a.name),
                         "",
                         "app.unarchive-agent",
                     )
@@ -1181,13 +1228,17 @@ impl App {
         }
         for (i, t) in self.terminals.tabs().iter().enumerate() {
             let hint = if i < 9 {
-                format!("Alt+{}", i + 1)
+                tr!("Alt+{v1}", v1 = i + 1)
             } else {
                 String::new()
             };
             c.push(
-                Command::new(format!("Switch to {}", t.title), hint, "app.terminal")
-                    .with_target(i as i32),
+                Command::new(
+                    tr!("Switch to {title}", title = t.title),
+                    hint,
+                    "app.terminal",
+                )
+                .with_target(i as i32),
             );
         }
         c
@@ -1209,7 +1260,7 @@ impl App {
             ctx.config.active_environment = Some(name.to_string());
             if let Err(e) = ctx.save_config() {
                 drop(ctx);
-                self.toast(&format!("Cannot save the config: {e:#}"));
+                self.toast(&tr!("Cannot save the config: {e}", e = format!("{:#}", e)));
                 return;
             }
         }
@@ -1228,7 +1279,10 @@ impl App {
                 Ok(_) => false,
                 Err(e) => {
                     drop(ctx);
-                    self.toast(&format!("config.toml has an error: {e:#}"));
+                    self.toast(&tr!(
+                        "config.toml has an error: {e}",
+                        e = format!("{:#}", e)
+                    ));
                     false
                 }
             }
@@ -1335,17 +1389,21 @@ impl App {
             b.set_margin_top(12);
             b.set_margin_bottom(12);
             let l = gtk::Label::new(Some(if env.is_none() {
-                "No game yet. RoVibe first asks where to save your work (an environment), then adds \
+                tr!(
+                    "No game yet. RoVibe first asks where to save your work (an environment), then adds \
                  your game: a new one, one already on Roblox, a place file or folders you have."
+                )
             } else {
-                "No game yet. Add a new one, or import one already on Roblox, a place file \
+                tr!(
+                    "No game yet. Add a new one, or import one already on Roblox, a place file \
                  (.rbxl) or folders you have."
+                )
             }));
             l.set_wrap(true);
             l.set_xalign(0.0);
             l.add_css_class("dim-label");
             b.append(&l);
-            let add = gtk::Button::with_label("Add a game…");
+            let add = gtk::Button::with_label(tr!("Add a game…"));
             add.set_action_name(Some("app.add-game"));
             add.add_css_class("suggested-action");
             add.add_css_class("pill");
@@ -1369,19 +1427,19 @@ impl App {
             b.append(&sub);
             b.set_hexpand(true);
             b.set_tooltip_text(Some(
-                "Select, then Ctrl+Shift+T to open a terminal in its folder. Right-click: edit, remove…",
+                tr!("Select, then Ctrl+Shift+T to open a terminal in its folder. Right-click: edit, remove…"),
             ));
             // Its menu: the ⋯ button, or a right-click anywhere on the row.
             let menu = gio::Menu::new();
             for (label, action) in [
-                ("New agent on this game", "agent-on-game"),
-                ("Edit, link, import its code…", "game-edit"),
-                ("Game design document…", "game-gdd"),
-                ("Context documents…", "game-docs"),
-                ("Open its folder", "game-open"),
-                ("Publish to players…", "game-publish"),
-                ("New shell in its folder", "terminal-in-game"),
-                ("Remove from RoVibe…", "game-remove"),
+                (tr!("New agent on this game"), "agent-on-game"),
+                (tr!("Edit, link, import its code…"), "game-edit"),
+                (tr!("Game design document…"), "game-gdd"),
+                (tr!("Context documents…"), "game-docs"),
+                (tr!("Open its folder"), "game-open"),
+                (tr!("Publish to players…"), "game-publish"),
+                (tr!("New shell in its folder"), "terminal-in-game"),
+                (tr!("Remove from RoVibe…"), "game-remove"),
             ] {
                 let item = gio::MenuItem::new(Some(label), None);
                 item.set_action_and_target_value(
@@ -1394,7 +1452,7 @@ impl App {
                 .icon_name("view-more-symbolic")
                 .menu_model(&menu)
                 .valign(gtk::Align::Center)
-                .tooltip_text("Edit, remove…")
+                .tooltip_text(tr!("Edit, remove…"))
                 .build();
             more.add_css_class("flat");
             more.add_css_class("rv-game-more");
@@ -1403,7 +1461,9 @@ impl App {
             let stripe = gtk::Box::new(gtk::Orientation::Vertical, 0);
             stripe.add_css_class("rv-gbar");
             stripe.add_css_class(&crate::terminals::game_class(&g.slug));
-            stripe.set_tooltip_text(Some("Its colour on tiles and tabs (Edit… to change it)"));
+            stripe.set_tooltip_text(Some(tr!(
+                "Its colour on tiles and tabs (Edit… to change it)"
+            )));
             row.append(&stripe);
             row.append(&b);
             row.append(&more);
@@ -1454,7 +1514,7 @@ impl App {
             })
             .collect();
         if !loose.is_empty() {
-            let l = gtk::Label::new(Some("Other terminals"));
+            let l = gtk::Label::new(Some(tr!("Other terminals")));
             l.set_xalign(0.0);
             l.add_css_class("rv-game");
             self.sidebar.append(&l);
@@ -1512,7 +1572,7 @@ impl App {
             stop.add_css_class("flat");
             stop.add_css_class("rv-agent-stop");
             stop.set_valign(gtk::Align::Center);
-            stop.set_tooltip_text(Some("Stop (the conversation is kept)"));
+            stop.set_tooltip_text(Some(tr!("Stop (the conversation is kept)")));
             stop.set_action_name(Some("app.stop-agent"));
             stop.set_action_target_value(Some(&a.id.to_variant()));
             b.append(&stop);
@@ -1521,15 +1581,15 @@ impl App {
         let menu = gio::Menu::new();
         let items: [(&str, &str); 3] = if a.is_archived() {
             [
-                ("Open its session", "open-agent"),
-                ("Back to the list", "unarchive-agent"),
-                ("Delete…", "delete-agent"),
+                (tr!("Open its session"), "open-agent"),
+                (tr!("Back to the list"), "unarchive-agent"),
+                (tr!("Delete…"), "delete-agent"),
             ]
         } else {
             [
-                ("Open its session", "open-agent"),
-                ("Archive", "archive-agent"),
-                ("Delete…", "delete-agent"),
+                (tr!("Open its session"), "open-agent"),
+                (tr!("Archive"), "archive-agent"),
+                (tr!("Delete…"), "delete-agent"),
             ]
         };
         for (label, action) in items {
@@ -1545,9 +1605,9 @@ impl App {
             .menu_model(&menu)
             .valign(gtk::Align::Center)
             .tooltip_text(if a.is_archived() {
-                "Back to the list, delete…"
+                tr!("Back to the list, delete…")
             } else {
-                "Archive, delete…"
+                tr!("Archive, delete…")
             })
             .build();
         more.add_css_class("flat");
@@ -1566,7 +1626,7 @@ impl App {
         }
         let mut tip = format!("{} · {}", a.name, a.state);
         if let Some(t) = &a.task {
-            tip.push_str(&format!("\nTask: {t}"));
+            tip.push_str(&tr!("\nTask: {t}", t));
         }
         if let Some(m) = a.waiting_for.as_ref().or(a.last_message.as_ref()) {
             tip.push_str(&format!("\n{m}"));
@@ -1575,9 +1635,11 @@ impl App {
             tip.push_str(&format!("\n{w}"));
         }
         if a.is_archived() {
-            tip.push_str("\nArchived: write to it to bring it back to the list");
+            tip.push_str(tr!("\nArchived: write to it to bring it back to the list"));
         }
-        tip.push_str("\nClick to open its session · right-click: archive, delete…");
+        tip.push_str(tr!(
+            "\nClick to open its session · right-click: archive, delete…"
+        ));
         b.set_tooltip_text(Some(&tip));
         self.sidebar.append(&b);
         SideRow::Agent(a.id)
@@ -1593,12 +1655,12 @@ impl App {
         } else {
             "pan-end-symbolic"
         });
-        let l = gtk::Label::new(Some(&format!("Archived ({n})")));
+        let l = gtk::Label::new(Some(&tr!("Archived ({n})", n)));
         l.set_xalign(0.0);
         b.append(&arrow);
         b.append(&l);
         b.set_tooltip_text(Some(
-            "Agents you archived, or idle for a day (Agent settings…). Write to one to bring it back.",
+            tr!("Agents you archived, or idle for a day (Agent settings…). Write to one to bring it back."),
         ));
         self.sidebar.append(&b);
         SideRow::Archived(slug.to_string())
@@ -1691,7 +1753,7 @@ impl App {
     /// Publish the selected game to players (only here, only by you: plan §8).
     fn publish(self: &Rc<Self>) {
         let Some(slug) = self.selected_game.borrow().clone() else {
-            return self.toast("Select a game in the sidebar first");
+            return self.toast(tr!("Select a game in the sidebar first"));
         };
         self.publish_game(slug);
     }
@@ -1699,7 +1761,7 @@ impl App {
     /// The Publish dialog of one game (its sidebar menu).
     fn publish_game(self: &Rc<Self>, slug: String) {
         let Some(g) = crate::publish::game(&self.ctx, &slug) else {
-            return self.toast("Unknown game");
+            return self.toast(tr!("Unknown game"));
         };
         let me = self.clone();
         crate::publish::dialog(
@@ -1745,7 +1807,7 @@ impl App {
     fn start_agent(self: &Rc<Self>, req: dialogs::AgentRequest, done: dialogs::StartDone) {
         let me = self.clone();
         let game = req.game.clone();
-        let starting = adw::Toast::new(&format!("Starting an agent on {game}…"));
+        let starting = adw::Toast::new(&tr!("Starting an agent on {game}…", game));
         starting.set_use_markup(false);
         me.toasts.add_toast(starting.clone());
         let args = req.args();
@@ -1784,11 +1846,12 @@ impl App {
         };
         let Some(code) = code else { return };
         let t = adw::Toast::builder()
-            .title(format!(
-                "{game} has no folder yet ({})",
-                rovibe_core::util::display_path(&code)
+            .title(tr!(
+                "{game} has no folder yet ({v1})",
+                game,
+                v1 = rovibe_core::util::display_path(&code)
             ))
-            .button_label("Create it and start")
+            .button_label(tr!("Create it and start"))
             .timeout(10)
             .build();
         t.set_use_markup(false);
@@ -1807,6 +1870,24 @@ impl App {
             self.ctx.clone(),
             self.selected_game.borrow().clone(),
             Rc::new(move |req, done| me.start_agent(req, done)),
+        );
+    }
+
+    fn settings(self: &Rc<Self>) {
+        let me = self.clone();
+        let window = self.window.clone();
+        dialogs::settings(
+            self.window.upcast_ref(),
+            self.ctx.clone(),
+            move |m| me.toast(&m),
+            move || {
+                crate::RESTART.store(true, std::sync::atomic::Ordering::SeqCst);
+                let app = window.application();
+                window.close();
+                if let Some(app) = app {
+                    app.quit();
+                }
+            },
         );
     }
 
@@ -1835,13 +1916,13 @@ impl App {
         };
         if let Some(f) = folder {
             self.terminals.open(
-                "Trust this folder",
+                tr!("Trust this folder"),
                 &f,
                 Some(vec![rovibe_core::agents::claude_bin()]),
                 Some(game.to_string()),
                 None,
             );
-            self.toast("Accept the trust prompt in the new tab, quit Claude (/exit), then start the agent again");
+            self.toast(tr!("Accept the trust prompt in the new tab, quit Claude (/exit), then start the agent again"));
         }
     }
 
@@ -1883,9 +1964,9 @@ impl App {
             vec!["agent".into(), "stop".into(), id.to_string()],
             move |r| {
                 match r {
-                    Ok(v) => me.toast(&format!(
-                        "{} stopped · its conversation is kept, click it to resume",
-                        v["name"].as_str().unwrap_or("agent")
+                    Ok(v) => me.toast(&tr!(
+                        "{v1} stopped · its conversation is kept, click it to resume",
+                        v1 = v["name"].as_str().unwrap_or("agent")
                     )),
                     Err(e) => me.toast(&e),
                 }
@@ -1904,10 +1985,7 @@ impl App {
             vec!["agent".into(), "archive".into(), id.to_string()],
             move |r| {
                 match r {
-                    Ok(v) => me.toast(&format!(
-                        "{} archived · under Archived at the bottom of its game; write to it to bring it back",
-                        v["name"].as_str().unwrap_or("agent")
-                    )),
+                    Ok(v) => me.toast(&tr!("{v1} archived · under Archived at the bottom of its game; write to it to bring it back", v1 = v["name"].as_str().unwrap_or("agent"))),
                     Err(e) => me.toast(&e),
                 }
                 if let Some(t) = me.terminals.of_agent(id) {
@@ -1938,19 +2016,19 @@ impl App {
             Err(e) => return self.toast(&format!("{e:#}")),
         };
         let d = adw::AlertDialog::new(
-            Some(&format!("Delete the agent « {} »?", a.name)),
-            Some(&format!(
-                "{}It leaves RoVibe and Claude Code's list of background sessions for good: this \
+            Some(&tr!("Delete the agent « {name} »?", name = a.name)),
+            Some(&tr!(
+                "{v1}It leaves RoVibe and Claude Code's list of background sessions for good: this \
                  cannot be undone. To only hide it, use Archive instead.\n\nClaude Code still keeps \
                  the conversation's transcript in its own history (claude --resume).",
-                if a.is_active() {
-                    "It is still running: it is stopped first. "
+                v1 = if a.is_active() {
+                    tr!("It is still running: it is stopped first. ")
                 } else {
                     ""
                 }
             )),
         );
-        d.add_responses(&[("cancel", "Cancel"), ("delete", "Delete")]);
+        d.add_responses(&[("cancel", tr!("Cancel")), ("delete", tr!("Delete"))]);
         d.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
         d.set_default_response(Some("cancel"));
         d.set_close_response("cancel");
@@ -1971,9 +2049,13 @@ impl App {
                                 .map(|n| n.iter().filter_map(|x| x.as_str()).collect())
                                 .unwrap_or_default();
                             if notes.is_empty() {
-                                me.toast(&format!("{name} deleted"));
+                                me.toast(&tr!("{name} deleted", name));
                             } else {
-                                me.toast(&format!("{name} deleted · {}", notes.join(" · ")));
+                                me.toast(&tr!(
+                                    "{name} deleted · {v1}",
+                                    name,
+                                    v1 = notes.join(" · ")
+                                ));
                             }
                         }
                         Err(e) => me.toast(&e),
@@ -2006,12 +2088,12 @@ impl App {
         let ctx = self.ctx.borrow();
         let env = ctx.config.default_environment();
         self.status_env.set_text(&match env {
-            Some(e) => format!(
-                "Env: {} ({})",
-                e.name,
-                rovibe_core::util::display_path(&e.root_path())
+            Some(e) => tr!(
+                "Env: {name} ({v2})",
+                name = e.name,
+                v2 = rovibe_core::util::display_path(&e.root_path())
             ),
-            None => "Env: none".into(),
+            None => tr!("Env: none").into(),
         });
         let holder = |res: &str| -> String {
             ctx.db
@@ -2023,24 +2105,26 @@ impl App {
                     |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
                 )
                 .map(|(h, exp)| {
-                    format!(
-                        "{h} ({} min left)",
-                        ((exp - rovibe_core::util::now()).max(0) + 59) / 60
+                    tr!(
+                        "{h} ({v1} min left)",
+                        h,
+                        v1 = ((exp - rovibe_core::util::now()).max(0) + 59) / 60
                     )
                 })
                 .unwrap_or_else(|_| "free".into())
         };
         self.status_studio
-            .set_text(&format!("Studio: {}", holder("studio")));
-        self.status_gpu.set_text(&format!("GPU: {}", holder("gpu")));
+            .set_text(&tr!("Studio: {v1}", v1 = holder("studio")));
+        self.status_gpu
+            .set_text(&tr!("GPU: {v1}", v1 = holder("gpu")));
         let queued: i64 = ctx
             .db
             .query_row("SELECT count(*) FROM lock_queue", [], |r| r.get(0))
             .unwrap_or(0);
         self.status_queue.set_text(&if queued == 0 {
-            "Queue: empty".to_string()
+            tr!("Queue: empty").to_string()
         } else {
-            format!("Queue: {queued}")
+            tr!("Queue: {queued}", queued)
         });
         self.studio.refresh(
             &ctx,
@@ -2120,11 +2204,15 @@ impl App {
                 let me = self.clone();
                 run_rovibe(args, move |r| {
                     me.toast(&match r {
-                        Ok(v) if v["outcome"] == "acquired" => format!("You hold {res}"),
+                        Ok(v) if v["outcome"] == "acquired" => tr!("You hold {res}", res),
                         Ok(v) if v["outcome"] == "already_held" => {
-                            format!("You already hold {res}")
+                            tr!("You already hold {res}", res)
                         }
-                        Ok(v) => format!("{res} is busy: you would be #{} in line", v["position"]),
+                        Ok(v) => tr!(
+                            "{res} is busy: you would be #{v1} in line",
+                            res,
+                            v1 = v["position"]
+                        ),
                         Err(e) => e,
                     });
                     me.refresh_status();
@@ -2133,7 +2221,7 @@ impl App {
             }
             StudioAction::Release(res) => {
                 let me = self.clone();
-                self.toast(&format!("Releasing {res}…"));
+                self.toast(&tr!("Releasing {res}…", res));
                 run_rovibe(
                     vec![
                         "lock".into(),
@@ -2145,8 +2233,8 @@ impl App {
                     move |r| {
                         me.toast(&match r {
                             Ok(v) => match v["session_end"]["backup"]["path"].as_str() {
-                                Some(p) => format!("{res} released · world backed up to {p}"),
-                                None => format!("{res} released"),
+                                Some(p) => tr!("{res} released · world backed up to {p}", res, p),
+                                None => tr!("{res} released", res),
                             },
                             Err(e) => e,
                         });
@@ -2157,10 +2245,10 @@ impl App {
             StudioAction::Break(res) => self.confirm_break(res),
             StudioAction::Open(target) => {
                 let Some(game) = game else {
-                    self.toast("Select a game first");
+                    self.toast(tr!("Select a game first"));
                     return;
                 };
-                self.toast(&format!("Opening {game} ({target}) in Studio…"));
+                self.toast(&tr!("Opening {game} ({target}) in Studio…", game, target));
                 let me = self.clone();
                 let switch = move || {
                     let me2 = me.clone();
@@ -2176,15 +2264,15 @@ impl App {
                         ],
                         move |r| {
                             me2.toast(&match r {
-                                Ok(v) => format!(
-                                    "{} {} · studio_id {}",
-                                    if v["reused"] == true {
-                                        "Already open:"
+                                Ok(v) => tr!(
+                                    "{v1} {v2} · studio_id {v3}",
+                                    v1 = if v["reused"] == true {
+                                        tr!("Already open:")
                                     } else {
-                                        "Opened"
+                                        tr!("Opened")
                                     },
-                                    v["name"].as_str().unwrap_or(""),
-                                    v["studio_id"].as_str().unwrap_or("")
+                                    v2 = v["name"].as_str().unwrap_or(""),
+                                    v3 = v["studio_id"].as_str().unwrap_or("")
                                 ),
                                 Err(e) => e,
                             });
@@ -2210,9 +2298,9 @@ impl App {
                             me.after_status();
                             switch()
                         }
-                        Ok(v) => me.toast(&format!(
-                            "Studio is busy: you would be #{} in line",
-                            v["position"]
+                        Ok(v) => me.toast(&tr!(
+                            "Studio is busy: you would be #{v1} in line",
+                            v1 = v["position"]
                         )),
                         Err(e) => me.toast(&e),
                     },
@@ -2223,14 +2311,16 @@ impl App {
 
     fn confirm_break(self: &Rc<Self>, res: Resource) {
         let d = adw::AlertDialog::new(
-            Some(&format!("Break the {res} lock?")),
+            Some(&tr!("Break the {res} lock?", res)),
             Some(if res == Resource::Studio {
-                "The agent holding it loses Studio at once. The open place is saved and the world backed up; Studio stays open."
+                tr!(
+                    "The agent holding it loses Studio at once. The open place is saved and the world backed up; Studio stays open."
+                )
             } else {
-                "The agent holding the GPU loses it at once."
+                tr!("The agent holding the GPU loses it at once.")
             }),
         );
-        d.add_responses(&[("cancel", "Cancel"), ("break", "Break")]);
+        d.add_responses(&[("cancel", tr!("Cancel")), ("break", tr!("Break"))]);
         d.set_response_appearance("break", adw::ResponseAppearance::Destructive);
         d.set_default_response(Some("cancel"));
         let me = self.clone();
@@ -2245,7 +2335,11 @@ impl App {
             match done {
                 Ok(l) => {
                     rovibe_core::locks::disarm_timer(&l);
-                    me.toast(&format!("{res} lock of {} broken", l.holder_label));
+                    me.toast(&tr!(
+                        "{res} lock of {holder_label} broken",
+                        res,
+                        holder_label = l.holder_label
+                    ));
                     if res == Resource::Studio {
                         let me2 = me.clone();
                         run_rovibe(vec!["studio".into(), "end".into()], move |_| {
@@ -2311,7 +2405,7 @@ impl App {
                                 .filter(|p| p.is_dir())
                         })
                         .unwrap_or(home);
-                    (cwd, format!("{} · shell", g.name))
+                    (cwd, tr!("{name} · shell", name = g.name))
                 }
                 None => (
                     ctx.config
@@ -2334,12 +2428,16 @@ fn agent_line(a: &rovibe_core::agents::Agent) -> String {
         "working" => a
             .task
             .clone()
-            .map(|t| format!("working · {t}"))
-            .unwrap_or_else(|| "working".into()),
-        "waiting" | "blocked" => a.waiting_for.clone().unwrap_or_else(|| "needs you".into()),
-        "done" => a.last_message.clone().unwrap_or_else(|| "done".into()),
+            .map(|t| tr!("working · {t}", t))
+            .unwrap_or_else(|| tr!("working").into()),
+        "waiting" | "blocked" => a
+            .waiting_for
+            .clone()
+            .unwrap_or_else(|| tr!("needs you").into()),
+        "done" => a.last_message.clone().unwrap_or_else(|| tr!("done").into()),
         "failed" => format!(
-            "failed{}",
+            "{}{}",
+            tr!("failed"),
             a.last_message
                 .as_ref()
                 .map(|m| format!(" · {m}"))
@@ -2353,9 +2451,9 @@ fn agent_line(a: &rovibe_core::agents::Agent) -> String {
 pub fn ago(at: i64) -> String {
     let d = (rovibe_core::util::now() - at).max(0);
     match d {
-        0..60 => "just now".into(),
-        60..3600 => format!("{} min ago", d / 60),
-        3600..86400 => format!("{} h ago", d / 3600),
-        _ => format!("{} days ago", d / 86400),
+        0..60 => tr!("just now").into(),
+        60..3600 => tr!("{v1} min ago", v1 = d / 60),
+        3600..86400 => tr!("{v1} h ago", v1 = d / 3600),
+        _ => tr!("{v1} days ago", v1 = d / 86400),
     }
 }

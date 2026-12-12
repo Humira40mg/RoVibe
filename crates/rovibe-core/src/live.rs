@@ -970,11 +970,11 @@ pub enum Grade {
 impl Grade {
     pub fn label(self) -> &'static str {
         match self {
-            Grade::Catastrophic => "Catastrophic",
-            Grade::Poor => "Poor",
-            Grade::Average => "Average",
-            Grade::Good => "Good",
-            Grade::Excellent => "Excellent",
+            Grade::Catastrophic => crate::tr_noop!("Catastrophic"),
+            Grade::Poor => crate::tr_noop!("Poor"),
+            Grade::Average => crate::tr_noop!("Average"),
+            Grade::Good => crate::tr_noop!("Good"),
+            Grade::Excellent => crate::tr_noop!("Excellent"),
         }
     }
 

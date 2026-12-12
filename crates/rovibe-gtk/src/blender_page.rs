@@ -17,12 +17,12 @@ use crate::dialogs::Shared;
 
 const ENGINES: [&str; 3] = ["eevee", "workbench", "cycles"];
 const VIEW_BUTTONS: [(&str, &str); 6] = [
-    ("iso", "Iso"),
-    ("front", "Front"),
-    ("right", "Right"),
-    ("back", "Back"),
-    ("left", "Left"),
-    ("top", "Top"),
+    ("iso", tr_noop!("Iso")),
+    ("front", tr_noop!("Front")),
+    ("right", tr_noop!("Right")),
+    ("back", tr_noop!("Back")),
+    ("left", tr_noop!("Left")),
+    ("top", tr_noop!("Top")),
 ];
 const THUMB: u32 = 128;
 
@@ -69,17 +69,17 @@ impl BlenderPage {
         status.set_hexpand(true);
         status.set_wrap(true);
         status.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-        let start_stop = gtk::Button::with_label("Start");
+        let start_stop = gtk::Button::with_label(tr!("Start"));
         let autostart = gtk::Switch::new();
         autostart.set_valign(gtk::Align::Center);
         autostart.set_active(ctx.borrow().config.blender.autostart);
-        let auto_label = gtk::Label::new(Some("Start with RoVibe"));
+        let auto_label = gtk::Label::new(Some(tr!("Start with RoVibe")));
         auto_label.add_css_class("dim-label");
         let engine = gtk::DropDown::from_strings(&ENGINES);
-        engine.set_tooltip_text(Some(
+        engine.set_tooltip_text(Some(tr!(
             "Render engine for renders made here (eevee: real lighting, quick on a GPU; workbench: \
-             flat and fastest; cycles: slow)",
-        ));
+             flat and fastest; cycles: slow)"
+        )));
         let current = ctx.borrow().config.blender.engine.clone();
         engine.set_selected(ENGINES.iter().position(|e| *e == current).unwrap_or(0) as u32);
 
@@ -103,7 +103,7 @@ impl BlenderPage {
             .vexpand(true)
             .child(&scenes)
             .build();
-        let scenes_title = gtk::Label::new(Some("Scenes"));
+        let scenes_title = gtk::Label::new(Some(tr!("Scenes")));
         scenes_title.add_css_class("heading");
         scenes_title.set_xalign(0.0);
         scenes_title.set_margin_start(12);
@@ -120,11 +120,11 @@ impl BlenderPage {
         picture.set_vexpand(true);
         let empty = adw::StatusPage::builder()
             .icon_name("applications-graphics-symbolic")
-            .title("Nothing rendered yet")
-            .description(
+            .title(tr!("Nothing rendered yet"))
+            .description(tr!(
                 "Agents render what they build here (blender_render), and library models open here \
-                 from the Assets page (View in 3D). Pick a scene on the left.",
-            )
+                 from the Assets page (View in 3D). Pick a scene on the left."
+            ))
             .vexpand(true)
             .build();
         let view_stack = gtk::Stack::new();
@@ -226,9 +226,7 @@ impl BlenderPage {
     fn check_program(&self) {
         let prog = self.ctx.borrow().config.assets.blender.clone();
         if rovibe_core::util::find_program(&prog).is_none() {
-            self.banner.set_title(&format!(
-                "Blender not found (« {prog} »): install Blender, or set [assets] blender in config.toml"
-            ));
+            self.banner.set_title(&tr!("Blender not found (« {prog} »): install Blender, or set [assets] blender in config.toml", prog));
             self.banner.set_revealed(true);
         } else {
             self.banner.set_revealed(false);
@@ -237,7 +235,7 @@ impl BlenderPage {
 
     fn build_controls(self: &Rc<Self>) {
         for (view, label) in VIEW_BUTTONS {
-            let b = gtk::Button::with_label(label);
+            let b = gtk::Button::with_label(rovibe_core::i18n::tr(label));
             let me = self.clone();
             b.connect_clicked(move |_| {
                 me.yaw.set(match view {
@@ -252,8 +250,8 @@ impl BlenderPage {
             self.controls.insert(&b, -1);
         }
         for (icon, step, tip) in [
-            ("object-rotate-left-symbolic", -45.0, "Orbit 45° left"),
-            ("object-rotate-right-symbolic", 45.0, "Orbit 45° right"),
+            ("object-rotate-left-symbolic", -45.0, tr!("Orbit 45° left")),
+            ("object-rotate-right-symbolic", 45.0, tr!("Orbit 45° right")),
         ] {
             let b = gtk::Button::from_icon_name(icon);
             b.set_tooltip_text(Some(tip));
@@ -265,10 +263,10 @@ impl BlenderPage {
             });
             self.controls.insert(&b, -1);
         }
-        let again = gtk::Button::with_label("Render");
-        again.set_tooltip_text(Some(
-            "Render the scene again from the same view (after an agent changed it)",
-        ));
+        let again = gtk::Button::with_label(tr!("Render"));
+        again.set_tooltip_text(Some(tr!(
+            "Render the scene again from the same view (after an agent changed it)"
+        )));
         again.add_css_class("suggested-action");
         let me = self.clone();
         again.connect_clicked(move |_| {
@@ -308,7 +306,10 @@ impl BlenderPage {
                 c.config.blender.autostart = on;
                 if let Err(e) = c.save_config() {
                     drop(c);
-                    (me.toast)(&format!("Could not save the setting: {e:#}"));
+                    (me.toast)(&tr!(
+                        "Could not save the setting: {e}",
+                        e = format!("{:#}", e)
+                    ));
                 }
             }
             glib::Propagation::Proceed
@@ -330,8 +331,8 @@ impl BlenderPage {
                 .await;
                 match r {
                     Ok(Ok(())) => {}
-                    Ok(Err(e)) => (me2.toast)(&format!("Blender: {e:#}")),
-                    Err(_) => (me2.toast)("Blender: internal error"),
+                    Ok(Err(e)) => (me2.toast)(&tr!("Blender: {e}", e = format!("{:#}", e))),
+                    Err(_) => (me2.toast)(tr!("Blender: internal error")),
                 }
                 me2.start_stop.set_sensitive(true);
                 me2.poll_status();
@@ -382,28 +383,30 @@ impl BlenderPage {
             me.polling.set(false);
             let Ok((s, alive)) = r else { return };
             let text = if s.running {
-                format!(
-                    "● Running · Blender {} · {} MB · {}",
-                    s.version.as_deref().unwrap_or("?"),
-                    s.rss_mb.unwrap_or(0),
-                    match s.scenes.len() {
-                        0 => "no scene".to_string(),
-                        1 => "1 scene".to_string(),
-                        n => format!("{n} scenes"),
+                tr!(
+                    "● Running · Blender {v1} · {v2} MB · {v3}",
+                    v1 = s.version.as_deref().unwrap_or("?"),
+                    v2 = s.rss_mb.unwrap_or(0),
+                    v3 = match s.scenes.len() {
+                        0 => tr!("no scene").to_string(),
+                        1 => tr!("1 scene").to_string(),
+                        n => tr!("{n} scenes", n),
                     }
                 )
             } else if let Some((_, rss)) = alive {
-                format!("● Working… · {} MB", rss.unwrap_or(0))
+                tr!("● Working… · {v1} MB", v1 = rss.unwrap_or(0))
             } else {
                 let idle = me.ctx.borrow().config.blender.idle_minutes;
-                format!(
-                    "○ Stopped · starts when an agent or this page needs it, stops after {idle} min idle"
+                tr!(
+                    "○ Stopped · starts when an agent or this page needs it, stops after {idle} min idle",
+                    idle
                 )
             };
             me.status.set_text(&text);
             let up = s.running || alive.is_some();
             me.running.set(up);
-            me.start_stop.set_label(if up { "Stop" } else { "Start" });
+            me.start_stop
+                .set_label(if up { tr!("Stop") } else { tr!("Start") });
             if s.running {
                 *me.live_scenes.borrow_mut() = s.scenes;
             }
@@ -579,8 +582,8 @@ impl BlenderPage {
             me.set_busy(false);
             match r {
                 Ok(Ok(_)) => {}
-                Ok(Err(e)) => (me.toast)(&format!("Render failed: {}", first_line(&e))),
-                Err(_) => (me.toast)("Render failed"),
+                Ok(Err(e)) => (me.toast)(&tr!("Render failed: {v1}", v1 = first_line(&e))),
+                Err(_) => (me.toast)(tr!("Render failed")),
             }
             me.refresh();
         });
@@ -589,7 +592,7 @@ impl BlenderPage {
     /// Opens a library model: imported alone into the `library` scene and rendered (iso and front).
     pub fn view_file(self: &Rc<Self>, file: PathBuf) {
         if self.busy.get() {
-            (self.toast)("Blender is busy: try again in a moment");
+            (self.toast)(tr!("Blender is busy: try again in a moment"));
             return;
         }
         *self.library_file.borrow_mut() = Some(file.clone());
@@ -598,7 +601,7 @@ impl BlenderPage {
         self.yaw.set(-45.0);
         let (cfg, paths) = self.cfg_paths();
         self.set_busy(true);
-        self.status.set_text("● Loading the model in Blender…");
+        self.status.set_text(tr!("● Loading the model in Blender…"));
         let me = self.clone();
         glib::spawn_future_local(async move {
             let r = gio::spawn_blocking(move || {
@@ -610,8 +613,10 @@ impl BlenderPage {
             me.set_busy(false);
             match r {
                 Ok(Ok(_)) => {}
-                Ok(Err(e)) => (me.toast)(&format!("Could not show the model: {}", first_line(&e))),
-                Err(_) => (me.toast)("Could not show the model"),
+                Ok(Err(e)) => {
+                    (me.toast)(&tr!("Could not show the model: {v1}", v1 = first_line(&e)))
+                }
+                Err(_) => (me.toast)(tr!("Could not show the model")),
             }
             me.listed.borrow_mut().clear();
             me.refresh();
@@ -652,9 +657,9 @@ fn view_of(f: &Path) -> Option<String> {
 
 fn scene_label(folder: &str) -> String {
     if folder == LIBRARY_SCENE {
-        "Asset library".into()
+        tr!("Asset library").into()
     } else if let Some(agent) = folder.strip_suffix("-asset") {
-        format!("{agent} · assets")
+        tr!("{agent} · assets", agent)
     } else {
         folder.to_string()
     }
@@ -663,10 +668,10 @@ fn scene_label(folder: &str) -> String {
 fn ago(d: Duration) -> String {
     let s = d.as_secs();
     match s {
-        0..=59 => "just now".into(),
-        60..=3599 => format!("{} min ago", s / 60),
-        3600..=86399 => format!("{} h ago", s / 3600),
-        _ => format!("{} days ago", s / 86400),
+        0..=59 => tr!("just now").into(),
+        60..=3599 => tr!("{v1} min ago", v1 = s / 60),
+        3600..=86399 => tr!("{v1} h ago", v1 = s / 3600),
+        _ => tr!("{v1} days ago", v1 = s / 86400),
     }
 }
 

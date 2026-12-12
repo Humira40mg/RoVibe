@@ -119,23 +119,23 @@ pub fn open(parent: Option<&gtk::Window>, ctx: Shared, slug: &str) {
     let (game, iv, lang) = match loaded {
         Ok(x) => x,
         Err(e) => {
-            let d = adw::AlertDialog::new(Some("Game design document"), Some(&format!("{e:#}")));
+            let d =
+                adw::AlertDialog::new(Some(tr!("Game design document")), Some(&format!("{e:#}")));
             d.add_response("ok", "OK");
             d.present(parent);
             return;
         }
     };
-    let t = |en: &'static str, fr: &'static str| gdd::tr(lang, en, fr).to_string();
 
     let window = adw::Window::builder()
-        .title(format!("{} — Game design", game.name))
+        .title(tr!("{name} — Game design", name = game.name))
         .default_width(1180)
         .default_height(860)
         .build();
     if let Some(p) = parent {
         window.set_transient_for(Some(p));
     }
-    let title = adw::WindowTitle::new(&format!("{} — Game design", game.name), "");
+    let title = adw::WindowTitle::new(&tr!("{name} — Game design", name = game.name), "");
     let header = adw::HeaderBar::new();
     header.set_title_widget(Some(&title));
     let spinner = gtk::Spinner::new();
@@ -215,7 +215,7 @@ pub fn open(parent: Option<&gtk::Window>, ctx: Shared, slug: &str) {
     let mut keys = vec![];
     for s in gdd::sections() {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let name = label(s.title(lang), &[]);
+        let name = label(&s.title(lang), &[]);
         name.set_hexpand(true);
         let count = gtk::Label::new(None);
         count.add_css_class("dim-label");
@@ -228,13 +228,7 @@ pub fn open(parent: Option<&gtk::Window>, ctx: Shared, slug: &str) {
     }
     {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let name = label(
-            &t(
-                "Review and write the document",
-                "Relire et écrire le document",
-            ),
-            &["heading"],
-        );
+        let name = label(tr!("Review and write the document"), &["heading"]);
         name.set_hexpand(true);
         row.append(&name);
         row.append(&gtk::Image::from_icon_name("document-edit-symbolic"));
@@ -314,10 +308,6 @@ pub fn open(parent: Option<&gtk::Window>, ctx: Shared, slug: &str) {
 }
 
 impl St {
-    fn t(&self, en: &'static str, fr: &'static str) -> String {
-        gdd::tr(self.lang, en, fr).to_string()
-    }
-
     fn toast(&self, msg: &str) {
         let t = adw::Toast::new(msg);
         t.set_use_markup(false);
@@ -366,7 +356,7 @@ impl St {
             gdd::save(&c.config, &self.game, &self.iv.borrow())
         };
         if let Err(e) = r {
-            self.toast(&format!("{}: {e:#}", self.t("Not saved", "Pas enregistré")));
+            self.toast(&format!("{}: {e:#}", tr!("Not saved")));
         }
     }
 
@@ -390,10 +380,8 @@ impl St {
             }
         }
         let (d, t) = iv.progress();
-        self.title.set_subtitle(&format!(
-            "{d}/{t} {}",
-            self.t("answers confirmed", "réponses validées")
-        ));
+        self.title
+            .set_subtitle(&format!("{d}/{t} {}", tr!("answers confirmed")));
     }
 
     // ------------------------------------------------------------------------------- the AI
@@ -412,7 +400,7 @@ impl St {
     /// Runs `job` in a thread with a copy of the interview; `done` gets its result on the main loop.
     fn ai<T: Send + 'static>(
         self: &Rc<Self>,
-        what: String,
+        what: &str,
         job: impl FnOnce(&Config, &Paths, &Interview, &Game) -> anyhow::Result<T> + Send + 'static,
         done: impl FnOnce(&Rc<St>, anyhow::Result<T>) + 'static,
     ) {
@@ -422,7 +410,7 @@ impl St {
         };
         let iv = self.iv.borrow().clone();
         let g = self.game.clone();
-        self.busy(1, &what);
+        self.busy(1, what);
         let me = self.clone();
         glib::spawn_future_local(async move {
             let r = gio::spawn_blocking(move || job(&cfg, &paths, &iv, &g))
@@ -438,16 +426,13 @@ impl St {
             c.ideas.set_sensitive(false);
             clear(&c.options);
             c.options.append(&label(
-                &self.t(
-                    "The AI is looking for options…",
-                    "L'IA cherche des options…",
-                ),
+                tr!("The AI is looking for options…"),
                 &["dim-label"],
             ));
         }
         let id2 = id.to_string();
         self.ai(
-            self.t("Looking for options…", "Recherche d'options…"),
+            tr!("Looking for options…"),
             move |cfg, paths, iv, g| gdd::options(cfg, paths, iv, &g.name, &id2),
             {
                 let id = id.to_string();
@@ -490,7 +475,7 @@ impl St {
             t.set_hexpand(true);
             head.append(&t);
             if p.recommended {
-                head.append(&badge(&self.t("Recommended", "Recommandé")));
+                head.append(&badge(tr!("Recommended")));
             }
             inner.append(&head);
             let a = label(&p.answer, &[]);
@@ -499,7 +484,7 @@ impl St {
             if !p.why.is_empty() {
                 inner.append(&label(&p.why, &["dim-label", "caption"]));
             }
-            let pick = button(&self.t("Choose this one", "Choisir celle-ci"), "");
+            let pick = button(tr!("Choose this one"), "");
             pick.set_halign(gtk::Align::End);
             pick.add_css_class("suggested-action");
             let me = Rc::downgrade(self);
@@ -517,7 +502,7 @@ impl St {
             b.append(&inner);
             c.options.append(&b);
         }
-        let close = button(&self.t("Hide the options", "Masquer les options"), "");
+        let close = button(tr!("Hide the options"), "");
         close.add_css_class("flat");
         close.set_halign(gtk::Align::Start);
         let opts = c.options.clone();
@@ -545,7 +530,7 @@ impl St {
             .unwrap_or_default();
         let sec = section.to_string();
         self.ai(
-            format!("{} « {title} »…", self.t("Drafting", "Brouillon")),
+            &tr!("Drafting « {title} »…", title),
             move |cfg, paths, iv, g| gdd::draft(cfg, paths, iv, &g.name, &sec),
             {
                 let section = section.to_string();
@@ -572,10 +557,7 @@ impl St {
                             if then.is_none() && n > 0 {
                                 me.toast(&format!(
                                     "{n} {}",
-                                    me.t(
-                                        "answers proposed: read them, change what you want, confirm each with ✓",
-                                        "réponses proposées : lis-les, change ce que tu veux, valide chacune avec ✓"
-                                    )
+                                    tr!("answers proposed: read them, change what you want, confirm each with ✓")
                                 ));
                             }
                         }
@@ -612,10 +594,7 @@ impl St {
                 finished.set(finished.get() + 1);
                 if finished.get() >= total {
                     me.refresh_progress();
-                    me.toast(&me.t(
-                        "Every section has proposals: go through them in order, change what you want, confirm with ✓",
-                        "Toutes les parties ont des propositions : parcours-les dans l'ordre, change ce que tu veux, valide avec ✓",
-                    ));
+                    me.toast(tr!("Every section has proposals: go through them in order, change what you want, confirm with ✓"));
                     return;
                 }
                 let s = queue.borrow_mut().pop();
@@ -637,22 +616,16 @@ impl St {
                 }
             }
         });
-        self.toast(&self.t(
-            "The AI drafts every section from your idea: a few minutes. You can keep answering meanwhile.",
-            "L'IA prépare toutes les parties à partir de ton idée : quelques minutes. Tu peux continuer à répondre pendant ce temps.",
-        ));
+        self.toast(tr!("The AI drafts every section from your idea: a few minutes. You can keep answering meanwhile."));
         self.draft("vision", Some(start_rest));
     }
 
     fn review(self: &Rc<Self>, key: &str) {
         let k = key.to_string();
         let what = if key == "all" {
-            self.t(
-                "Reviewing the whole design…",
-                "Relecture de tout le design…",
-            )
+            tr!("Reviewing the whole design…")
         } else {
-            self.t("Reviewing…", "Relecture…")
+            tr!("Reviewing…")
         };
         self.flush();
         self.ai(
@@ -674,12 +647,10 @@ impl St {
                             .iter()
                             .filter(|i| i.level != "ok")
                             .count();
-                        me.toast(&format!(
-                            "{}: {issues} {}, {} {}",
-                            me.t("Review done", "Relecture faite"),
-                            me.t("point(s) to look at", "point(s) à regarder"),
-                            added.len(),
-                            me.t("new question(s)", "nouvelle(s) question(s)"),
+                        me.toast(&tr!(
+                            "Review done: {issues} point(s) to look at, {added} new question(s)",
+                            issues,
+                            added = added.len(),
                         ));
                     }
                     Err(e) => me.toast(&format!("{e:#}")),
@@ -700,14 +671,14 @@ impl St {
             };
             me.busy_label.set_text(&format!(
                 "{} {}/{n}…",
-                me.t("Writing the document", "Rédaction du document"),
+                tr!("Writing the document"),
                 d2.load(Ordering::SeqCst)
             ));
             glib::ControlFlow::Continue
         });
         let tick = Rc::new(RefCell::new(Some(tick)));
         self.ai(
-            self.t("Writing the document…", "Rédaction du document…"),
+            tr!("Writing the document…"),
             move |cfg, paths, _iv, g| {
                 gdd::write(cfg, paths, g, &|d, _| done.store(d, Ordering::SeqCst))
             },
@@ -729,12 +700,9 @@ impl St {
                         }
                         me.toast(&format!(
                             "{} {} — {}",
-                            me.t("Written:", "Écrit :"),
+                            tr!("Written:"),
                             rovibe_core::util::display_path(&w.path),
-                            me.t(
-                                "the game's agents get it when they start",
-                                "les agents du jeu le reçoivent à leur démarrage"
-                            )
+                            tr!("the game's agents get it when they start")
                         ));
                         if *me.current.borrow() == FINISH {
                             me.show(FINISH);
@@ -754,10 +722,7 @@ impl St {
             insert_spoken(&v, text);
         } else {
             self.window.clipboard().set_text(text);
-            self.toast(&self.t(
-                "Dictated text copied: click in an answer first",
-                "Texte dicté copié : clique d'abord dans une réponse",
-            ));
+            self.toast(tr!("Dictated text copied: click in an answer first"));
         }
     }
 
@@ -775,13 +740,10 @@ impl St {
         let missing = voice::dictation_missing(&v);
         if !missing.is_empty() {
             b.set_active(false);
-            self.toast(&format!(
-                "{} {} (docs/VOICE.md)",
-                self.t(
-                    "Dictation is not set up:",
-                    "La dictée n'est pas installée :"
-                ),
-                missing.join("; ")
+            self.toast(&tr!(
+                "{v1} {v2} (docs/VOICE.md)",
+                v1 = tr!("Dictation is not set up:"),
+                v2 = missing.join("; ")
             ));
             return;
         }
@@ -832,7 +794,7 @@ impl St {
         let v = self.ctx.borrow().config.voice.clone();
         let me = self.clone();
         let (id, button, child) = (r.id, r.button, r.child);
-        self.busy(1, &self.t("Transcribing…", "Transcription…"));
+        self.busy(1, tr!("Transcribing…"));
         glib::spawn_future_local(async move {
             let w2 = wav.clone();
             let res = gio::spawn_blocking(move || {
@@ -846,7 +808,7 @@ impl St {
             me.busy(-1, "");
             button.set_sensitive(true);
             match res {
-                Ok(t) if t.trim().is_empty() => me.toast(&me.t("Nothing heard", "Rien entendu")),
+                Ok(t) if t.trim().is_empty() => me.toast(tr!("Nothing heard")),
                 Ok(t) => {
                     let view = me.cards.borrow().get(&id).map(|c| c.view.clone());
                     match view {
@@ -878,18 +840,17 @@ impl St {
         }
         let Some(s) = gdd::section(key) else { return };
         let lang = self.lang;
-        self.page.append(&label(s.title(lang), &["title-1"]));
-        self.page.append(&label(s.intro(lang), &["dim-label"]));
+        self.page.append(&label(&s.title(lang), &["title-1"]));
+        self.page.append(&label(&s.intro(lang), &["dim-label"]));
 
         // Actions on the whole section.
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         actions.set_margin_top(4);
         if s.id == "idea" {
             let fill = button(
-                &self.t("✨ Fill in everything from my idea", "✨ Pré-remplir tout à partir de mon idée"),
-                &self.t(
-                    "The AI proposes an answer to every question that has none; you then read, change and confirm them",
-                    "L'IA propose une réponse à chaque question vide ; tu les lis, les changes et les valides ensuite",
+                tr!("✨ Fill in everything from my idea"),
+                tr!(
+                    "The AI proposes an answer to every question that has none; you then read, change and confirm them"
                 ),
             );
             fill.add_css_class("suggested-action");
@@ -905,10 +866,7 @@ impl St {
             actions.append(&fill);
             self.page.append(&actions);
             self.page.append(&label(
-                &self.t(
-                    "Tip: press the microphone and talk, press again to stop. Or hold the push-to-talk key in any answer.",
-                    "Astuce : appuie sur le micro et parle, appuie à nouveau pour arrêter. Ou maintiens la touche de dictée dans n'importe quelle réponse.",
-                ),
+                tr!("Tip: press the microphone and talk, press again to stop. Or hold the push-to-talk key in any answer."),
                 &["dim-label", "caption"],
             ));
         } else {
@@ -924,10 +882,9 @@ impl St {
                 )
             };
             let draft = button(
-                &self.t("✨ Propose the missing answers", "✨ Proposer les réponses manquantes"),
-                &self.t(
-                    "The AI drafts the empty answers from everything you said; you confirm each one",
-                    "L'IA rédige les réponses vides à partir de tout ce que tu as dit ; tu valides chacune",
+                tr!("✨ Propose the missing answers"),
+                tr!(
+                    "The AI drafts the empty answers from everything you said; you confirm each one"
                 ),
             );
             draft.set_sensitive(empty);
@@ -941,10 +898,9 @@ impl St {
                 }
             });
             let review = button(
-                &self.t("🔍 Review this section", "🔍 Faire relire cette partie"),
-                &self.t(
-                    "The AI looks for vague, incoherent or risky answers, proposes better ones and asks what is missing",
-                    "L'IA cherche les réponses vagues, incohérentes ou risquées, propose mieux et pose les questions manquantes",
+                tr!("🔍 Review this section"),
+                tr!(
+                    "The AI looks for vague, incoherent or risky answers, proposes better ones and asks what is missing"
                 ),
             );
             let me = Rc::downgrade(self);
@@ -958,14 +914,8 @@ impl St {
             actions.append(&review);
             if unconfirmed {
                 let all = button(
-                    &self.t(
-                        "✓ Confirm every proposal here",
-                        "✓ Valider toutes les propositions ici",
-                    ),
-                    &self.t(
-                        "Only once you have read them",
-                        "Seulement une fois que tu les as lues",
-                    ),
+                    tr!("✓ Confirm every proposal here"),
+                    tr!("Only once you have read them"),
                 );
                 all.add_css_class("flat");
                 let me = Rc::downgrade(self);
@@ -1015,10 +965,7 @@ impl St {
             Some(n) => (n.id.clone(), n.title(lang).to_string()),
             None => (
                 FINISH.to_string(),
-                self.t(
-                    "Review and write the document",
-                    "Relire et écrire le document",
-                ),
+                tr!("Review and write the document").to_string(),
             ),
         };
         let next = button(&format!("{next_title} →"), "");
@@ -1041,10 +988,7 @@ impl St {
         inner.set_margin_bottom(10);
         inner.set_margin_start(12);
         inner.set_margin_end(12);
-        inner.append(&label(
-            &self.t("The AI's review", "Relecture de l'IA"),
-            &["heading"],
-        ));
+        inner.append(&label(tr!("The AI's review"), &["heading"]));
         inner.append(&label(&r.summary, &[]));
         b.append(&inner);
         b
@@ -1073,13 +1017,10 @@ impl St {
         q.set_hexpand(true);
         head.append(&q);
         if follow {
-            head.append(&badge(&self.t("AI question", "Question de l'IA")));
+            head.append(&badge(tr!("AI question")));
             let rm = gtk::Button::from_icon_name("user-trash-symbolic");
             rm.add_css_class("flat");
-            rm.set_tooltip_text(Some(&self.t(
-                "Remove this question (it is not needed)",
-                "Retirer cette question (pas utile)",
-            )));
+            rm.set_tooltip_text(Some(tr!("Remove this question (it is not needed)")));
             let me = Rc::downgrade(self);
             let (id2, sec) = (id.to_string(), section.to_string());
             rm.connect_clicked(move |_| {
@@ -1119,23 +1060,16 @@ impl St {
         state.add_css_class("caption");
         let mic = gtk::ToggleButton::new();
         mic.set_icon_name("audio-input-microphone-symbolic");
-        mic.set_tooltip_text(Some(&self.t(
-            "Dictate: press, talk, press again (local whisper.cpp)",
-            "Dicter : appuie, parle, appuie à nouveau (whisper.cpp en local)",
+        mic.set_tooltip_text(Some(tr!(
+            "Dictate: press, talk, press again (local whisper.cpp)"
         )));
         let ideas = button(
-            &self.t("💡 Ideas", "💡 Idées"),
-            &self.t(
-                "Three options from the AI for this question, fitted to the rest of your game",
-                "Trois options de l'IA pour cette question, adaptées au reste de ton jeu",
-            ),
+            tr!("💡 Ideas"),
+            tr!("Three options from the AI for this question, fitted to the rest of your game"),
         );
         let confirm = button(
-            &self.t("✓ Confirm", "✓ Valider"),
-            &self.t(
-                "Keep the AI's proposal as your answer",
-                "Garder la proposition de l'IA comme réponse",
-            ),
+            tr!("✓ Confirm"),
+            tr!("Keep the AI's proposal as your answer"),
         );
         confirm.add_css_class("suggested-action");
         row.append(&state);
@@ -1240,29 +1174,19 @@ impl St {
             c.state.remove_css_class(cl);
         }
         let (text, class, confirm) = if a.text.trim().is_empty() {
-            (self.t("To answer", "À répondre"), "error", false)
+            (tr!("To answer"), "error", false)
         } else if !a.confirmed {
             (
-                self.t(
-                    "Proposed by the AI: read it, change it if you want, confirm",
-                    "Proposé par l'IA : lis, modifie si tu veux, valide",
-                ),
+                tr!("Proposed by the AI: read it, change it if you want, confirm"),
                 "warning",
                 true,
             )
         } else if a.by_ai {
-            (
-                self.t(
-                    "✓ Confirmed (AI proposal)",
-                    "✓ Validé (proposition de l'IA)",
-                ),
-                "success",
-                false,
-            )
+            (tr!("✓ Confirmed (AI proposal)"), "success", false)
         } else {
-            (self.t("✓ Your answer", "✓ Ta réponse"), "success", false)
+            (tr!("✓ Your answer"), "success", false)
         };
-        c.state.set_text(&text);
+        c.state.set_text(text);
         c.state.add_css_class(class);
         c.confirm.set_visible(confirm);
     }
@@ -1287,10 +1211,10 @@ impl St {
             inner.set_margin_start(12);
             inner.set_margin_end(12);
             let (word, class) = match i.level.as_str() {
-                "incoherent" => (self.t("Incoherent", "Incohérent"), "error"),
-                "risky" => (self.t("Risky", "Risqué"), "warning"),
-                "missing" => (self.t("Missing", "Manquant"), "warning"),
-                _ => (self.t("Too vague", "Trop vague"), "warning"),
+                "incoherent" => (tr!("Incoherent"), "error"),
+                "risky" => (tr!("Risky"), "warning"),
+                "missing" => (tr!("Missing"), "warning"),
+                _ => (tr!("Too vague"), "warning"),
             };
             inner.append(&label(&format!("{word} — {}", i.comment), &[class]));
             let btns = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -1299,10 +1223,7 @@ impl St {
                 let s = label(sug, &["dim-label"]);
                 s.set_selectable(true);
                 inner.append(&s);
-                let take = button(
-                    &self.t("Use this proposal", "Prendre cette proposition"),
-                    "",
-                );
+                let take = button(tr!("Use this proposal"), "");
                 take.add_css_class("suggested-action");
                 let me = Rc::downgrade(self);
                 let (id2, sug, sec) = (id.to_string(), sug.clone(), section.to_string());
@@ -1316,7 +1237,7 @@ impl St {
                 });
                 btns.append(&take);
             }
-            let keep = button(&self.t("Keep mine", "Garder la mienne"), "");
+            let keep = button(tr!("Keep mine"), "");
             keep.add_css_class("flat");
             let me = Rc::downgrade(self);
             let (id2, sec) = (id.to_string(), section.to_string());
@@ -1344,26 +1265,15 @@ impl St {
                 iv.reviews.get("all").cloned(),
             )
         };
+        self.page
+            .append(&label(tr!("Review and write the document"), &["title-1"]));
         self.page.append(&label(
-            &self.t(
-                "Review and write the document",
-                "Relire et écrire le document",
-            ),
-            &["title-1"],
-        ));
-        self.page.append(&label(
-            &self.t(
-                "The global review looks for contradictions between sections (income against prices, pacing against content, server size against modes…). The document is written once every answer is confirmed; it goes to the game's context documents, which its agents read.",
-                "La relecture globale cherche les contradictions entre les parties (revenus face aux prix, rythme face au contenu, taille des serveurs face aux modes…). Le document s'écrit quand toutes les réponses sont validées ; il rejoint les documents de contexte du jeu, que ses agents lisent.",
-            ),
+            tr!("The global review looks for contradictions between sections (income against prices, pacing against content, server size against modes…). The document is written once every answer is confirmed; it goes to the game's context documents, which its agents read."),
             &["dim-label"],
         ));
 
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let review = button(
-            &self.t("🔍 Review the whole design", "🔍 Relire tout le design"),
-            "",
-        );
+        let review = button(tr!("🔍 Review the whole design"), "");
         let me = Rc::downgrade(self);
         review.connect_clicked(move |_| {
             if let Some(me) = me.upgrade() {
@@ -1371,18 +1281,12 @@ impl St {
             }
         });
         let write = button(
-            &if written.is_some() {
-                self.t("📝 Write the document again", "📝 Réécrire le document")
+            if written.is_some() {
+                tr!("📝 Write the document again")
             } else {
-                self.t(
-                    "📝 Write the game design document",
-                    "📝 Écrire le game design document",
-                )
+                tr!("📝 Write the game design document")
             },
-            &self.t(
-                "A few minutes: the AI writes each part in parallel",
-                "Quelques minutes : l'IA rédige les parties en parallèle",
-            ),
+            tr!("A few minutes: the AI writes each part in parallel"),
         );
         write.add_css_class("suggested-action");
         write.set_sensitive(missing.is_empty());
@@ -1405,14 +1309,20 @@ impl St {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             let (y, m, d, h, mi, _) = rovibe_core::util::civil(at);
             row.append(&label(
-                &format!(
-                    "{} docs/{out} ({y:04}-{m:02}-{d:02} {h:02}:{mi:02} UTC)",
-                    self.t("Last written:", "Dernière version :")
+                &tr!(
+                    "{v1} docs/{out} ({y}-{m}-{d} {h}:{mi} UTC)",
+                    v1 = tr!("Last written:"),
+                    out,
+                    y = format!("{:04}", y),
+                    m = format!("{:02}", m),
+                    d = format!("{:02}", d),
+                    h = format!("{:02}", h),
+                    mi = format!("{:02}", mi)
                 ),
                 &[],
             ));
             if let Some(p) = docs.map(|d| d.join(out)) {
-                let open = button(&self.t("Open", "Ouvrir"), "");
+                let open = button(tr!("Open"), "");
                 open.add_css_class("flat");
                 let win = self.window.clone();
                 open.connect_clicked(move |_| {
@@ -1432,10 +1342,7 @@ impl St {
             let items: Vec<_> = r.items.iter().filter(|i| i.level != "ok").collect();
             if !items.is_empty() {
                 self.page.append(&label(
-                    &self.t(
-                        "Each point also shows under its question, with the proposed fix:",
-                        "Chaque point s'affiche aussi sous sa question, avec la correction proposée :",
-                    ),
+                    tr!("Each point also shows under its question, with the proposed fix:"),
                     &["dim-label"],
                 ));
             }
@@ -1447,10 +1354,7 @@ impl St {
 
         if missing.is_empty() {
             self.page.append(&label(
-                &self.t(
-                    "✓ Every question has a confirmed answer.",
-                    "✓ Toutes les questions ont une réponse validée.",
-                ),
+                tr!("✓ Every question has a confirmed answer."),
                 &["success"],
             ));
         } else {
@@ -1458,10 +1362,7 @@ impl St {
                 &format!(
                     "{} {}",
                     missing.len(),
-                    self.t(
-                        "question(s) still need a confirmed answer:",
-                        "question(s) attendent encore une réponse validée :"
-                    )
+                    tr!("question(s) still need a confirmed answer:")
                 ),
                 &["heading"],
             ));

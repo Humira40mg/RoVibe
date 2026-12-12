@@ -31,18 +31,21 @@ pub fn install(
         return;
     }
     let Some((key, mods)) = gtk::accelerator_parse(&v.key) else {
-        toast(&format!("Push-to-talk: cannot read the key « {} »", v.key));
+        toast(&tr!(
+            "Push-to-talk: cannot read the key « {key} »",
+            key = v.key
+        ));
         return;
     };
     let ready = voice::check(&v);
     status.set_visible(true);
     if ready.missing.is_empty() {
         status.set_text(&format!("🎙 {}", gtk::accelerator_get_label(key, mods)));
-        status.set_tooltip_text(Some(
-            "Hold to dictate (local whisper.cpp); the text goes into the focused terminal",
-        ));
+        status.set_tooltip_text(Some(tr!(
+            "Hold to dictate (local whisper.cpp); the text goes into the focused terminal"
+        )));
     } else {
-        status.set_text("🎙 not ready");
+        status.set_text(tr!("🎙 not ready"));
         status.set_tooltip_text(Some(&ready.missing.join("\n")));
     }
     let wav = ctx.borrow().paths.state_dir.join("voice/push-to-talk.wav");
@@ -72,19 +75,19 @@ pub fn install(
                 return glib::Propagation::Stop; // key repeat, or still transcribing
             }
             if !missing.is_empty() {
-                toast(&format!(
-                    "Push-to-talk is not ready: {}",
-                    missing.join("; ")
+                toast(&tr!(
+                    "Push-to-talk is not ready: {v1}",
+                    v1 = missing.join("; ")
                 ));
                 return glib::Propagation::Stop;
             }
             match voice::start(&v, &wav) {
                 Ok(c) => {
                     s.rec = Some(c);
-                    status.set_text("● REC");
+                    status.set_text(tr!("● REC"));
                     status.add_css_class("error");
                 }
-                Err(e) => toast(&format!("Push-to-talk: {e:#}")),
+                Err(e) => toast(&tr!("Push-to-talk: {e}", e = format!("{:#}", e))),
             }
             glib::Propagation::Stop
         });
@@ -100,7 +103,7 @@ pub fn install(
             };
             st.borrow_mut().busy = true;
             status.remove_css_class("error");
-            status.set_text("🎙 transcribing…");
+            status.set_text(tr!("🎙 transcribing…"));
             let (st, v, wav, status, put, toast, label) = (
                 st.clone(),
                 v.clone(),
@@ -122,9 +125,9 @@ pub fn install(
                 st.borrow_mut().busy = false;
                 status.set_text(&label);
                 match r {
-                    Ok(t) if t.is_empty() => toast("Push-to-talk: nothing heard"),
+                    Ok(t) if t.is_empty() => toast(tr!("Push-to-talk: nothing heard")),
                     Ok(t) => put(&t),
-                    Err(e) => toast(&format!("Push-to-talk: {e:#}")),
+                    Err(e) => toast(&tr!("Push-to-talk: {e}", e = format!("{:#}", e))),
                 }
             });
         });

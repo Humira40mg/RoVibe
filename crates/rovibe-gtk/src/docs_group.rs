@@ -12,11 +12,13 @@ use rovibe_core::{docs, games};
 
 use crate::dialogs::Shared;
 
-pub const TITLE: &str = "Context documents";
+pub const TITLE: &str = tr_noop!("Context documents");
 
-const DESCRIPTION: &str = "Game design document, story, art direction, references… The game's agents get \
+const DESCRIPTION: &str = tr_noop!(
+    "Game design document, story, art direction, references… The game's agents get \
     the list when they start and read the ones their task needs. Markdown, text, PDF and images are read \
-    as is; convert Word or OpenDocument files to PDF. Drop files here or add them.";
+    as is; convert Word or OpenDocument files to PDF. Drop files here or add them."
+);
 
 /// Files dropped on `w` (from a file manager) go to `take`.
 fn accept_drops(w: &impl IsA<gtk::Widget>, take: impl Fn(Vec<PathBuf>) + 'static) {
@@ -38,7 +40,7 @@ fn accept_drops(w: &impl IsA<gtk::Widget>, take: impl Fn(Vec<PathBuf>) + 'static
 /// A file chooser for several documents.
 fn pick(from: &gtk::Widget, take: impl Fn(Vec<PathBuf>) + 'static) {
     let d = gtk::FileDialog::builder()
-        .title("Context documents for the game's agents")
+        .title(tr!("Context documents for the game's agents"))
         .modal(true)
         .build();
     let win = from.root().and_downcast::<gtk::Window>();
@@ -57,7 +59,7 @@ fn pick(from: &gtk::Widget, take: impl Fn(Vec<PathBuf>) + 'static) {
 fn add_button() -> gtk::Button {
     let b = gtk::Button::builder()
         .icon_name("list-add-symbolic")
-        .tooltip_text("Add documents…")
+        .tooltip_text(tr!("Add documents…"))
         .valign(gtk::Align::Center)
         .build();
     b.add_css_class("flat");
@@ -80,7 +82,9 @@ fn doc_subtitle(p: &Path, bytes: Option<u64>) -> String {
         if !s.is_empty() {
             s.push_str(" · ");
         }
-        s.push_str("agents cannot read this format as is: a PDF or Markdown copy works better");
+        s.push_str(tr!(
+            "agents cannot read this format as is: a PDF or Markdown copy works better"
+        ));
     }
     s
 }
@@ -113,8 +117,11 @@ impl Rows {
 /// For a game that does not exist yet: collects the files to copy once it is added.
 pub fn pending() -> (adw::PreferencesGroup, Rc<RefCell<Vec<PathBuf>>>) {
     let group = adw::PreferencesGroup::builder()
-        .title(format!("{TITLE} (optional)"))
-        .description(DESCRIPTION)
+        .title(tr!(
+            "{TITLE} (optional)",
+            TITLE = rovibe_core::i18n::tr(TITLE)
+        ))
+        .description(rovibe_core::i18n::tr(DESCRIPTION))
         .build();
     let chosen: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
     let rows = Rc::new(Rows::default());
@@ -146,7 +153,7 @@ pub fn pending() -> (adw::PreferencesGroup, Rc<RefCell<Vec<PathBuf>>>) {
                 } else {
                     "text-x-generic-symbolic"
                 }));
-                let rm = icon_button("list-remove-symbolic", "Leave this one out");
+                let rm = icon_button("list-remove-symbolic", tr!("Leave this one out"));
                 let (chosen, redraw) = (chosen.clone(), redraw.clone());
                 rm.connect_clicked(move |_| {
                     chosen.borrow_mut().remove(i);
@@ -177,8 +184,8 @@ pub fn pending() -> (adw::PreferencesGroup, Rc<RefCell<Vec<PathBuf>>>) {
     };
     // A row, not only a header button: before anything is chosen the group must say how to add.
     let add = adw::ActionRow::builder()
-        .title("Add documents…")
-        .subtitle("Or drop files here")
+        .title(tr!("Add documents…"))
+        .subtitle(tr!("Or drop files here"))
         .activatable(true)
         .build();
     add.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
@@ -198,8 +205,8 @@ pub fn pending() -> (adw::PreferencesGroup, Rc<RefCell<Vec<PathBuf>>>) {
 /// to `.rovibe-removed/` in its docs folder, never deleted). `toast` reports errors and changes.
 pub fn existing(ctx: Shared, slug: &str, toast: Rc<dyn Fn(String)>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
-        .title(TITLE)
-        .description(DESCRIPTION)
+        .title(rovibe_core::i18n::tr(TITLE))
+        .description(rovibe_core::i18n::tr(DESCRIPTION))
         .build();
     let rows = Rc::new(Rows::default());
     let slug = slug.to_string();
@@ -230,8 +237,8 @@ pub fn existing(ctx: Shared, slug: &str, toast: Rc<dyn Fn(String)>) -> adw::Pref
                 .unwrap_or_default();
             if list.is_empty() {
                 let r = adw::ActionRow::builder()
-                    .title("No documents yet")
-                    .subtitle("Add a game design document, a story, references…")
+                    .title(tr!("No documents yet"))
+                    .subtitle(tr!("Add a game design document, a story, references…"))
                     .build();
                 r.add_css_class("dim-label");
                 rows.push(&group, r);
@@ -248,7 +255,7 @@ pub fn existing(ctx: Shared, slug: &str, toast: Rc<dyn Fn(String)>) -> adw::Pref
                 r.add_prefix(&gtk::Image::from_icon_name("text-x-generic-symbolic"));
                 let p = d.path.clone();
                 r.connect_activated(move |r| open_file(r.upcast_ref(), &p));
-                let rm = icon_button("user-trash-symbolic", "Take it away from the agents");
+                let rm = icon_button("user-trash-symbolic", tr!("Take it away from the agents"));
                 let (ctx, game, toast, redraw, name) = (
                     ctx.clone(),
                     game.clone(),
@@ -262,8 +269,9 @@ pub fn existing(ctx: Shared, slug: &str, toast: Rc<dyn Fn(String)>) -> adw::Pref
                         docs::remove(Some(&c.db), &c.config, &g, &name)
                     });
                     toast(match r {
-                        Ok(_) => format!(
-                            "« {name} » taken away (kept in the docs folder's .rovibe-removed)"
+                        Ok(_) => tr!(
+                            "« {name} » taken away (kept in the docs folder's .rovibe-removed)",
+                            name
                         ),
                         Err(e) => format!("{e:#}"),
                     });
@@ -287,9 +295,9 @@ pub fn existing(ctx: Shared, slug: &str, toast: Rc<dyn Fn(String)>) -> adw::Pref
                 docs::add(Some(&c.db), &c.config, &g, &paths)
             });
             toast(match r {
-                Ok(added) => format!(
-                    "{} document(s) added: the game's next agents get them",
-                    added.len()
+                Ok(added) => tr!(
+                    "{added} document(s) added: the game's next agents get them",
+                    added = added.len()
                 ),
                 Err(e) => format!("{e:#}"),
             });
@@ -298,7 +306,7 @@ pub fn existing(ctx: Shared, slug: &str, toast: Rc<dyn Fn(String)>) -> adw::Pref
     };
     let suffix = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     if let Some(dir) = folder {
-        let open = icon_button("folder-open-symbolic", "Open the docs folder");
+        let open = icon_button("folder-open-symbolic", tr!("Open the docs folder"));
         open.connect_clicked(move |b| {
             if std::fs::create_dir_all(&dir).is_ok() {
                 open_file(b.upcast_ref(), &dir);

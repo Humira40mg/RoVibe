@@ -42,7 +42,7 @@ fn clock(t: i64) -> String {
 
 fn duration(ms: u64) -> String {
     if ms < 1000 {
-        format!("{ms} ms")
+        tr!("{ms} ms", ms)
     } else {
         format!("{:.1} s", ms as f64 / 1000.0)
     }
@@ -50,8 +50,8 @@ fn duration(ms: u64) -> String {
 
 fn gpu_text(v: &serde_json::Value) -> String {
     match (v["free_gb"].as_f64(), v["total_gb"].as_f64()) {
-        (Some(f), Some(t)) => format!("GPU: {f} GB free of {t} GB"),
-        _ => format!("GPU: {}", v.as_str().unwrap_or("unknown")),
+        (Some(f), Some(t)) => tr!("GPU: {f} GB free of {t} GB", f, t),
+        _ => tr!("GPU: {v1}", v1 = v.as_str().unwrap_or("unknown")),
     }
 }
 
@@ -71,24 +71,24 @@ impl McpPage {
         content.set_margin_end(12);
 
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let title = gtk::Label::new(Some("RoVibe gateway"));
+        let title = gtk::Label::new(Some(tr!("RoVibe gateway")));
         title.add_css_class("title-3");
         title.set_xalign(0.0);
-        let gpu = gtk::Label::new(Some("GPU: …"));
+        let gpu = gtk::Label::new(Some(tr!("GPU: …")));
         gpu.add_css_class("dim-label");
         gpu.set_hexpand(true);
         gpu.set_xalign(1.0);
-        let add = gtk::Button::with_label("Add MCP server…");
+        let add = gtk::Button::with_label(tr!("Add MCP server…"));
         add.add_css_class("suggested-action");
         add.set_tooltip_text(Some(
-            "From a folder (a Python, Node or Rust MCP project) or a command (npx, uvx…): RoVibe tests it, then every agent gets its tools",
+            tr!("From a folder (a Python, Node or Rust MCP project) or a command (npx, uvx…): RoVibe tests it, then every agent gets its tools"),
         ));
-        let free = gtk::Button::with_label("Free VRAM");
+        let free = gtk::Button::with_label(tr!("Free VRAM"));
         free.set_tooltip_text(Some(
-            "Stop every GPU-heavy server started by any agent's gateway (they restart on their next call)",
+            tr!("Stop every GPU-heavy server started by any agent's gateway (they restart on their next call)"),
         ));
         let refresh = gtk::Button::from_icon_name("view-refresh-symbolic");
-        refresh.set_tooltip_text(Some("Refresh"));
+        refresh.set_tooltip_text(Some(tr!("Refresh")));
         top.append(&title);
         top.append(&gpu);
         top.append(&free);
@@ -106,12 +106,12 @@ impl McpPage {
         list.add_css_class("boxed-list");
         list.set_selection_mode(gtk::SelectionMode::None);
 
-        let help = gtk::Label::new(Some(
+        let help = gtk::Label::new(Some(tr!(
             "Agents reach these servers through one MCP entry, `rovibe gateway` (see docs/GATEWAY.md). A server \
              starts on the first call of one of its tools and stops after the idle delay; Stop ends it now, the \
              gateway starts it again when needed. Remove only unregisters the folder: its files are never \
-             touched.",
-        ));
+             touched."
+        )));
         help.set_wrap(true);
         help.set_xalign(0.0);
         help.add_css_class("dim-label");
@@ -138,16 +138,20 @@ impl McpPage {
             .transition_type(gtk::StackTransitionType::Crossfade)
             .vexpand(true)
             .build();
-        tabs.add_titled(&scroll, Some("gateway"), "RoVibe gateway");
-        tabs.add_titled(&claude_scroll, Some("claude"), "Already in Claude Code");
+        tabs.add_titled(&scroll, Some("gateway"), tr!("RoVibe gateway"));
+        tabs.add_titled(
+            &claude_scroll,
+            Some("claude"),
+            tr!("Already in Claude Code"),
+        );
         let switcher = gtk::StackSwitcher::builder()
             .stack(&tabs)
             .halign(gtk::Align::Center)
             .margin_top(12)
             .build();
         switcher.set_tooltip_text(Some(
-            "RoVibe gateway: the servers RoVibe adds to its agents. Already in Claude Code: the servers \
-             your Claude Code has on its own, which every agent also gets.",
+            tr!("RoVibe gateway: the servers RoVibe adds to its agents. Already in Claude Code: the servers \
+             your Claude Code has on its own, which every agent also gets."),
         ));
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.append(&switcher);
@@ -214,16 +218,16 @@ impl McpPage {
         };
         let running = live.len();
         self.summary.set_text(&match (all.len(), running) {
-            (0, _) => "No server yet. The servers added here are given to every RoVibe agent; the MCP servers \
-                       you added to Claude Code yourself keep working as they are."
+            (0, _) => tr!("No server yet. The servers added here are given to every RoVibe agent; the MCP servers \
+                       you added to Claude Code yourself keep working as they are.")
                 .to_string(),
-            (n, 0) => format!("{n} server(s) registered, none running."),
-            (n, r) => format!("{n} server(s) registered, {r} running process(es)."),
+            (n, 0) => tr!("{n} server(s) registered, none running.", n),
+            (n, r) => tr!("{n} server(s) registered, {r} running process(es).", n, r),
         });
         if all.is_empty() {
             let r = adw::ActionRow::builder()
-                .title("No MCP server")
-                .subtitle("“Add MCP server…”: pick its folder (a Python, Node or Rust MCP project), or paste the command that starts it (npx …, uvx …).")
+                .title(tr!("No MCP server"))
+                .subtitle(tr!("“Add MCP server…”: pick its folder (a Python, Node or Rust MCP project), or paste the command that starts it (npx …, uvx …)."))
                 .build();
             self.list.append(&r);
         }
@@ -244,7 +248,7 @@ impl McpPage {
                         .subtitle(glib::markup_escape_text(&err).as_str())
                         .build();
                     r.add_css_class("error");
-                    let rm = gtk::Button::with_label("Remove…");
+                    let rm = gtk::Button::with_label(tr!("Remove…"));
                     rm.set_valign(gtk::Align::Center);
                     rm.add_css_class("flat");
                     let me = self.clone();
@@ -265,20 +269,21 @@ impl McpPage {
         let tools = mcp_setup::cached_tools(paths, &s.name);
         let mut bits = vec![s.mode.clone()];
         bits.push(match &tools {
-            Some(t) => format!("{} tools", t.len()),
-            None => "tools not listed yet".into(),
+            Some(t) => tr!("{t} tools", t = t.len()),
+            None => tr!("tools not listed yet").into(),
         });
         if s.gpu {
             bits.push(match s.manifest.vram_mb {
-                Some(v) => format!("GPU ~{:.1} GB", v as f64 / 1024.0),
+                Some(v) => tr!("GPU ~{v1} GB", v1 = format!("{:.1}", v as f64 / 1024.0)),
                 None => "GPU".into(),
             });
         }
         if !s.generators.is_empty() {
-            bits.push(format!(
-                "generators: {}{}",
-                s.generators.join(", "),
-                s.kind
+            bits.push(tr!(
+                "generators: {v1}{v2}",
+                v1 = s.generators.join(", "),
+                v2 = s
+                    .kind
                     .as_deref()
                     .map(|k| format!(" ({k})"))
                     .unwrap_or_default()
@@ -303,20 +308,30 @@ impl McpPage {
         let state = gtk::Label::new(None);
         state.set_valign(gtk::Align::Center);
         if mine.is_empty() {
-            state.set_text("stopped");
+            state.set_text(tr!("stopped"));
             state.add_css_class("dim-label");
         } else {
             let since = mine.iter().map(|i| i.started_at).min().unwrap_or(0);
             state.set_text(&if mine.len() == 1 {
-                format!("running since {}", clock(since))
+                tr!("running since {v1}", v1 = clock(since))
             } else {
-                format!("{} running since {}", mine.len(), clock(since))
+                tr!(
+                    "{mine} running since {v2}",
+                    mine = mine.len(),
+                    v2 = clock(since)
+                )
             });
             state.add_css_class("success");
             state.set_tooltip_text(Some(
                 &mine
                     .iter()
-                    .map(|i| format!("pid {} (gateway pid {})", i.pid, i.gateway_pid))
+                    .map(|i| {
+                        tr!(
+                            "pid {pid} (gateway pid {gateway_pid})",
+                            pid = i.pid,
+                            gateway_pid = i.gateway_pid
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join("\n"),
             ));
@@ -326,20 +341,20 @@ impl McpPage {
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         buttons.set_valign(gtk::Align::Center);
         let test = gtk::Button::with_label(if self.testing.borrow().contains(&s.name) {
-            "Testing…"
+            tr!("Testing…")
         } else {
-            "Test"
+            tr!("Test")
         });
         test.set_sensitive(!self.testing.borrow().contains(&s.name));
-        test.set_tooltip_text(Some(
-            "Start it once (initialize + tools/list, 30 s), list its tools, stop it",
-        ));
-        let logs = gtk::Button::with_label("Logs");
-        let stop = gtk::Button::with_label("Stop");
+        test.set_tooltip_text(Some(tr!(
+            "Start it once (initialize + tools/list, 30 s), list its tools, stop it"
+        )));
+        let logs = gtk::Button::with_label(tr!("Logs"));
+        let stop = gtk::Button::with_label(tr!("Stop"));
         stop.set_visible(!mine.is_empty());
-        stop.set_tooltip_text(Some(
-            "Stop it now; the gateway starts it again on the next call",
-        ));
+        stop.set_tooltip_text(Some(tr!(
+            "Stop it now; the gateway starts it again on the next call"
+        )));
         for b in [&test, &logs, &stop] {
             b.add_css_class("flat");
             buttons.append(b);
@@ -366,22 +381,24 @@ impl McpPage {
             r
         };
         if !s.manifest.description.is_empty() {
-            row.add_row(&detail("Description", &s.manifest.description));
+            row.add_row(&detail(tr!("Description"), &s.manifest.description));
         }
         let cmd = std::iter::once(s.manifest.command.clone())
             .chain(s.manifest.args.iter().cloned())
             .collect::<Vec<_>>()
             .join(" ");
-        row.add_row(&detail("Command", &cmd));
+        row.add_row(&detail(tr!("Command"), &cmd));
         if let Some(t) = &tools {
             let names: Vec<&str> = t.iter().filter_map(|x| x["name"].as_str()).collect();
-            row.add_row(&detail("Tools", &names.join(", ")));
+            row.add_row(&detail(tr!("Tools"), &names.join(", ")));
         }
         let rm_row = adw::ActionRow::builder()
-            .title("Unregister")
-            .subtitle("Removes it from RoVibe's gateway only; the folder and its files stay.")
+            .title(tr!("Unregister"))
+            .subtitle(tr!(
+                "Removes it from RoVibe's gateway only; the folder and its files stay."
+            ))
             .build();
-        let rm = gtk::Button::with_label("Remove…");
+        let rm = gtk::Button::with_label(tr!("Remove…"));
         rm.set_valign(gtk::Align::Center);
         rm.add_css_class("destructive-action");
         let me = self.clone();
@@ -428,23 +445,21 @@ impl McpPage {
         let ours = |n: &str| n == "rovibe" || n == "rovibe-gateway";
         let theirs = l.servers.iter().filter(|s| !ours(&s.name)).count();
         let mut text = match theirs {
-            0 => "Claude Code has no MCP server of its own here. The servers you add with “claude mcp add” \
-                  (or /mcp in a session) show up in this list."
+            0 => tr!("Claude Code has no MCP server of its own here. The servers you add with “claude mcp add” \
+                  (or /mcp in a session) show up in this list.")
                 .to_string(),
-            n => format!(
-                "{n} server(s) that Claude Code already has. Every RoVibe agent gets them too, on top of \
-                 the RoVibe gateway: there is no need to add them again."
-            ),
+            n => tr!("{n} server(s) that Claude Code already has. Every RoVibe agent gets them too, on top of \
+                 the RoVibe gateway: there is no need to add them again.", n),
         };
         if strict {
             text.push_str(
-                " Your agent settings pass --strict-mcp-config, so agents only get RoVibe's own servers.",
+                tr!(" Your agent settings pass --strict-mcp-config, so agents only get RoVibe's own servers."),
             );
         }
         if l.managed_only {
-            text.push_str(
-                " Your organization's managed-mcp.json is in force: only its servers load.",
-            );
+            text.push_str(tr!(
+                " Your organization's managed-mcp.json is in force: only its servers load."
+            ));
         }
         self.claude_summary.set_text(&text);
 
@@ -455,11 +470,11 @@ impl McpPage {
                 let group = adw::PreferencesGroup::builder()
                     .title(glib::markup_escape_text(&s.source.label()).as_str())
                     .description(match &s.source {
-                        Source::User => "claude mcp add --scope user: every folder",
-                        Source::Local(_) => "claude mcp add (local scope): this folder and the ones below",
-                        Source::Project(_) => "A .mcp.json file shared with the folder (Claude asks once before using it)",
-                        Source::Plugin(_) => "Comes with an installed Claude Code plugin",
-                        Source::Managed => "Set by an administrator",
+                        Source::User => tr!("claude mcp add --scope user: every folder"),
+                        Source::Local(_) => tr!("claude mcp add (local scope): this folder and the ones below"),
+                        Source::Project(_) => tr!("A .mcp.json file shared with the folder (Claude asks once before using it)"),
+                        Source::Plugin(_) => tr!("Comes with an installed Claude Code plugin"),
+                        Source::Managed => tr!("Set by an administrator"),
                     })
                     .margin_bottom(12)
                     .build();
@@ -472,7 +487,7 @@ impl McpPage {
             }
             let mut sub = format!("{} · {}", s.transport, s.target);
             if s.secrets > 0 {
-                sub.push_str(&format!(" · {} hidden setting(s)", s.secrets));
+                sub.push_str(&tr!(" · {secrets} hidden setting(s)", secrets = s.secrets));
             }
             let row = adw::ActionRow::builder()
                 .title(glib::markup_escape_text(&s.name).as_str())
@@ -505,7 +520,7 @@ impl McpPage {
             }
         }
         for p in &l.problems {
-            let w = gtk::Label::new(Some(&format!("Could not read {p}")));
+            let w = gtk::Label::new(Some(&tr!("Could not read {p}", p)));
             w.set_wrap(true);
             w.set_xalign(0.0);
             w.add_css_class("error");
@@ -528,10 +543,10 @@ impl McpPage {
             servers::free_vram(&ctx.db, None, now())
         };
         match r {
-            Ok(v) if v.is_empty() => (self.toast)("No GPU-heavy server was running"),
+            Ok(v) if v.is_empty() => (self.toast)(tr!("No GPU-heavy server was running")),
             Ok(v) => {
                 let names: Vec<&str> = v.iter().map(|i| i.server.as_str()).collect();
-                (self.toast)(&format!("Stopped {}", names.join(", ")));
+                (self.toast)(&tr!("Stopped {v1}", v1 = names.join(", ")));
                 let ctx = self.ctx.borrow();
                 let _ = rovibe_core::journal::log(
                     &ctx.db,
@@ -541,7 +556,7 @@ impl McpPage {
                     &serde_json::json!({ "stopped": names }),
                 );
             }
-            Err(e) => (self.toast)(&format!("Cannot free VRAM: {e:#}")),
+            Err(e) => (self.toast)(&tr!("Cannot free VRAM: {e}", e = format!("{:#}", e))),
         }
         self.refresh();
         self.refresh_gpu();
@@ -553,13 +568,17 @@ impl McpPage {
             for i in inst {
                 if let Err(e) = mcp_setup::stop_instance(&ctx.db, i, now()) {
                     drop(ctx);
-                    (self.toast)(&format!("Cannot stop {}: {e:#}", i.server));
+                    (self.toast)(&tr!(
+                        "Cannot stop {server}: {e}",
+                        server = i.server,
+                        e = format!("{:#}", e)
+                    ));
                     return;
                 }
             }
         }
         if let Some(i) = inst.first() {
-            (self.toast)(&format!("Stopped {}", i.server));
+            (self.toast)(&tr!("Stopped {server}", server = i.server));
         }
         self.refresh();
         self.refresh_gpu();
@@ -578,7 +597,7 @@ impl McpPage {
             .await
             .unwrap_or_else(|_| {
                 Err(ProbeError {
-                    message: "the test thread stopped".into(),
+                    message: tr!("the test thread stopped").into(),
                     stderr: String::new(),
                 })
             });
@@ -586,18 +605,18 @@ impl McpPage {
             match &r {
                 Ok(p) => {
                     mcp_setup::write_cache(&paths, &s.name, &p.tools, p.instructions.as_deref());
-                    (me.toast)(&format!(
-                        "{}: {} tools, answered in {}",
-                        s.name,
-                        p.tools.len(),
-                        duration(p.elapsed_ms)
+                    (me.toast)(&tr!(
+                        "{name}: {tools} tools, answered in {v3}",
+                        name = s.name,
+                        tools = p.tools.len(),
+                        v3 = duration(p.elapsed_ms)
                     ));
                 }
                 Err(e) => {
                     let parent = parent_of(&me.list);
                     text_dialog(
                         &parent,
-                        &format!("Test of {} failed", s.name),
+                        &tr!("Test of {name} failed", name = s.name),
                         &e.to_string(),
                     );
                 }
@@ -613,7 +632,7 @@ impl McpPage {
             &parent_of(b),
             &format!("{name} — {}", display_path(&f)),
             if text.is_empty() {
-                "(empty log)"
+                tr!("(empty log)")
             } else {
                 &text
             },
@@ -622,12 +641,12 @@ impl McpPage {
 
     fn confirm_remove(self: &Rc<Self>, b: &gtk::Button, key: &str) {
         let d = adw::AlertDialog::new(
-            Some(&format!("Unregister « {key} »?")),
-            Some(
-                "Agents will no longer see its tools through RoVibe's gateway. Its folder and files are not touched.",
-            ),
+            Some(&tr!("Unregister « {key} »?", key)),
+            Some(tr!(
+                "Agents will no longer see its tools through RoVibe's gateway. Its folder and files are not touched."
+            )),
         );
-        d.add_responses(&[("cancel", "Cancel"), ("remove", "Unregister")]);
+        d.add_responses(&[("cancel", tr!("Cancel")), ("remove", tr!("Unregister"))]);
         d.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
         d.set_close_response("cancel");
         let me = self.clone();
@@ -641,7 +660,10 @@ impl McpPage {
                 servers::remove(&mut ctx.config, &key).and_then(|e| ctx.save_config().map(|_| e))
             };
             match res {
-                Ok(e) => (me.toast)(&format!("Unregistered {} (files untouched)", e.folder)),
+                Ok(e) => (me.toast)(&tr!(
+                    "Unregistered {folder} (files untouched)",
+                    folder = e.folder
+                )),
                 Err(e) => (me.toast)(&format!("{e:#}")),
             }
             me.refresh();
@@ -654,7 +676,7 @@ impl McpPage {
         let parent = parent_of(b);
         let group = adw::PreferencesGroup::builder()
             .description(
-                "RoVibe starts it once to check it works and list its tools, then gives it to every agent.",
+                tr!("RoVibe starts it once to check it works and list its tools, then gives it to every agent."),
             )
             .build();
         let row = |title: &str, sub: &str, icon: &str| {
@@ -669,13 +691,15 @@ impl McpPage {
             r
         };
         let folder = row(
-            "A folder on this computer",
-            "A Python, Node or Rust MCP project, or a folder with a manifest.json",
+            tr!("A folder on this computer"),
+            tr!("A Python, Node or Rust MCP project, or a folder with a manifest.json"),
             "folder-symbolic",
         );
         let command = row(
-            "A command",
-            "What its README says to run, e.g. npx -y @modelcontextprotocol/server-memory or uvx mcp-server-fetch",
+            tr!("A command"),
+            tr!(
+                "What its README says to run, e.g. npx -y @modelcontextprotocol/server-memory or uvx mcp-server-fetch"
+            ),
             "utilities-terminal-symbolic",
         );
         let view = adw::ToolbarView::new();
@@ -690,7 +714,7 @@ impl McpPage {
                 .build(),
         ));
         let dialog = adw::Dialog::builder()
-            .title("Add an MCP server")
+            .title(tr!("Add an MCP server"))
             .content_width(520)
             .child(&view)
             .build();
@@ -710,7 +734,7 @@ impl McpPage {
     /// A server started by a command: RoVibe keeps its manifest in its own data folder.
     fn command_dialog(self: &Rc<Self>, parent: &gtk::Widget) {
         let entry = adw::EntryRow::builder()
-            .title("Command")
+            .title(tr!("Command"))
             .activates_default(true)
             .build();
         let list = gtk::ListBox::new();
@@ -718,13 +742,13 @@ impl McpPage {
         list.set_selection_mode(gtk::SelectionMode::None);
         list.append(&entry);
         let d = adw::AlertDialog::new(
-            Some("Add a server from a command"),
-            Some(
-                "Paste the command its README gives to start it (the part after `claude mcp add <name> --`, if it shows that).",
-            ),
+            Some(tr!("Add a server from a command")),
+            Some(tr!(
+                "Paste the command its README gives to start it (the part after `claude mcp add <name> --`, if it shows that)."
+            )),
         );
         d.set_extra_child(Some(&list));
-        d.add_responses(&[("cancel", "Cancel"), ("next", "Continue")]);
+        d.add_responses(&[("cancel", tr!("Cancel")), ("next", tr!("Continue"))]);
         d.set_response_appearance("next", adw::ResponseAppearance::Suggested);
         d.set_default_response(Some("next"));
         let me = self.clone();
@@ -737,7 +761,7 @@ impl McpPage {
             }
             let words = split_args(entry.text().as_str());
             let Some((program, args)) = words.split_first() else {
-                return (me.toast)("No command given");
+                return (me.toast)(tr!("No command given"));
             };
             let name = command_name(program, args);
             let base = me.ctx.borrow().paths.data_dir.join("mcp-servers");
@@ -760,9 +784,9 @@ impl McpPage {
                     env: Default::default(),
                     vram_mb: None,
                 },
-                notes: vec![format!(
-                    "Started with a command; RoVibe keeps its manifest.json in {}",
-                    display_path(&folder)
+                notes: vec![tr!(
+                    "Started with a command; RoVibe keeps its manifest.json in {folder}",
+                    folder = display_path(&folder)
                 )],
             };
             AddDialog::show(me.clone(), &p, folder, found);
@@ -773,7 +797,7 @@ impl McpPage {
 
     fn pick_folder_for(self: &Rc<Self>, parent: &gtk::Widget) {
         let fd = gtk::FileDialog::builder()
-            .title("Folder of the MCP server")
+            .title(tr!("Folder of the MCP server"))
             .modal(true)
             .build();
         let me = self.clone();
@@ -806,12 +830,12 @@ fn claude_tab() -> (gtk::ScrolledWindow, gtk::Box, gtk::Label, gtk::Button) {
     content.set_margin_start(12);
     content.set_margin_end(12);
     let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let title = gtk::Label::new(Some("Already in Claude Code"));
+    let title = gtk::Label::new(Some(tr!("Already in Claude Code")));
     title.add_css_class("title-3");
     title.set_xalign(0.0);
     title.set_hexpand(true);
     let refresh = gtk::Button::from_icon_name("view-refresh-symbolic");
-    refresh.set_tooltip_text(Some("Read Claude Code's config again"));
+    refresh.set_tooltip_text(Some(tr!("Read Claude Code's config again")));
     top.append(&title);
     top.append(&refresh);
     let summary = gtk::Label::new(None);
@@ -821,13 +845,13 @@ fn claude_tab() -> (gtk::ScrolledWindow, gtk::Box, gtk::Label, gtk::Button) {
     summary.set_margin_top(6);
     summary.set_margin_bottom(12);
     let groups = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let help = gtk::Label::new(Some(
+    let help = gtk::Label::new(Some(tr!(
         "Read from Claude Code's own files (~/.claude.json, the .mcp.json of your environment and code \
          folders, installed plugins), never changed here: add, change or remove these with “claude mcp …” \
          or /mcp in a Claude Code session. Keys and other values set in their environment are not shown. \
          Connectors from your claude.ai account are not listed. “off” means turned off in /mcp for that \
-         folder, or its plugin is turned off.",
-    ));
+         folder, or its plugin is turned off."
+    )));
     help.set_wrap(true);
     help.set_xalign(0.0);
     help.add_css_class("dim-label");
@@ -979,9 +1003,9 @@ struct AddDialog {
 
 const MODES: [&str; 3] = ["dispo", "auto", "direct"];
 const MODE_LABELS: [&str; 3] = [
-    "dispo: started on demand",
-    "auto: tools listed upfront",
-    "direct: not served by the gateway",
+    tr_noop!("dispo: started on demand"),
+    tr_noop!("auto: tools listed upfront"),
+    tr_noop!("direct: not served by the gateway"),
 ];
 
 impl AddDialog {
@@ -992,15 +1016,18 @@ impl AddDialog {
             e.set_text(text);
             e
         };
-        let name = entry("Name", &m.name);
-        let description = entry("Description", &m.description);
+        let name = entry(tr!("Name"), &m.name);
+        let description = entry(tr!("Description"), &m.description);
         let command = entry(
-            "Command (relative to the folder, ~/…, or a program on the PATH)",
+            tr!("Command (relative to the folder, ~/…, or a program on the PATH)"),
             &m.command,
         );
-        let args = entry("Arguments (quote those with spaces)", &join_args(&m.args));
+        let args = entry(
+            tr!("Arguments (quote those with spaces)"),
+            &join_args(&m.args),
+        );
         let env = entry(
-            "Environment (KEY=value; KEY2=value)",
+            tr!("Environment (KEY=value; KEY2=value)"),
             &m.env
                 .iter()
                 .map(|(k, v)| format!("{k}={v}"))
@@ -1008,16 +1035,18 @@ impl AddDialog {
                 .join("; "),
         );
         let vram = entry(
-            "VRAM estimate in MB (empty: no GPU)",
+            tr!("VRAM estimate in MB (empty: no GPU)"),
             &m.vram_mb.map(|v| v.to_string()).unwrap_or_default(),
         );
         let mode = adw::ComboRow::builder()
-            .title("Mode")
-            .model(&gtk::StringList::new(&MODE_LABELS))
+            .title(tr!("Mode"))
+            .model(&gtk::StringList::new(
+                &MODE_LABELS.map(rovibe_core::i18n::tr),
+            ))
             .build();
-        let generators = entry("Generator tools, comma-separated (optional)", "");
+        let generators = entry(tr!("Generator tools, comma-separated (optional)"), "");
         let kind = entry(
-            "Asset kind they produce: sfx, music, voice, model… (optional)",
+            tr!("Asset kind they produce: sfx, music, voice, model… (optional)"),
             "",
         );
 
@@ -1036,11 +1065,11 @@ impl AddDialog {
         let main_group = adw::PreferencesGroup::new();
         main_group.add(&name);
         let advanced = adw::ExpanderRow::builder()
-            .title("Advanced settings")
+            .title(tr!("Advanced settings"))
             .subtitle(if found.kind == "manifest" {
-                "From its manifest.json: command, arguments, environment, GPU, gateway mode"
+                tr!("From its manifest.json: command, arguments, environment, GPU, gateway mode")
             } else {
-                "Proposed by RoVibe (manifest.json written on Add): command, arguments, environment, GPU, gateway mode"
+                tr!("Proposed by RoVibe (manifest.json written on Add): command, arguments, environment, GPU, gateway mode")
             })
             .build();
         for r in [
@@ -1057,9 +1086,9 @@ impl AddDialog {
         }
         main_group.add(&advanced);
 
-        let result = gtk::Label::new(Some(
-            "Testing: RoVibe starts it once and asks for its tools…",
-        ));
+        let result = gtk::Label::new(Some(tr!(
+            "Testing: RoVibe starts it once and asks for its tools…"
+        )));
         result.set_wrap(true);
         result.set_xalign(0.0);
         result.set_hexpand(true);
@@ -1071,11 +1100,11 @@ impl AddDialog {
         tools.add_css_class("caption");
         let spinner = gtk::Spinner::new();
         spinner.set_visible(false);
-        let test = gtk::Button::with_label("Test again");
-        let save = gtk::Button::with_label("Add");
+        let test = gtk::Button::with_label(tr!("Test again"));
+        let save = gtk::Button::with_label(tr!("Add"));
         save.add_css_class("suggested-action");
         save.set_sensitive(false);
-        let save_anyway = gtk::Button::with_label("Add anyway");
+        let save_anyway = gtk::Button::with_label(tr!("Add anyway"));
         save_anyway.add_css_class("flat");
         save_anyway.set_visible(false);
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -1113,7 +1142,7 @@ impl AddDialog {
                 .build(),
         ));
         let dialog = adw::Dialog::builder()
-            .title("Add an MCP server")
+            .title(tr!("Add an MCP server"))
             .content_width(640)
             .content_height(720)
             .child(&view)
@@ -1184,7 +1213,7 @@ impl AddDialog {
             }
             let (k, v) = part
                 .split_once('=')
-                .ok_or_else(|| format!("environment: « {part} » is not KEY=value"))?;
+                .ok_or_else(|| tr!("environment: « {part} » is not KEY=value", part))?;
             env.insert(k.trim().to_string(), v.trim().to_string());
         }
         let vram = self.vram.text();
@@ -1194,15 +1223,15 @@ impl AddDialog {
             Some(
                 vram.trim()
                     .parse::<u64>()
-                    .map_err(|_| "VRAM: a number of MB".to_string())?,
+                    .map_err(|_| tr!("VRAM: a number of MB").to_string())?,
             )
         };
         let name = rovibe_core::util::slugify(self.name.text().as_str());
         if name.is_empty() {
-            return Err("a name is needed".into());
+            return Err(tr!("a name is needed").into());
         }
         if self.command.text().trim().is_empty() {
-            return Err("a command is needed".into());
+            return Err(tr!("a command is needed").into());
         }
         Ok(Manifest {
             name,
@@ -1233,7 +1262,7 @@ impl AddDialog {
         self.test.set_sensitive(false);
         self.spinner.set_visible(true);
         self.spinner.start();
-        self.result.set_text("Starting it…");
+        self.result.set_text(tr!("Starting it…"));
         self.tools.set_text("");
         let me = self.clone();
         let folder = self.folder.clone();
@@ -1245,7 +1274,7 @@ impl AddDialog {
             .await
             .unwrap_or_else(|_| {
                 Err(ProbeError {
-                    message: "the test thread stopped".into(),
+                    message: tr!("the test thread stopped").into(),
                     stderr: String::new(),
                 })
             });
@@ -1254,20 +1283,18 @@ impl AddDialog {
             me.test.set_sensitive(true);
             match r {
                 Ok(p) => {
-                    me.result.set_text(&format!(
-                        "✓ It works: {} answered in {} with {} tools. Click Add.",
-                        p.server,
-                        duration(p.elapsed_ms),
-                        p.tools.len()
+                    me.result.set_text(&tr!(
+                        "✓ It works: {server} answered in {v2} with {tools} tools. Click Add.",
+                        server = p.server,
+                        v2 = duration(p.elapsed_ms),
+                        tools = p.tools.len()
                     ));
                     me.tools.set_text(&p.tool_names().join(", "));
                     me.save_anyway.set_visible(false);
                     *me.passed.borrow_mut() = Some((m, p));
                 }
                 Err(e) => {
-                    me.result.set_text(&format!(
-                        "✗ It did not answer: {e}\nCheck the command in Advanced settings, then Test again."
-                    ));
+                    me.result.set_text(&tr!("✗ It did not answer: {e}\nCheck the command in Advanced settings, then Test again.", e));
                     me.advanced.set_expanded(true);
                     me.save_anyway.set_visible(true);
                     *me.passed.borrow_mut() = None;
@@ -1314,9 +1341,9 @@ impl AddDialog {
                     mcp_setup::write_cache(&paths, &s.name, &p.tools, p.instructions.as_deref());
                 }
                 self.saved.set(true);
-                (self.page.toast)(&format!(
-                    "« {} » added: agents started from now on get its tools",
-                    s.name
+                (self.page.toast)(&tr!(
+                    "« {name} » added: agents started from now on get its tools",
+                    name = s.name
                 ));
                 self.dialog.close();
                 self.page.refresh();

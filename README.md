@@ -65,6 +65,8 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 - stats: daily Open Cloud analytics kept in SQLite (fetched by the window, `rovibe stats fetch` or a daily timer),
   API keys in the desktop keyring, a Stats page with tiles, annotated charts, funnels and a comparison of all games,
   the `stats_summary` tool for agents, and the RoVibe Stats module (Luau or roblox-ts) with its agent skill;
+- the window in English, French, Spanish, Brazilian Portuguese or German (menu › Settings, English by default;
+  [`docs/LANGUAGES.md`](docs/LANGUAGES.md));
 - a shared headless Blender: agents model and render in their own scene and see the images, a Blender page in the
   window shows every render and turns around library models ("View in 3D" on the Assets page); it starts with the
   window and stops when idle ([`docs/BLENDER.md`](docs/BLENDER.md));

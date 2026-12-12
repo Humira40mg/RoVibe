@@ -62,6 +62,9 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "GddSettings::is_default")]
     pub gdd: GddSettings,
 
+    #[serde(default, skip_serializing_if = "UiSettings::is_default")]
+    pub ui: UiSettings,
+
     #[serde(default, rename = "mcp_server", skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<McpServerEntry>,
 }
@@ -801,8 +804,8 @@ impl RobloxSettings {
 pub struct GddSettings {
     /// Claude model; empty: Claude Code's default.
     pub model: String,
-    /// Language of the questions and of the document: `fr`, `en`, or `auto` (`[voice] language`, then
-    /// the system's `LANG`).
+    /// Language of the questions and of the document (`fr`, `en`, `es`, `pt`, `de`), or `auto`: the
+    /// window's language (`[ui] language`).
     pub language: String,
     /// Longest wait for one answer of the AI, in minutes.
     pub timeout_min: u64,
@@ -821,6 +824,28 @@ impl Default for GddSettings {
 impl GddSettings {
     pub fn is_default(&self) -> bool {
         *self == GddSettings::default()
+    }
+}
+
+/// The window itself (Settings… in the menu).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct UiSettings {
+    /// Language of the window: `en` (default), `fr`, `es`, `pt` or `de` (crate::i18n::LANGUAGES).
+    pub language: String,
+}
+
+impl Default for UiSettings {
+    fn default() -> Self {
+        UiSettings {
+            language: "en".into(),
+        }
+    }
+}
+
+impl UiSettings {
+    pub fn is_default(&self) -> bool {
+        *self == UiSettings::default()
     }
 }
 
