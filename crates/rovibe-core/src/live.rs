@@ -140,16 +140,18 @@ impl Client {
         Ok(())
     }
 
-    /// Ids of the record's entries (`h-<UTC hour>-s<shard>-p<part>`), oldest hour first.
+    /// Ids of the record's entries (`h-<UTC hour>-s<shard>-p<part>`), oldest hour first. Listed in the
+    /// `global` scope (where `GetDataStore(name)` writes): listed without a scope, Roblox answers ids
+    /// like `global/h-…`, which no entry URL takes.
     pub fn list_record(&self, universe: i64, max: usize) -> Result<Vec<String>, ApiError> {
         let mut ids = vec![];
         let mut token = String::new();
         loop {
             let mut url = self.url(
                 universe,
-                &format!("data-stores/{NAME}/entries?maxPageSize=256"),
+                &format!("data-stores/{NAME}/scopes/global/entries?maxPageSize=256"),
             );
-            // Tokens are base64 (`+`, `/`, `=`): sent as is, Roblox reads another token and refuses it.
+            // Tokens hold `+`, `/`, `#`, `=` (`2#global/h-…`): sent as is, Roblox reads another token.
             if !token.is_empty() {
                 url.push_str("&pageToken=");
                 url.push_str(&crate::cloud::urlencode(&token));
@@ -164,7 +166,8 @@ impl Client {
                 Err(e) => return Err(e),
             };
             for e in v["dataStoreEntries"].as_array().into_iter().flatten() {
-                if let Some(id) = e["id"].as_str() {
+                // The key alone, whatever scope prefix (`global/`) an answer puts before it.
+                if let Some(id) = e["id"].as_str().and_then(|i| i.rsplit('/').next()) {
                     if record_hour(id).is_some() {
                         ids.push(id.to_string());
                     }
@@ -769,6 +772,294 @@ fn retention(
     })
 }
 
+/// The per-player numbers of a stretch of time (a day, or several).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Window {
+    /// Different players who played between its start and its end.
+    pub players: i64,
+    /// Seconds played in it, every player together.
+    pub playtime_s: f64,
+    /// Sessions that started in it, and the average length of those that are over.
+    pub sessions: i64,
+    pub avg_session_s: Option<f64>,
+    /// Players whose first session (that RoVibe knows of) started in it.
+    pub new_players: i64,
+    /// New players whose first session is over, and how many of them left within 60 s.
+    pub bounce_base: i64,
+    pub bounced: i64,
+}
+
+impl Window {
+    pub fn playtime_per_player_s(&self) -> Option<f64> {
+        (self.players > 0).then(|| self.playtime_s / self.players as f64)
+    }
+
+    pub fn bounce(&self) -> Option<f64> {
+        (self.bounce_base > 0).then(|| self.bounced as f64 / self.bounce_base as f64)
+    }
+}
+
+/// Numbers of the sessions between `from` and `to` (both clipped to `now`).
+pub fn window(
+    conn: &Connection,
+    game_id: i64,
+    from: i64,
+    to: i64,
+    now: i64,
+) -> anyhow::Result<Window> {
+    let cte = sessions_cte();
+    let to = to.min(now);
+    let p = params![game_id, now, SERVER_FRESH_S, from, to];
+    let (players, playtime_s): (i64, f64) = conn.query_row(
+        &format!(
+            "{cte} SELECT COUNT(DISTINCT user_id), COALESCE(SUM(MIN(fin, ?5) - MAX(start, ?4)), 0)
+             FROM ss WHERE start < ?5 AND fin > ?4"
+        ),
+        p,
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let (sessions, avg_session_s): (i64, Option<f64>) = conn.query_row(
+        &format!(
+            "{cte} SELECT COUNT(*), AVG(CASE WHEN end IS NOT NULL OR fin < ?2 THEN fin - start END)
+             FROM ss WHERE start >= ?4 AND start < ?5"
+        ),
+        p,
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let new_players: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM live_player WHERE game_id = ?1 AND first_seen >= ?2 AND first_seen < ?3",
+        params![game_id, from, to],
+        |r| r.get(0),
+    )?;
+    // Bounce: a new player's first session, over, shorter than a minute.
+    let (bounce_base, bounced): (i64, i64) = conn.query_row(
+        &format!(
+            "{cte} SELECT COUNT(*), COALESCE(SUM(ss.fin - ss.start < 60), 0)
+             FROM live_player p JOIN ss ON ss.user_id = p.user_id AND ss.start = p.first_seen
+             WHERE p.game_id = ?1 AND p.first_seen >= ?4 AND p.first_seen < ?5
+               AND (ss.end IS NOT NULL OR ss.fin < ?2)"
+        ),
+        p,
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(Window {
+        players,
+        playtime_s,
+        sessions,
+        avg_session_s,
+        new_players,
+        bounce_base,
+        bounced,
+    })
+}
+
+/// Funnels, events and currencies between `from` and `to`.
+fn activity(
+    conn: &Connection,
+    game_id: i64,
+    from: i64,
+    to: i64,
+) -> anyhow::Result<(Vec<Funnel>, Vec<Named>, Vec<Currency>)> {
+    // Funnels: onboarding counts players, the others count attempts (their session ids).
+    let mut funnels: Vec<Funnel> = vec![];
+    let mut q = conn.prepare(
+        "SELECT kind, name, step, MAX(label),
+                CASE WHEN kind = 'onboarding' THEN COUNT(DISTINCT user_id)
+                     ELSE COUNT(DISTINCT COALESCE(extra, user_id)) END
+         FROM live_event WHERE game_id = ?1 AND kind IN ('onboarding', 'funnel') AND t >= ?2 AND t < ?3
+         GROUP BY kind, name, step ORDER BY kind DESC, name, step",
+    )?;
+    let rows = q.query_map(params![game_id, from, to], |r| {
+        Ok((
+            r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+            r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+            r.get::<_, i64>(4)?,
+        ))
+    })?;
+    for row in rows {
+        let (name, step, label, count) = row?;
+        match funnels.last_mut() {
+            Some(f) if f.name == name => f.steps.push(Step { step, label, count }),
+            _ => funnels.push(Funnel {
+                name,
+                steps: vec![Step { step, label, count }],
+            }),
+        }
+    }
+    let mut q = conn.prepare(
+        "SELECT name, COUNT(*), COALESCE(SUM(value), 0) FROM live_event
+         WHERE game_id = ?1 AND kind = 'event' AND t >= ?2 AND t < ?3 GROUP BY name ORDER BY COUNT(*) DESC LIMIT 25",
+    )?;
+    let events = q
+        .query_map(params![game_id, from, to], |r| {
+            Ok(Named {
+                name: r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                count: r.get(1)?,
+                sum: r.get(2)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut q = conn.prepare(
+        "SELECT name, COALESCE(SUM(CASE WHEN label = '+' THEN value END), 0),
+                COALESCE(SUM(CASE WHEN label = '-' THEN value END), 0)
+         FROM live_event WHERE game_id = ?1 AND kind = 'economy' AND t >= ?2 AND t < ?3 GROUP BY name ORDER BY name",
+    )?;
+    let economy = q
+        .query_map(params![game_id, from, to], |r| {
+            Ok(Currency {
+                currency: r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                earned: r.get(1)?,
+                spent: r.get(2)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((funnels, events, economy))
+}
+
+/// One day of a [`Period`].
+#[derive(Debug, Clone, Serialize)]
+pub struct DayNumbers {
+    /// Local midnight.
+    pub day_start: i64,
+    #[serde(flatten)]
+    pub numbers: Window,
+    pub peak_online: i64,
+    /// This day's new players who came back the next day (still counting for yesterday's).
+    pub d1: Retention,
+}
+
+/// The live numbers of the last days (today included), for the Live section's « 7 days » and for
+/// agents analysing the game.
+#[derive(Debug, Clone, Serialize)]
+pub struct Period {
+    pub now: i64,
+    pub days: u32,
+    /// Midnight of its first day.
+    pub from: i64,
+    /// First batch ever stored: before it, nothing was recorded.
+    pub since: Option<f64>,
+    /// The whole period: players are counted once; playtime per player is per player and day.
+    pub total: Window,
+    /// Sum over the days of each day's players (one player on two days counts twice).
+    pub player_days: i64,
+    pub peak_online: i64,
+    /// New players of the days before the last full one, back the next day (each day's cohort).
+    pub d1: Retention,
+    /// New players of 8 to 14 days ago (`days` ago and more), back 7 days later.
+    pub d7: Retention,
+    pub per_day: Vec<DayNumbers>,
+    pub funnels: Vec<Funnel>,
+    pub events: Vec<Named>,
+    pub economy: Vec<Currency>,
+    pub dropped: i64,
+}
+
+impl Period {
+    /// Time played per player and day (Roblox's « playtime per user »).
+    pub fn playtime_per_player_day_s(&self) -> Option<f64> {
+        (self.player_days > 0).then(|| self.total.playtime_s / self.player_days as f64)
+    }
+
+    /// The period as a [`Snapshot`] of its per-player numbers, for [`grades`].
+    pub fn as_snapshot(&self) -> Snapshot {
+        Snapshot {
+            now: self.now,
+            day_start: self.from,
+            since: self.since,
+            players_today: self.player_days,
+            new_today: self.total.new_players,
+            sessions_today: self.total.sessions,
+            avg_session_s: self.total.avg_session_s,
+            playtime_per_player_s: self.playtime_per_player_day_s(),
+            bounce_base: self.total.bounce_base,
+            bounced: self.total.bounced,
+            bounce: self.total.bounce(),
+            d1: self.d1.clone(),
+            d7: self.d7.clone(),
+            ..Default::default()
+        }
+    }
+}
+
+fn add(a: &Retention, b: &Retention) -> Retention {
+    let (cohort, returned) = (a.cohort + b.cohort, a.returned + b.returned);
+    Retention {
+        cohort,
+        returned,
+        rate: (cohort > 0).then(|| returned as f64 / cohort as f64),
+    }
+}
+
+/// The last `days` local days, today included.
+pub fn period(conn: &Connection, game_id: i64, now: i64, days: u32) -> anyhow::Result<Period> {
+    let days = days.clamp(1, 90);
+    let today = day_start(now);
+    // Midnight `n` days before today (days can be 23 or 25 hours long).
+    let day = |n: i64| day_start(today - n * 86400 + 43200);
+    let from = day(days as i64 - 1);
+    let since: Option<f64> = conn.query_row(
+        "SELECT MIN(t) FROM live_batch WHERE game_id = ?1",
+        [game_id],
+        |r| r.get(0),
+    )?;
+    let mut per_day = vec![];
+    let mut player_days = 0;
+    for n in (0..days as i64).rev() {
+        let (start, end) = (day(n), if n == 0 { now } else { day(n - 1) });
+        let numbers = window(conn, game_id, start, end, now)?;
+        player_days += numbers.players;
+        let peak_online = online_series(conn, game_id, start, end, 86400 * 2)?
+            .iter()
+            .map(|p| p.1)
+            .max()
+            .unwrap_or(0);
+        let next_end = if n <= 1 { now } else { day(n - 2) };
+        let d1 = if n == 0 {
+            Retention::default()
+        } else {
+            retention(conn, game_id, start, end, next_end)?
+        };
+        per_day.push(DayNumbers {
+            day_start: start,
+            numbers,
+            peak_online,
+            d1,
+        });
+    }
+    // Retention over full days only: cohorts whose next day (or 7th day) is over and in the period.
+    let mut d1 = Retention::default();
+    let mut d7 = Retention::default();
+    for n in 1..=days as i64 {
+        let back = day(n);
+        let back_end = day(n - 1);
+        d1 = add(&d1, &retention(conn, game_id, day(n + 1), back, back_end)?);
+        d7 = add(&d7, &retention(conn, game_id, day(n + 7), back, back_end)?);
+    }
+    let (funnels, events, economy) = activity(conn, game_id, from, now + 1)?;
+    let dropped: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(dropped), 0) FROM live_batch WHERE game_id = ?1 AND t >= ?2",
+        params![game_id, from],
+        |r| r.get(0),
+    )?;
+    Ok(Period {
+        now,
+        days,
+        from,
+        since,
+        total: window(conn, game_id, from, now, now)?,
+        player_days,
+        peak_online: per_day.iter().map(|d| d.peak_online).max().unwrap_or(0),
+        d1,
+        d7,
+        per_day,
+        funnels,
+        events,
+        economy,
+        dropped,
+    })
+}
+
 /// Players online at each `step`-second bucket between `from` and `to`: the highest count of the
 /// bucket's minutes, each minute the sum of every server's latest count.
 pub fn online_series(
@@ -814,98 +1105,13 @@ pub fn snapshot(conn: &Connection, game_id: i64, now: i64) -> anyhow::Result<Sna
         .max()
         .unwrap_or(0)
         .max(online);
-    let cte = sessions_cte();
-    let (players_today, playtime): (i64, f64) = conn.query_row(
-        &format!(
-            "{cte} SELECT COUNT(DISTINCT user_id), COALESCE(SUM(MIN(fin, ?2) - MAX(start, ?4)), 0)
-             FROM ss WHERE start < ?2 AND fin > ?4"
-        ),
-        params![game_id, now, fresh, today],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    let (sessions_today, avg_session_s): (i64, Option<f64>) = conn.query_row(
-        &format!(
-            "{cte} SELECT COUNT(*), AVG(CASE WHEN end IS NOT NULL OR fin < ?2 THEN fin - start END)
-             FROM ss WHERE start >= ?4 AND start < ?2"
-        ),
-        params![game_id, now, fresh, today],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    let new_today: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM live_player WHERE game_id = ?1 AND first_seen >= ?2 AND first_seen < ?3",
-        params![game_id, today, now],
-        |r| r.get(0),
-    )?;
-    // Bounce: a new player's first session, over, shorter than a minute.
-    let (bounce_base, bounced): (i64, i64) = conn.query_row(
-        &format!(
-            "{cte} SELECT COUNT(*), COALESCE(SUM(ss.fin - ss.start < 60), 0)
-             FROM live_player p JOIN ss ON ss.user_id = p.user_id AND ss.start = p.first_seen
-             WHERE p.game_id = ?1 AND p.first_seen >= ?4 AND p.first_seen < ?2
-               AND (ss.end IS NOT NULL OR ss.fin < ?2)"
-        ),
-        params![game_id, now, fresh, today],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
+    let w = window(conn, game_id, today, now, now)?;
     let d1_today = retention(conn, game_id, yesterday, today, now)?;
     let d1 = retention(conn, game_id, day(2), yesterday, today)?;
     let d7_today = retention(conn, game_id, day(7), today, now)?;
     let d7 = retention(conn, game_id, day(8), yesterday, today)?;
 
-    // Funnels: onboarding counts players, the others count attempts (their session ids).
-    let mut funnels: Vec<Funnel> = vec![];
-    let mut q = conn.prepare(
-        "SELECT kind, name, step, MAX(label),
-                CASE WHEN kind = 'onboarding' THEN COUNT(DISTINCT user_id)
-                     ELSE COUNT(DISTINCT COALESCE(extra, user_id)) END
-         FROM live_event WHERE game_id = ?1 AND kind IN ('onboarding', 'funnel') AND t >= ?2 AND t < ?3
-         GROUP BY kind, name, step ORDER BY kind DESC, name, step",
-    )?;
-    let rows = q.query_map(params![game_id, today, now + 1], |r| {
-        Ok((
-            r.get::<_, Option<String>>(1)?.unwrap_or_default(),
-            r.get::<_, Option<i64>>(2)?.unwrap_or(0),
-            r.get::<_, Option<String>>(3)?.unwrap_or_default(),
-            r.get::<_, i64>(4)?,
-        ))
-    })?;
-    for row in rows {
-        let (name, step, label, count) = row?;
-        match funnels.last_mut() {
-            Some(f) if f.name == name => f.steps.push(Step { step, label, count }),
-            _ => funnels.push(Funnel {
-                name,
-                steps: vec![Step { step, label, count }],
-            }),
-        }
-    }
-    let mut q = conn.prepare(
-        "SELECT name, COUNT(*), COALESCE(SUM(value), 0) FROM live_event
-         WHERE game_id = ?1 AND kind = 'event' AND t >= ?2 AND t < ?3 GROUP BY name ORDER BY COUNT(*) DESC LIMIT 25",
-    )?;
-    let events = q
-        .query_map(params![game_id, today, now + 1], |r| {
-            Ok(Named {
-                name: r.get::<_, Option<String>>(0)?.unwrap_or_default(),
-                count: r.get(1)?,
-                sum: r.get(2)?,
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut q = conn.prepare(
-        "SELECT name, COALESCE(SUM(CASE WHEN label = '+' THEN value END), 0),
-                COALESCE(SUM(CASE WHEN label = '-' THEN value END), 0)
-         FROM live_event WHERE game_id = ?1 AND kind = 'economy' AND t >= ?2 AND t < ?3 GROUP BY name ORDER BY name",
-    )?;
-    let economy = q
-        .query_map(params![game_id, today, now + 1], |r| {
-            Ok(Currency {
-                currency: r.get::<_, Option<String>>(0)?.unwrap_or_default(),
-                earned: r.get(1)?,
-                spent: r.get(2)?,
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+    let (funnels, events, economy) = activity(conn, game_id, today, now + 1)?;
     let dropped_today: i64 = conn.query_row(
         "SELECT COALESCE(SUM(dropped), 0) FROM live_batch WHERE game_id = ?1 AND t >= ?2",
         params![game_id, today],
@@ -919,14 +1125,14 @@ pub fn snapshot(conn: &Connection, game_id: i64, now: i64) -> anyhow::Result<Sna
         online,
         servers,
         peak_today,
-        players_today,
-        new_today,
-        sessions_today,
-        avg_session_s,
-        playtime_per_player_s: (players_today > 0).then(|| playtime / players_today as f64),
-        bounce_base,
-        bounced,
-        bounce: (bounce_base > 0).then(|| bounced as f64 / bounce_base as f64),
+        players_today: w.players,
+        new_today: w.new_players,
+        sessions_today: w.sessions,
+        avg_session_s: w.avg_session_s,
+        playtime_per_player_s: w.playtime_per_player_s(),
+        bounce_base: w.bounce_base,
+        bounced: w.bounced,
+        bounce: w.bounce(),
         d1_today,
         d1,
         d7_today,
@@ -1057,6 +1263,11 @@ pub struct Graded {
 /// The grade of each per-player number of `s`. Retention is graded on the last full day (today's
 /// count is still growing), falling back to today's when that day had too few new players.
 pub fn grades(s: &Snapshot) -> Vec<Graded> {
+    grades_over(s, None)
+}
+
+/// [`grades`] of a [`Period::as_snapshot`] of `days` days (`None`: today's snapshot).
+pub fn grades_over(s: &Snapshot, days: Option<u32>) -> Vec<Graded> {
     let few = |n: i64, what: &str| format!("only {n} {what} so far: too few to judge");
     let mut out = vec![];
     let mut push = |key, b: &Bands, v: Option<f64>, n: i64, what: &str, shown: String| {
@@ -1082,7 +1293,11 @@ pub fn grades(s: &Snapshot) -> Vec<Graded> {
         s.playtime_per_player_s.map(|x| (x / 60.0).min(60.0)),
         s.players_today,
         "players",
-        format!("{} per player today", duration(s.playtime_per_player_s)),
+        if days.is_some() {
+            format!("{} per player and day", duration(s.playtime_per_player_s))
+        } else {
+            format!("{} per player today", duration(s.playtime_per_player_s))
+        },
     );
     push(
         "bounce",
@@ -1096,7 +1311,9 @@ pub fn grades(s: &Snapshot) -> Vec<Graded> {
         ("d1", &D1_PCT, &s.d1, &s.d1_today, "D1"),
         ("d7", &D7_PCT, &s.d7, &s.d7_today, "D7"),
     ] {
-        let (r, when) = if full.cohort >= GRADE_MIN_SAMPLE || today.cohort < GRADE_MIN_SAMPLE {
+        let (r, when) = if days.is_some() {
+            (full, "cohorts of the period")
+        } else if full.cohort >= GRADE_MIN_SAMPLE || today.cohort < GRADE_MIN_SAMPLE {
             (full, "last full day")
         } else {
             (today, "today so far")
@@ -1257,6 +1474,146 @@ pub fn summary(conn: &Connection, game_id: i64, name: &str, now: i64) -> anyhow:
     Ok(out)
 }
 
+/// The last `days` days in a few lines, with one line per day (`rovibe live show --days`, the
+/// `live_summary` tool): what an agent reads to analyse the game.
+pub fn period_summary(
+    conn: &Connection,
+    game_id: i64,
+    name: &str,
+    now: i64,
+    days: u32,
+) -> anyhow::Result<String> {
+    let p = period(conn, game_id, now, days)?;
+    let mut out = format!(
+        "Live stats of « {name} », last {} days (today included, local days):\n",
+        p.days
+    );
+    if p.since.is_none() {
+        out.push_str("No live data yet.\n");
+        return Ok(out);
+    }
+    let t = &p.total;
+    out.push_str(&format!(
+        "- Players: {} different ({} new); sessions: {}; peak online {}\n",
+        t.players, t.new_players, t.sessions, p.peak_online
+    ));
+    out.push_str(&format!(
+        "- Average playtime per player and day: {}; average session: {}\n",
+        duration(p.playtime_per_player_day_s()),
+        duration(t.avg_session_s)
+    ));
+    out.push_str(&format!(
+        "- Bounce (new players gone within 60 s): {} of {}\n",
+        pct(t.bounce()),
+        t.bounce_base
+    ));
+    out.push_str(&format!(
+        "- D1 (new players back the next day, full days): {}; D7 (new players of 8 to {} days ago, back 7 days later): {}\n",
+        retention_text(&p.d1),
+        p.days + 7,
+        retention_text(&p.d7)
+    ));
+    let graded: Vec<String> = grades_over(&p.as_snapshot(), Some(p.days))
+        .iter()
+        .filter_map(|g| {
+            g.grade
+                .map(|x| format!("{} {}", g.key, x.label().to_lowercase()))
+        })
+        .collect();
+    if !graded.is_empty() {
+        out.push_str(&format!(
+            "- For Roblox's recommendations (per-player signals vs other Roblox games): {}\n",
+            graded.join(", ")
+        ));
+    }
+    out.push_str("Per day (players, new, sessions, playtime/player, avg session, bounce, D1 next day, peak online):\n");
+    for d in &p.per_day {
+        let n = &d.numbers;
+        let day = crate::stats::day_of(d.day_start + local_offset(d.day_start));
+        out.push_str(&format!(
+            "  {day}: {}, {} new, {} sessions, {}, {}, bounce {}, D1 {}, peak {}\n",
+            n.players,
+            n.new_players,
+            n.sessions,
+            duration(n.playtime_per_player_s()),
+            duration(n.avg_session_s),
+            pct(n.bounce()),
+            if d.d1.cohort == 0 {
+                "—".into()
+            } else {
+                retention_text(&d.d1)
+            },
+            d.peak_online
+        ));
+    }
+    for f in &p.funnels {
+        let first = f.steps.first().map(|x| x.count).unwrap_or(0).max(1) as f64;
+        let steps: Vec<String> = f
+            .steps
+            .iter()
+            .map(|x| {
+                format!(
+                    "{} {} ({:.0} %)",
+                    x.label,
+                    x.count,
+                    x.count as f64 * 100.0 / first
+                )
+            })
+            .collect();
+        out.push_str(&format!("- Funnel {}: {}\n", f.name, steps.join(" → ")));
+    }
+    if !p.events.is_empty() {
+        let ev: Vec<String> = p
+            .events
+            .iter()
+            .take(15)
+            .map(|e| format!("{} {}", e.name, e.count))
+            .collect();
+        out.push_str(&format!("- Events: {}\n", ev.join(", ")));
+    }
+    for c in &p.economy {
+        out.push_str(&format!(
+            "- {}: +{} earned, -{} spent\n",
+            c.currency, c.earned, c.spent
+        ));
+    }
+    let since = p.since.unwrap_or(0.0);
+    if since > p.from as f64 {
+        out.push_str(&format!(
+            "Note: live data only started {} ago: the days before have no numbers, and players who \
+             played before then count as new.\n",
+            duration(Some(now as f64 - since))
+        ));
+    }
+    if p.dropped > 0 {
+        out.push_str(&format!(
+            "Note: {} events were dropped by full server buffers.\n",
+            p.dropped
+        ));
+    }
+    Ok(out)
+}
+
+/// The task of an agent asked, from the Live section, to analyse the game's stats and propose
+/// improvements (it reads them with its tools; it changes nothing until the user picks).
+pub fn analysis_task(days: u32, language: &str) -> String {
+    format!(
+        "Analyse this game's stats and find how to improve them. The user is new to game design: be concrete \
+         and simple, and answer in {language}.\n\
+         1. Read the numbers: live_summary with days={days} (one line per day) and without days (today), then \
+         stats_summary (Roblox's own daily analytics, a day late; it may be empty).\n\
+         2. Read the game's design documents (docs/, GDD.md) and, where it helps, its code, to know what players \
+         actually do.\n\
+         3. Explain what the numbers say, and which of them hold the game back most in Roblox's recommendations \
+         (they weigh playtime per player, counted up to 60 min a day; first-play bounce; players coming back the \
+         next days; then co-play and spending). Name the likely causes in this game.\n\
+         4. Propose the 5 most useful improvements, best first: what to change in the game, why it should move \
+         which number, how to check it in the stats afterwards, and the effort.\n\
+         Say what the data cannot tell yet (live data started recently, few players, missing days). Do not change \
+         the game's code, its place or publish anything: wait for the user to choose what to do."
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1274,6 +1631,74 @@ mod tests {
 
     fn batch(server: &str, seq: i64, t: f64, players: i64, events: Value) -> Value {
         json!({"v": 1, "s": server, "n": seq, "t": t, "pl": 9, "pv": 3, "p": players, "e": events})
+    }
+
+    #[test]
+    fn period_over_days() {
+        // SAFETY: tests in this module are the only readers of this variable.
+        unsafe { std::env::set_var("ROVIBE_TZ_OFFSET", "3600") };
+        let (conn, g) = setup();
+        let today = day_start(1_765_200_000);
+        let day = |n: i64| today - n * 86400;
+        let now = today + 10 * 3600;
+        // 9 days ago: players 1 and 2 new (1 back 7 days later, 2 days ago).
+        // 3 days ago: players 3, 4, 5 new, 10 min each; 3 and 4 back 2 days ago (D1 2/3).
+        // 2 days ago: 3 and 4 (20 min each), 1 (5 min). Today: 3, 30 s (not new, no bounce).
+        let s = |u: i64, t: i64, len: i64| json!([["s", t, u], ["e", t + len, u, t]]);
+        let mut seq = 0;
+        let mut add = |t: i64, ev: Value| {
+            seq += 1;
+            ingest(
+                &conn,
+                g,
+                &batch("srv", seq, t as f64 + 3000.0, 0, ev),
+                "record",
+                now,
+            )
+            .unwrap();
+        };
+        add(day(9) + 3600, s(1, day(9) + 3600, 600));
+        add(day(9) + 7200, s(2, day(9) + 7200, 30));
+        for (i, u) in [3, 4, 5].into_iter().enumerate() {
+            add(
+                day(3) + 3600 * (i as i64 + 1),
+                s(u, day(3) + 3600 * (i as i64 + 1), 600),
+            );
+        }
+        add(day(2) + 3600, s(3, day(2) + 3600, 1200));
+        add(day(2) + 7200, s(4, day(2) + 7200, 1200));
+        add(day(2) + 9000, s(1, day(2) + 9000, 300));
+        add(today + 3600, s(3, today + 3600, 30));
+        let p = period(&conn, g, now, 7).unwrap();
+        assert_eq!(p.per_day.len(), 7);
+        assert_eq!(p.from, day(6));
+        assert_eq!(p.total.players, 4, "{p:?}");
+        assert_eq!(p.total.new_players, 3);
+        assert_eq!(p.total.sessions, 7);
+        assert_eq!(p.player_days, 3 + 3 + 1);
+        let d3 = &p.per_day[3];
+        assert_eq!(d3.day_start, day(3));
+        assert_eq!((d3.numbers.players, d3.numbers.new_players), (3, 3));
+        assert_eq!((d3.d1.returned, d3.d1.cohort), (2, 3));
+        // Full-day cohorts only: day 3's (2/3); the 9-day-old cohort is back on day 2 (D7 1/2).
+        assert_eq!((p.d1.returned, p.d1.cohort), (2, 3), "{:?}", p.d1);
+        assert_eq!((p.d7.returned, p.d7.cohort), (1, 2), "{:?}", p.d7);
+        // Playtime per player and day: (30 + 45 + 0.5) min over 7 player-days.
+        let per = p.playtime_per_player_day_s().unwrap();
+        assert!((per - (1800.0 + 2700.0 + 30.0) / 7.0).abs() < 1.0, "{per}");
+        assert_eq!(p.total.bounce_base, 3);
+        assert_eq!(p.total.bounced, 0);
+        let text = period_summary(&conn, g, "Boat", now, 7).unwrap();
+        assert!(text.contains("Players: 4 different (3 new)"), "{text}");
+        assert!(
+            text.contains("D1 (new players back the next day, full days): 66.7 % (2/3)"),
+            "{text}"
+        );
+        let task = analysis_task(7, "French");
+        assert!(
+            task.contains("days=7") && task.contains("answer in French"),
+            "{task}"
+        );
     }
 
     #[test]

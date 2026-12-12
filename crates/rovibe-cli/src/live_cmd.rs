@@ -34,6 +34,10 @@ pub enum LiveCmd {
     Show {
         #[arg(long)]
         game: String,
+        /// The last N days (today included) instead of today: totals, per-player numbers and one
+        /// line per day.
+        #[arg(long)]
+        days: Option<u32>,
     },
     /// Players online, per bucket.
     Online {
@@ -137,7 +141,23 @@ pub fn live_cmd(c: LiveCmd, json: bool) -> anyhow::Result<()> {
                 std::thread::sleep(every);
             }
         }
-        LiveCmd::Show { game } => {
+        LiveCmd::Show {
+            game,
+            days: Some(days),
+        } => {
+            let g = games::get(&ctx.db, &game)?;
+            let t = now();
+            if json {
+                print_json(&json!({
+                    "game": g.slug,
+                    "period": live::period(&ctx.db, g.id, t, days)?,
+                    "poll": live::poll_state(&ctx.db, g.id)?,
+                }))?;
+            } else {
+                print!("{}", live::period_summary(&ctx.db, g.id, &g.name, t, days)?);
+            }
+        }
+        LiveCmd::Show { game, days: None } => {
             let g = games::get(&ctx.db, &game)?;
             let t = now();
             if json {

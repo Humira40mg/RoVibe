@@ -109,7 +109,7 @@ impl Question {
 }
 
 /// The language's name in English, for the AI's instructions.
-fn language_name(lang: &str) -> &'static str {
+pub fn language_name(lang: &str) -> &'static str {
     match lang {
         "fr" => "French",
         "es" => "Spanish",

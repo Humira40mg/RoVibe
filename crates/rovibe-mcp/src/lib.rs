@@ -352,6 +352,9 @@ pub struct StatsSummaryArgs {
 pub struct LiveSummaryArgs {
     /// Game slug; defaults to the game you were started for.
     pub game: Option<String>,
+    /// The last N days (today included, e.g. 7) instead of today: totals, per-player numbers graded for
+    /// Roblox's recommendations, and one line per day. Use it to analyse trends.
+    pub days: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1602,8 +1605,9 @@ the latest annotations (publishes, updates). Read it before and after changing g
     #[tool(
         description = "The game's live stats, computed by RoVibe from what its servers send (seconds old, not a \
 day): players online now and peak, players and new players today, sessions, session length, playtime per player, \
-bounce (new players gone within 60 s), D1/D7 retention so far, today's funnels, events and economy. Use it right \
-after a publish or a change to see its effect; it needs the game's Live module (rovibe-stats skill)."
+bounce (new players gone within 60 s), D1/D7 retention so far, today's funnels, events and economy. With `days`, the \
+last N days with one line per day (trends, before/after a change). Use it right after a publish or a change to see its \
+effect; it needs the game's Live module (rovibe-stats skill)."
     )]
     fn live_summary(&self, Parameters(a): Parameters<LiveSummaryArgs>) -> Result<String, String> {
         let ctx = self
@@ -1620,11 +1624,20 @@ after a publish or a change to see its effect; it needs the game's Live module (
         let stale = rovibe_core::live::poll_state(&ctx.db, g.id)
             .map_err(err)?
             .is_none_or(|p| t - p.polled_at > 30);
+        // Over several days, read the record the servers keep too (the days RoVibe was closed).
         if stale && g.universe_id.is_some() {
-            let _ =
-                rovibe_core::live::poll_games(&ctx.db, &ctx.paths, std::slice::from_ref(&g), false);
+            let _ = rovibe_core::live::poll_games(
+                &ctx.db,
+                &ctx.paths,
+                std::slice::from_ref(&g),
+                a.days.is_some(),
+            );
         }
-        rovibe_core::live::summary(&ctx.db, g.id, &g.name, now()).map_err(err)
+        match a.days {
+            Some(d) => rovibe_core::live::period_summary(&ctx.db, g.id, &g.name, now(), d),
+            None => rovibe_core::live::summary(&ctx.db, g.id, &g.name, now()),
+        }
+        .map_err(err)
     }
 }
 

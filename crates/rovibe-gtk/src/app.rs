@@ -229,11 +229,24 @@ impl App {
             }),
         );
         let cell = app_cell.clone();
+        let ask_cell = app_cell.clone();
         let stats = StatsPage::new(
             ctx.clone(),
             Rc::new(move |m: &str| {
                 if let Some(app) = cell.borrow().upgrade() {
                     app.toast(m);
+                }
+            }),
+            Rc::new(move |game: String, task: String| {
+                if let Some(app) = ask_cell.borrow().upgrade() {
+                    let req = dialogs::AgentRequest {
+                        game,
+                        task,
+                        name: Some("Stats analysis".into()),
+                        model: None,
+                        permission_mode: None,
+                    };
+                    app.start_agent(req, Rc::new(|_| {}));
                 }
             }),
         );
