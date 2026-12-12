@@ -17,6 +17,7 @@ mod blender_cmd;
 mod cloud_cmd;
 mod daily_timer;
 mod discord_cmd;
+mod gdd_cmd;
 mod live_cmd;
 mod locks_cmd;
 mod memory_cmd;
@@ -82,6 +83,10 @@ enum Cmd {
     /// Optional local push-to-talk (whisper.cpp): check the setup, record, transcribe.
     #[command(subcommand)]
     Voice(VoiceCmd),
+    /// The game design interview: questions, answers, the AI's drafts and reviews, and the game design
+    /// document it writes into the game's docs folder.
+    #[command(subcommand)]
+    Gdd(gdd_cmd::GddCmd),
     /// Upload the game's world with its code merged in (or --file) to Roblox as a Saved version, refused
     /// without any script: stored, openable in Studio, never given to players. Publishing to players is only done by you, in the window (Ctrl+Shift+P).
     PublishSaved {
@@ -495,6 +500,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::Blender(c) => blender_cmd::blender_cmd(c, json),
         Cmd::Backup(c) => backup_cmd::backup_cmd(c, json),
         Cmd::Voice(c) => voice_cmd(c, json),
+        Cmd::Gdd(c) => gdd_cmd::gdd_cmd(c, json),
         Cmd::Account(c) => account_cmd(c, json),
         Cmd::McpServers(c) => assets_cmd::servers_cmd(c, json),
         Cmd::Journal { game, since, limit } => {
