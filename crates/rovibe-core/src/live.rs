@@ -113,8 +113,15 @@ impl Client {
                 "memory-store/queues/{NAME}/items:read?count={count}&allOrNothing=false&invisibilityWindow=60s"
             ),
         );
-        let (_, v) = send(|| self.agent.get(&url).header("x-api-key", &self.key).call())?;
-        Ok(parse_read(&v))
+        match send(|| self.agent.get(&url).header("x-api-key", &self.key).call()) {
+            Ok((_, v)) => Ok(parse_read(&v)),
+            // An empty queue (or one no server has written to yet) answers 404 "Queue items not found".
+            Err(e) if e.status == 404 => Ok(Read {
+                read_id: None,
+                items: vec![],
+            }),
+            Err(e) => Err(e),
+        }
     }
 
     /// Removes the items of a read for good.
@@ -146,7 +153,12 @@ impl Client {
                 url.push_str("&pageToken=");
                 url.push_str(&token);
             }
-            let (_, v) = send(|| self.agent.get(&url).header("x-api-key", &self.key).call())?;
+            let v = match send(|| self.agent.get(&url).header("x-api-key", &self.key).call()) {
+                Ok((_, v)) => v,
+                // No server has written the record yet: the data store does not exist.
+                Err(e) if e.status == 404 => break,
+                Err(e) => return Err(e),
+            };
             for e in v["dataStoreEntries"].as_array().into_iter().flatten() {
                 if let Some(id) = e["id"].as_str() {
                     if record_hour(id).is_some() {
@@ -166,19 +178,26 @@ impl Client {
     /// The batches of one record entry (one JSON per line).
     pub fn get_record(&self, universe: i64, id: &str) -> Result<Vec<Value>, ApiError> {
         let url = self.url(universe, &format!("data-stores/{NAME}/entries/{id}"));
-        let (_, v) = send(|| self.agent.get(&url).header("x-api-key", &self.key).call())?;
-        Ok(parse_record(&v["value"]))
+        match send(|| self.agent.get(&url).header("x-api-key", &self.key).call()) {
+            Ok((_, v)) => Ok(parse_record(&v["value"])),
+            // Deleted since it was listed.
+            Err(e) if e.status == 404 => Ok(vec![]),
+            Err(e) => Err(e),
+        }
     }
 
     pub fn delete_record(&self, universe: i64, id: &str) -> Result<(), ApiError> {
         let url = self.url(universe, &format!("data-stores/{NAME}/entries/{id}"));
-        send(|| {
+        match send(|| {
             self.agent
                 .delete(&url)
                 .header("x-api-key", &self.key)
                 .call()
-        })?;
-        Ok(())
+        }) {
+            // Already gone: what was wanted.
+            Err(e) if e.status == 404 => Ok(()),
+            r => r.map(|_| ()),
+        }
     }
 }
 
@@ -675,7 +694,7 @@ pub struct Currency {
 }
 
 /// The live numbers of a game, for today (local day) so far.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Snapshot {
     pub now: i64,
     pub day_start: i64,
@@ -929,6 +948,173 @@ pub fn prune(conn: &Connection, keep_days: u32, now: i64) -> anyhow::Result<()> 
 }
 
 // -------------------------------------------------------------------------------------------------
+// Grades: how much each number helps Roblox recommend the game
+
+/// How a number compares, for Roblox's recommendations (create.roblox.com/docs/discovery): its key
+/// signals are per-user averages (playtime per user, capped at 60 min a day; play days, i.e. players
+/// coming back; first-play bounce), not totals, so online and player counts are not graded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Grade {
+    Catastrophic,
+    Poor,
+    Average,
+    Good,
+    Excellent,
+}
+
+impl Grade {
+    pub fn label(self) -> &'static str {
+        match self {
+            Grade::Catastrophic => "Catastrophic",
+            Grade::Poor => "Poor",
+            Grade::Average => "Average",
+            Grade::Good => "Good",
+            Grade::Excellent => "Excellent",
+        }
+    }
+
+    /// `rv-grade-…` CSS class name part.
+    pub fn key(self) -> &'static str {
+        match self {
+            Grade::Catastrophic => "catastrophic",
+            Grade::Poor => "poor",
+            Grade::Average => "average",
+            Grade::Good => "good",
+            Grade::Excellent => "excellent",
+        }
+    }
+}
+
+/// Fewest players (or sessions) behind a number before it is graded: below, one player swings it.
+pub const GRADE_MIN_SAMPLE: i64 = 10;
+
+/// The four limits between the five grades, worst to best, for a number where higher is better
+/// (`lower_is_better` turns them around).
+struct Bands {
+    limits: [f64; 4],
+    lower_is_better: bool,
+}
+
+/// Limits from Roblox games' spread (GameAnalytics 2025 Roblox report: session length P25 2.4 min,
+/// median 6.6, P75 14.5, P90 26.4; daily playtime per player P25 6.6 min, median 16.8, P75 34.6;
+/// D1 median about 8 to 11 %, top 10 % 15 to 19 %; D7 median about 1 to 1.8 %, top 10 % 2 to 6 %).
+/// Bounce has no public spread: its limits are an estimate.
+const SESSION_MIN: Bands = Bands {
+    limits: [2.5, 5.0, 9.0, 14.5],
+    lower_is_better: false,
+};
+const PLAYTIME_MIN: Bands = Bands {
+    limits: [6.5, 12.0, 20.0, 35.0],
+    lower_is_better: false,
+};
+const BOUNCE_PCT: Bands = Bands {
+    limits: [40.0, 25.0, 15.0, 8.0],
+    lower_is_better: true,
+};
+const D1_PCT: Bands = Bands {
+    limits: [4.0, 8.0, 12.0, 18.0],
+    lower_is_better: false,
+};
+const D7_PCT: Bands = Bands {
+    limits: [0.5, 1.0, 2.0, 4.0],
+    lower_is_better: false,
+};
+
+impl Bands {
+    fn grade(&self, v: f64) -> Grade {
+        const G: [Grade; 5] = [
+            Grade::Catastrophic,
+            Grade::Poor,
+            Grade::Average,
+            Grade::Good,
+            Grade::Excellent,
+        ];
+        let passed = self
+            .limits
+            .iter()
+            .filter(|&&l| if self.lower_is_better { v < l } else { v >= l })
+            .count();
+        G[passed]
+    }
+}
+
+/// One graded number of the Live section.
+#[derive(Debug, Clone, Serialize)]
+pub struct Graded {
+    /// `session`, `playtime`, `bounce`, `d1`, `d7`.
+    pub key: &'static str,
+    /// None when too few players to judge yet.
+    pub grade: Option<Grade>,
+    /// What was graded, in words (the value and its sample, or why it is not graded).
+    pub basis: String,
+}
+
+/// The grade of each per-player number of `s`. Retention is graded on the last full day (today's
+/// count is still growing), falling back to today's when that day had too few new players.
+pub fn grades(s: &Snapshot) -> Vec<Graded> {
+    let few = |n: i64, what: &str| format!("only {n} {what} so far: too few to judge");
+    let mut out = vec![];
+    let mut push = |key, b: &Bands, v: Option<f64>, n: i64, what: &str, shown: String| {
+        let (grade, basis) = match v {
+            Some(v) if n >= GRADE_MIN_SAMPLE => (Some(b.grade(v)), shown),
+            Some(_) => (None, few(n, what)),
+            None => (None, format!("no {what} yet")),
+        };
+        out.push(Graded { key, grade, basis });
+    };
+    push(
+        "session",
+        &SESSION_MIN,
+        s.avg_session_s.map(|x| x / 60.0),
+        s.sessions_today,
+        "sessions",
+        format!("{} per session", duration(s.avg_session_s)),
+    );
+    // Roblox counts at most 60 minutes per player and day.
+    push(
+        "playtime",
+        &PLAYTIME_MIN,
+        s.playtime_per_player_s.map(|x| (x / 60.0).min(60.0)),
+        s.players_today,
+        "players",
+        format!("{} per player today", duration(s.playtime_per_player_s)),
+    );
+    push(
+        "bounce",
+        &BOUNCE_PCT,
+        s.bounce.map(|x| x * 100.0),
+        s.bounce_base,
+        "new players",
+        format!("{} of new players left within 60 s", pct(s.bounce)),
+    );
+    for (key, b, full, today, label) in [
+        ("d1", &D1_PCT, &s.d1, &s.d1_today, "D1"),
+        ("d7", &D7_PCT, &s.d7, &s.d7_today, "D7"),
+    ] {
+        let (r, when) = if full.cohort >= GRADE_MIN_SAMPLE || today.cohort < GRADE_MIN_SAMPLE {
+            (full, "last full day")
+        } else {
+            (today, "today so far")
+        };
+        push(
+            key,
+            b,
+            r.rate.map(|x| x * 100.0),
+            r.cohort,
+            "new players in the cohort",
+            format!(
+                "{label} {} ({when}, {}/{})",
+                pct(r.rate),
+                r.returned,
+                r.cohort
+            ),
+        );
+    }
+    out
+}
+
+// -------------------------------------------------------------------------------------------------
 // Text
 
 fn pct(r: Option<f64>) -> String {
@@ -982,7 +1168,7 @@ pub fn summary(conn: &Connection, game_id: i64, name: &str, now: i64) -> anyhow:
         s.players_today, s.new_today, s.sessions_today
     ));
     out.push_str(&format!(
-        "- Session length: {}; playtime per player: {}\n",
+        "- Average session: {}; average playtime per player today: {}\n",
         duration(s.avg_session_s),
         duration(s.playtime_per_player_s)
     ));
@@ -1032,6 +1218,19 @@ pub fn summary(conn: &Connection, game_id: i64, name: &str, now: i64) -> anyhow:
             c.currency, c.earned, c.spent
         ));
     }
+    let graded: Vec<String> = grades(&s)
+        .iter()
+        .filter_map(|g| {
+            g.grade
+                .map(|x| format!("{} {}", g.key, x.label().to_lowercase()))
+        })
+        .collect();
+    if !graded.is_empty() {
+        out.push_str(&format!(
+            "- For Roblox's recommendations (per-player signals vs other Roblox games): {}\n",
+            graded.join(", ")
+        ));
+    }
     if age > 120.0 {
         out.push_str(&format!(
             "Note: the newest data is {} old (no player online, or RoVibe was not reading).\n",
@@ -1071,6 +1270,47 @@ mod tests {
 
     fn batch(server: &str, seq: i64, t: f64, players: i64, events: Value) -> Value {
         json!({"v": 1, "s": server, "n": seq, "t": t, "pl": 9, "pv": 3, "p": players, "e": events})
+    }
+
+    #[test]
+    fn grades_per_player_numbers() {
+        let ret = |returned, cohort| Retention {
+            cohort,
+            returned,
+            rate: (cohort > 0).then(|| returned as f64 / cohort as f64),
+        };
+        let s = Snapshot {
+            sessions_today: 40,
+            avg_session_s: Some(16.0 * 60.0),
+            players_today: 30,
+            // Over Roblox's 60-minute cap: graded as 60.
+            playtime_per_player_s: Some(90.0 * 60.0),
+            bounce_base: 20,
+            bounced: 10,
+            bounce: Some(0.5),
+            // The full day had too few new players, today has enough: today's count is graded.
+            d1: ret(1, 4),
+            d1_today: ret(1, 12),
+            d7: ret(0, 3),
+            d7_today: ret(0, 2),
+            ..Default::default()
+        };
+        let g = grades(&s);
+        let of = |k: &str| g.iter().find(|x| x.key == k).unwrap();
+        assert_eq!(of("session").grade, Some(Grade::Excellent));
+        assert_eq!(of("playtime").grade, Some(Grade::Excellent));
+        assert_eq!(of("bounce").grade, Some(Grade::Catastrophic));
+        assert_eq!(of("d1").grade, Some(Grade::Average), "{:?}", of("d1"));
+        assert!(of("d1").basis.contains("today so far"), "{:?}", of("d1"));
+        assert_eq!(of("d7").grade, None);
+        assert!(of("d7").basis.contains("too few"), "{:?}", of("d7"));
+        // Bounds: a limit belongs to the better grade.
+        assert_eq!(D1_PCT.grade(8.0), Grade::Average);
+        assert_eq!(D1_PCT.grade(7.9), Grade::Poor);
+        assert_eq!(BOUNCE_PCT.grade(8.0), Grade::Good);
+        assert_eq!(BOUNCE_PCT.grade(7.9), Grade::Excellent);
+        assert_eq!(BOUNCE_PCT.grade(15.0), Grade::Average);
+        assert_eq!(SESSION_MIN.grade(1.0), Grade::Catastrophic);
     }
 
     #[test]

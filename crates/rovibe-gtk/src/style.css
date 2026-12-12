@@ -29,6 +29,18 @@
 /* Stats page */
 .rv-tile { padding: 10px 12px; min-width: 150px; }
 .rv-chart { background: alpha(@view_fg_color, 0.03); border-radius: 8px; }
+/* Live tiles graded for Roblox's recommendations: a coloured edge, tint and badge. */
+.rv-grade-badge { border-radius: 999px; padding: 0 8px; font-size: smaller; font-weight: bold; color: white; }
+.rv-tile.rv-grade-excellent { border-left: 5px solid #116329; background: alpha(#116329, 0.18); }
+.rv-tile.rv-grade-good { border-left: 5px solid #2da44e; background: alpha(#2da44e, 0.14); }
+.rv-tile.rv-grade-average { border-left: 5px solid #e3930b; background: alpha(#e3930b, 0.14); }
+.rv-tile.rv-grade-poor { border-left: 5px solid #e5484d; background: alpha(#e5484d, 0.14); }
+.rv-tile.rv-grade-catastrophic { border-left: 5px solid #8e1519; background: alpha(#8e1519, 0.22); }
+.rv-grade-badge.rv-grade-excellent { background: #116329; }
+.rv-grade-badge.rv-grade-good { background: #2da44e; }
+.rv-grade-badge.rv-grade-average { background: #e3930b; }
+.rv-grade-badge.rv-grade-poor { background: #e5484d; }
+.rv-grade-badge.rv-grade-catastrophic { background: #8e1519; }
 
 /* Tiled terminals */
 .rv-tiles { padding: 2px; background: alpha(currentColor, 0.06); }
