@@ -63,6 +63,9 @@ create.roblox.com › Open Cloud › API keys, from your own account, for your e
 - **universe-datastores**: `universe-datastores.objects:list`, `universe-datastores.objects:read`,
   `universe-datastores.objects:delete`
 
+To reply to players' feedback ([FEEDBACK.md](FEEDBACK.md)), also add `universe-datastores.objects:create` and
+`universe-datastores.objects:update`.
+
 Save it as `live` (menu › API keys…, or `rovibe stats key set live`).
 A read refused for a missing permission is shown on the Stats page and by `rovibe live poll`.
 

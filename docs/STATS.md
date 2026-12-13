@@ -91,6 +91,11 @@ Earlier versions read Roblox's analytics through Open Cloud and could install a 
 `rovibe stats timer status` shows whether it is still there, `rovibe stats timer remove` removes it. The numbers
 they stored stay in the database, unused.
 
+## Players' feedback
+
+The page's **Feedback** view (next to **Numbers**) lists what players told the games, sorted and answered by you or
+an agent, with optional rewards: [FEEDBACK.md](FEEDBACK.md).
+
 ## Agents
 
 Agents read the numbers with the `live_summary` MCP tool (today, or `days` for one line per day; allowed without a
@@ -102,4 +107,6 @@ prompt) and add the game's own measurements with the RoVibe Stats module: [INSTR
 [stats]
 instrument_on_import = true # add the Stats module after `game import-place`
 update_live_module = true   # replace an older Live module in every game's code folder when the window starts
+feedback_agent_replies = "send" # or "draft" (FEEDBACK.md)
+feedback_hide_text = true       # the Feedback view shows agents' summaries instead of players' words
 ```

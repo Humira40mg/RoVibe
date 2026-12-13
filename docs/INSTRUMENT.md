@@ -17,8 +17,8 @@ rovibe stats instrument --print --language luau   # just print the files, to add
 
 | Language | Files (in the game's code folder) | Module |
 |---|---|---|
-| Luau (Rojo) | `<folder mapped to ServerScriptService>/RoVibe/Stats.luau`, `StatsAuto.server.luau`, `Live.luau`, `LiveAuto.server.luau` | `ServerScriptService.RoVibe.Stats` |
-| roblox-ts | `src/server/rovibe/stats.ts`, `stats-auto.server.ts`, `live.ts`, `live-auto.server.ts` | `ServerScriptService.TS.rovibe.stats` with the default mapping (`import { event } from "./rovibe/stats"`) |
+| Luau (Rojo) | `<folder mapped to ServerScriptService>/RoVibe/Stats.luau`, `StatsAuto.server.luau`, `Live.luau`, `LiveAuto.server.luau`, `Feedback.luau` | `ServerScriptService.RoVibe.Stats` |
+| roblox-ts | `src/server/rovibe/stats.ts`, `stats-auto.server.ts`, `live.ts`, `live-auto.server.ts`, `feedback.ts` | `ServerScriptService.TS.rovibe.stats` with the default mapping (`import { event } from "./rovibe/stats"`) |
 
 - **`Stats`** is the only place that calls `AnalyticsService`. It declares the game's events and funnels in three
   tables (`EVENTS`, `ONBOARDING`, `FUNNELS`) and exposes one-line calls: `event`, `onboarding`, `funnel`, `earn`,
@@ -31,6 +31,8 @@ rovibe stats instrument --print --language luau   # just print the files, to add
   the new template, or delete `Stats` first to get the new one (and re-declare its tables). `Live` and
   `LiveAuto` are RoVibe's: do not edit them. When RoVibe ships a newer `Live` (a higher `VERSION`), it replaces
   both in every game's code folder by itself; the game runs it from its next upload or publish ([STATS.md](STATS.md)).
+- **`Feedback`** carries players' feedback to RoVibe and replies (with rewards) back to them, once the game's
+  code calls it ([FEEDBACK.md](FEEDBACK.md)). RoVibe's too, kept up to date with `Live`.
 - **`StatsAuto`** logs step 1 of the onboarding funnel (`Joined`) for every player: the funnel has a starting point
   from the first published session, before any agent has touched it.
 - The **`rovibe-stats` skill** (`.claude/skills/rovibe-stats/SKILL.md`) tells agents what to measure and how.

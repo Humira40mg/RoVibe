@@ -45,7 +45,8 @@ reuse what exists; register what you make (assets_register) and record Roblox id
 (assets_mark_uploaded). Each game has a memory (Markdown notes on its systems, modules, decisions and lessons): \
 search it (memory_search) before building a system, since another game may already have one to reuse, and when you \
 finish something worth knowing, record what you built, where and why (memory_write). Game analytics: live_summary (real time; Roblox's own analytics are on the Creator Hub); \
-log new events through the game's RoVibe Stats module (rovibe-stats skill). When RoVibe started you as an \
+log new events through the game's RoVibe Stats module (rovibe-stats skill). Players' feedback (the Feedback module): \
+feedback_list, feedback_triage, feedback_reply. When RoVibe started you as an \
 agent, report with agent_status when you need the user. To put your work on Roblox, publish_saved uploads a \
 Saved version of the game's world (players do not get it); it needs the studio lock (RoVibe saves the world in \
 Studio first) and is refused while another agent of the game is working or while the cloud place holds work the \
@@ -349,6 +350,48 @@ pub struct LiveSummaryArgs {
     /// The last N days (today included, e.g. 7) instead of today: totals, per-player numbers graded for
     /// Roblox's recommendations, and one line per day. Use it to analyse trends.
     pub days: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FeedbackListArgs {
+    /// Game slug; defaults to the game you were started for.
+    pub game: Option<String>,
+    /// untriaged (no summary yet), open (new or read: not answered), new, read, replied, ignored,
+    /// drafts or all. Default: open.
+    pub status: Option<String>,
+    /// bug, suggestion, praise or other.
+    pub kind: Option<String>,
+    /// At most this many, newest first (default 50).
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FeedbackTriageArgs {
+    /// The feedback's id (from feedback_list).
+    pub id: i64,
+    /// One neutral sentence on what the player reports or wants, in the developer's language, without
+    /// the player's insults or harsh words: the developer reads this instead of the feedback.
+    pub summary: Option<String>,
+    /// A short topic: « boats », « shop », « lag »…
+    pub category: Option<String>,
+    /// 1 (urgent: a bug that blocks play, or a request many make), 2, 3 (low).
+    pub priority: Option<i64>,
+    /// What to do about it.
+    pub note: Option<String>,
+    /// « ignored » for spam, insults or nothing to act on; « read » otherwise (the default).
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FeedbackReplyArgs {
+    /// The feedback's id.
+    pub id: i64,
+    /// The reply the player sees, in their language, at most 500 characters.
+    pub text: String,
+    /// A reward the game declared (feedback_list shows them), or nothing.
+    pub reward: Option<String>,
+    /// How much of it (default 1, at most the game's max).
+    pub amount: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1613,6 +1656,110 @@ effect; it needs the game's Live module (rovibe-stats skill)."
             None => rovibe_core::live::summary(&ctx.db, g.id, &g.name, now()),
         }
         .map_err(err)
+    }
+
+    #[tool(
+        description = "Players' feedback on the game (bug reports, suggestions, praise) sent through its Feedback \
+module, newest first, with what was done with each (summary, priority, reply, reward, delivered), and the rewards \
+the game lets a reply give. The developer may prefer not to read players' words: sort them for them \
+(feedback_triage) and answer (feedback_reply)."
+    )]
+    fn feedback_list(&self, Parameters(a): Parameters<FeedbackListArgs>) -> Result<String, String> {
+        use rovibe_core::feedback;
+        let ctx = self
+            .ctx
+            .lock()
+            .map_err(|_| "internal lock poisoned".to_string())?;
+        let game = a
+            .game
+            .or_else(own_game)
+            .ok_or("give a game (slug): this session was not started for one")?;
+        let g = games::get(&ctx.db, &game).map_err(err)?;
+        // New feedback arrives with the live stats: read them first unless that was just done.
+        let stale = rovibe_core::live::poll_state(&ctx.db, g.id)
+            .map_err(err)?
+            .is_none_or(|p| now() - p.polled_at > 30);
+        if stale && g.universe_id.is_some() {
+            let _ =
+                rovibe_core::live::poll_games(&ctx.db, &ctx.paths, std::slice::from_ref(&g), true);
+        }
+        let list = feedback::list(
+            &ctx.db,
+            &feedback::Filter {
+                game_id: Some(g.id),
+                status: Some(a.status.unwrap_or_else(|| "open".into())),
+                kind: a.kind,
+                limit: a.limit.unwrap_or(50).clamp(1, 200),
+            },
+        )
+        .map_err(err)?;
+        let out = serde_json::json!({
+            "game": g.slug,
+            "counts": feedback::counts(&ctx.db, Some(g.id)).map_err(err)?,
+            "rewards": feedback::rewards(&ctx.db, g.id).map_err(err)?,
+            "replies": if ctx.config.stats.feedback_agent_replies == "draft" {
+                "your replies are kept as drafts for the developer to send"
+            } else {
+                "your replies go to the players at once"
+            },
+            "feedback": list,
+        });
+        serde_json::to_string_pretty(&out).map_err(|e| e.to_string())
+    }
+
+    #[tool(
+        description = "Sort one player's feedback: a neutral one-line summary the developer reads instead of the \
+player's words, a topic, a priority (1 urgent .. 3 low), what to do, and « ignored » for spam or insults. Marks it read."
+    )]
+    fn feedback_triage(
+        &self,
+        Parameters(a): Parameters<FeedbackTriageArgs>,
+    ) -> Result<String, String> {
+        let ctx = self
+            .ctx
+            .lock()
+            .map_err(|_| "internal lock poisoned".to_string())?;
+        let f = rovibe_core::feedback::triage(
+            &ctx.db,
+            a.id,
+            &rovibe_core::feedback::Triage {
+                summary: a.summary,
+                category: a.category,
+                priority: a.priority,
+                note: a.note,
+                status: a.status,
+            },
+            &holder().label,
+        )
+        .map_err(err)?;
+        Ok(format!("#{} {}", f.id, f.status))
+    }
+
+    #[tool(
+        description = "Reply to a player's feedback, with an optional reward the game declared (small, and only \
+for a useful bug report or a suggestion the game will use). The player's server hands it to the game on their next \
+visit. Depending on the developer's setting, it goes to the player at once or waits as a draft for their yes; the \
+answer says which."
+    )]
+    fn feedback_reply(
+        &self,
+        Parameters(a): Parameters<FeedbackReplyArgs>,
+    ) -> Result<String, String> {
+        let ctx = self
+            .ctx
+            .lock()
+            .map_err(|_| "internal lock poisoned".to_string())?;
+        let by = holder().label;
+        let reward = a.reward.as_deref().map(|r| (r, a.amount));
+        let done = rovibe_core::feedback::answer(&ctx, a.id, &a.text, reward, &by).map_err(err)?;
+        Ok(if done.sent {
+            format!("#{}: sent; the player gets it on their next visit", a.id)
+        } else {
+            format!(
+                "#{}: kept as a draft; the developer sends it from RoVibe",
+                a.id
+            )
+        })
     }
 }
 

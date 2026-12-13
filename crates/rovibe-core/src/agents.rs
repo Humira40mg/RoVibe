@@ -846,8 +846,10 @@ pub fn guard_hook(cfg: &Config, rovibe: &Path) -> Value {
 /// `claude` process RoVibe runs: Claude Code's background daemon keeps the environment of whoever
 /// started it and pre-forks spare sessions with it, so another session could inherit it.
 /// RoVibe tools an agent may call without asking: they read, or write only to the game memory and the
-/// agent's own state. Locks, `studio_switch` and asset changes still ask (permission mode permitting).
-pub const ROVIBE_ALLOWED: [&str; 18] = [
+/// agent's own state, and players' feedback (the developer hands it to agents; `stats.feedback_agent_replies =
+/// "draft"` keeps their replies for the developer's yes). Locks, `studio_switch` and asset changes still
+/// ask (permission mode permitting).
+pub const ROVIBE_ALLOWED: [&str; 21] = [
     "game_list",
     "game_show",
     "lock_status",
@@ -860,6 +862,9 @@ pub const ROVIBE_ALLOWED: [&str; 18] = [
     "memory_related",
     "memory_write",
     "live_summary",
+    "feedback_list",
+    "feedback_triage",
+    "feedback_reply",
     "blender_scene",
     "blender_render",
     "blender_show",

@@ -14,6 +14,7 @@ pub mod db;
 pub mod discord;
 pub mod docs;
 pub mod drift;
+pub mod feedback;
 pub mod games;
 pub mod gdd;
 pub mod i18n;

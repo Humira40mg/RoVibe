@@ -212,6 +212,28 @@ Live stats of « Boat Race » (today since local midnight):
 - Funnel Onboarding: Joined 87 (100 %) → FirstRace 61 (70 %) → FirstUpgrade 30 (34 %)
 ```
 
+## Players' feedback
+
+What players send through the game's Feedback module ([FEEDBACK.md](FEEDBACK.md)). The three tools are allowed
+without a prompt; with `stats.feedback_agent_replies = "draft"`, `feedback_reply` keeps the reply as a draft for
+the developer.
+
+### `feedback_list`
+
+`{ game?, status?, kind?, limit? }`. Feedback newest first (`status`: `untriaged`, `open` (default), `new`, `read`,
+`replied`, `ignored`, `drafts`, `all`), with counts, the rewards the game declared and whether replies are sent or
+drafted. Reads the live stats first when nobody did in the last 30 s.
+
+### `feedback_triage`
+
+`{ id, summary?, category?, priority?, note?, status? }`. A neutral one-line summary the developer reads instead of
+the player's words, a topic, a priority (1 urgent .. 3 low), what to do; `status: "ignored"` for spam or insults.
+
+### `feedback_reply`
+
+`{ id, text, reward?, amount? }`. A reply (at most 500 characters) and an optional reward from the game's list (at
+most its `max`). Written to the player's data store entry; their server hands it over on their next visit.
+
 ## Places
 
 ### `publish_saved`

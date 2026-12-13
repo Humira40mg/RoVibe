@@ -78,13 +78,20 @@ fn texts_of(src: &str, out: &mut BTreeSet<String>) {
     }
 }
 
+/// The `.rs` files of a folder and its subfolders (`stats_page/feedback_view.rs`).
 fn rust_files(dir: &Path) -> Vec<std::path::PathBuf> {
-    let mut v: Vec<_> = std::fs::read_dir(dir)
+    let mut v = vec![];
+    for p in std::fs::read_dir(dir)
         .unwrap()
         .filter_map(Result::ok)
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "rs"))
-        .collect();
+    {
+        if p.is_dir() {
+            v.extend(rust_files(&p));
+        } else if p.extension().is_some_and(|e| e == "rs") {
+            v.push(p);
+        }
+    }
     v.sort();
     v
 }

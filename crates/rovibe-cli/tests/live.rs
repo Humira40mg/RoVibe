@@ -21,6 +21,8 @@ struct Fake {
     log: Vec<String>,
     /// Requests still to refuse with a 429 (Roblox's rate limit), before answering.
     throttle: u32,
+    /// Data store writes refused (a key without the update permission).
+    refuse_writes: bool,
 }
 
 fn fake_roblox(state: Arc<Mutex<Fake>>) -> String {
@@ -177,6 +179,25 @@ fn fake_roblox(state: Arc<Mutex<Fake>>) -> String {
                         match st.store.iter().find(|e| e.0 == id) {
                             Some((_, v)) => (200, json!({"id": id, "value": v})),
                             None => (404, json!({"code": "NOT_FOUND", "message": "no entry"})),
+                        }
+                    }
+                    ("PATCH", r) if r.starts_with("data-stores/RoVibeLive/entries/") => {
+                        // A reply to a player: the whole list written back (allowMissing creates it).
+                        let id = r.rsplit('/').next().unwrap().to_string();
+                        if st.refuse_writes {
+                            (
+                                403,
+                                json!({"code": "PERMISSION_DENIED", "message": "Insufficient scope."}),
+                            )
+                        } else if param("allowMissing").as_deref() != Some("true")
+                            && !st.store.iter().any(|e| e.0 == id)
+                        {
+                            (404, json!({"code": "NOT_FOUND", "message": "no entry"}))
+                        } else {
+                            let v = req["value"].to_string();
+                            st.store.retain(|e| e.0 != id);
+                            st.store.push((id.clone(), v));
+                            (200, json!({"id": id, "value": req["value"]}))
                         }
                     }
                     ("DELETE", r) if r.starts_with("data-stores/RoVibeLive/entries/") => {
@@ -396,4 +417,117 @@ fn poll_queue_and_record() {
     // A key without the permissions: the reason, in words.
     let (ok, _, err) = e.run(&["live", "poll", "--game", "boat-race"], Some("other-key"));
     assert!(!ok && err.contains("refused the key"), "{err}");
+}
+
+#[test]
+fn feedback_reply_and_reward() {
+    let state = Arc::new(Mutex::new(Fake::default()));
+    let e = Env {
+        home: tempfile::tempdir().unwrap(),
+        root: tempfile::tempdir().unwrap(),
+        base: fake_roblox(state.clone()),
+    };
+    std::fs::create_dir_all(e.root.path().join("Boat Race")).unwrap();
+    e.json(&["env", "add", "main", e.root.path().to_str().unwrap()]);
+    e.json(&["game", "import", e.root.path().to_str().unwrap()]);
+    e.json(&["game", "edit", "boat-race", "--universe", "42"]);
+
+    // A player reports a bug; the game says what replies may give.
+    let t = (now() / 10.0).floor() * 10.0 - 60.0;
+    let b = json!({"v": 2, "s": "job-a", "n": 1, "t": t, "p": 1, "e": [
+        ["fr", t - 9.0, 0, r#"[{"name":"Coins","max":100,"description":"soft currency"}]"#],
+        ["fb", t - 5.0, 555, "f00d", "bug", "my boat falls through the dock", "Sam"],
+        ["fb", t - 4.0, 556, "beef", "praise", "great game", "Ana"]]});
+    state.lock().unwrap().queue = vec![b.to_string()];
+    let r = e.json(&["live", "poll", "--queue-only"]);
+    assert_eq!(r[0]["events"], 3, "{r}");
+    let list = e.json(&["feedback", "list", "--game", "boat-race"]);
+    assert_eq!(list.as_array().unwrap().len(), 2, "{list}");
+    let bug = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["kind"] == "bug")
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap()
+        .to_string();
+    let rewards = e.json(&["feedback", "rewards", "--game", "boat-race"]);
+    assert_eq!(rewards[0]["max"], 100.0);
+
+    // An agent sorts it.
+    let f = e.json(&[
+        "feedback",
+        "triage",
+        &bug,
+        "--summary",
+        "Boat falls through the dock",
+        "--priority",
+        "1",
+    ]);
+    assert_eq!(f["status"], "read");
+
+    // Over the max: refused before anything is sent.
+    let (ok, _, err) = e.run(
+        &[
+            "feedback", "reply", &bug, "Thanks!", "--reward", "Coins", "--amount", "500",
+        ],
+        Some(KEY),
+    );
+    assert!(!ok && err.contains("at most 100"), "{err}");
+    // A key without the write permission: said so.
+    state.lock().unwrap().refuse_writes = true;
+    let (ok, _, err) = e.run(&["feedback", "reply", &bug, "Thanks!"], Some(KEY));
+    assert!(!ok && err.contains("Update entry"), "{err}");
+    state.lock().unwrap().refuse_writes = false;
+
+    let a = e.json(&[
+        "feedback",
+        "reply",
+        &bug,
+        "Thanks Sam, we are fixing it!",
+        "--reward",
+        "coins",
+        "--amount",
+        "50",
+    ]);
+    assert_eq!(a["sent"], true, "{a}");
+    let reply_id = a["feedback"]["reply_id"].clone();
+    {
+        let st = state.lock().unwrap();
+        let (_, v) = st
+            .store
+            .iter()
+            .find(|e| e.0 == "fb-555")
+            .expect("no reply entry");
+        let v: Value = serde_json::from_str(v).unwrap();
+        assert_eq!(v[0]["text"], "Thanks Sam, we are fixing it!");
+        assert_eq!(v[0]["reward"], json!({"name": "Coins", "amount": 50.0}));
+        assert_eq!(v[0]["kind"], "bug");
+    }
+    // A second reply is appended to what the player has not received yet.
+    e.json(&["feedback", "reply", &bug, "Fixed in the next update."]);
+    let reply2 = e.json(&["feedback", "show", &bug])["reply_id"].clone();
+    {
+        let st = state.lock().unwrap();
+        let (_, v) = st.store.iter().find(|e| e.0 == "fb-555").unwrap();
+        let v: Value = serde_json::from_str(v).unwrap();
+        assert_eq!(v.as_array().unwrap().len(), 2, "{v}");
+    }
+    let _ = reply_id;
+
+    // The player's server hands it over and says so.
+    let b = json!({"v": 2, "s": "job-a", "n": 2, "t": t + 10.0, "p": 1, "e": [
+        ["fd", t + 9.0, 555, reply2]]});
+    state.lock().unwrap().queue = vec![b.to_string()];
+    e.json(&["live", "poll", "--queue-only"]);
+    let f = e.json(&["feedback", "show", &bug]);
+    assert_eq!(f["status"], "replied");
+    assert!(f["delivered_at"].as_f64().is_some(), "{f}");
+    let c = e.json(&["feedback", "count"]);
+    assert_eq!(
+        (c["open"].as_i64(), c["total"].as_i64()),
+        (Some(1), Some(2)),
+        "{c}"
+    );
 }

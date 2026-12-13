@@ -367,6 +367,45 @@ ALTER TABLE studio_session ADD COLUMN changed INTEGER NOT NULL DEFAULT 1;
     r#"
 ALTER TABLE live_server ADD COLUMN module_version INTEGER;
 "#,
+    // 16 — players' feedback (Feedback module, feedback.rs): what they wrote, how it was sorted (by
+    // the developer or an agent), the reply and its reward, and when the game handed the reply over.
+    r#"
+CREATE TABLE feedback (
+  id INTEGER PRIMARY KEY,
+  game_id INTEGER NOT NULL REFERENCES game(id) ON DELETE CASCADE,
+  fid TEXT NOT NULL,                     -- the id the game gave it
+  user_id INTEGER NOT NULL,
+  name TEXT,                             -- the player's name when they wrote it
+  kind TEXT NOT NULL,                    -- bug | suggestion | praise | other
+  text TEXT NOT NULL,
+  t REAL NOT NULL,
+  server TEXT,
+  status TEXT NOT NULL DEFAULT 'new',    -- new | read | replied | ignored
+  summary TEXT,                          -- triage: a neutral summary, read instead of the text
+  category TEXT,                         -- triage: a short topic (shop, lag, boats…)
+  priority INTEGER,                      -- triage: 1 (urgent) .. 3 (low)
+  note TEXT,                             -- triage: what to do about it
+  triaged_by TEXT,
+  draft TEXT,                            -- an agent's reply waiting for the developer's yes
+  draft_reward_name TEXT,
+  draft_reward_amount REAL,
+  drafted_by TEXT,
+  reply_id TEXT,
+  reply TEXT,
+  reward_name TEXT,
+  reward_amount REAL,
+  replied_at INTEGER,
+  replied_by TEXT,
+  delivered_at REAL,
+  UNIQUE (game_id, fid)
+);
+CREATE INDEX feedback_by_time ON feedback (game_id, t);
+CREATE TABLE feedback_rewards (
+  game_id INTEGER PRIMARY KEY REFERENCES game(id) ON DELETE CASCADE,
+  catalog TEXT NOT NULL,                 -- JSON: [{name, max?, description?}]
+  t REAL NOT NULL
+);
+"#,
 ];
 
 /// Opens the database, sets the connection pragmas and runs pending migrations.

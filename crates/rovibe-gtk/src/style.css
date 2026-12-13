@@ -51,6 +51,20 @@ label.rv-clickable:hover { box-shadow: none; background: alpha(@accent_color, 0.
 .rv-funnel-conversion { border-radius: 999px; padding: 1px 10px; font-weight: bold; font-size: smaller;
   background: alpha(#2da44e, 0.18); color: #2da44e; }
 levelbar.rv-bar block.filled { background: #61a1eb; }
+/* Feedback */
+.rv-feedback { padding: 12px 14px; }
+.rv-feedback-new { border-left: 4px solid @accent_bg_color; }
+.rv-kind { border-radius: 999px; padding: 0 9px; font-size: smaller; font-weight: bold; }
+.rv-kind-bug { background: alpha(#e5484d, 0.18); color: #e5484d; }
+.rv-kind-suggestion { background: alpha(#61a1eb, 0.2); color: #3584e4; }
+.rv-kind-praise { background: alpha(#2da44e, 0.18); color: #2da44e; }
+.rv-kind-other { background: alpha(currentColor, 0.1); }
+.rv-priority-1 { background: #e5484d; color: white; }
+.rv-priority-2 { background: alpha(#e3930b, 0.22); color: #c07a05; }
+.rv-priority-3 { background: alpha(currentColor, 0.1); }
+.rv-draft { padding: 8px 10px; border-radius: 8px; background: alpha(#e3930b, 0.14); }
+.rv-reply { padding: 6px 10px; border-radius: 8px; background: alpha(@accent_bg_color, 0.12); }
+.rv-quote { padding: 6px 10px; border-left: 3px solid alpha(currentColor, 0.3); }
 
 /* Tiled terminals */
 .rv-tiles { padding: 2px; background: alpha(currentColor, 0.06); }

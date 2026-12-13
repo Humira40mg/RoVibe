@@ -208,6 +208,64 @@ impl Client {
     }
 }
 
+impl Client {
+    /// Adds a reply to a player's waiting replies (data store entry `fb-<userId>`, a JSON list the
+    /// Feedback module empties when it hands them over). Read, appended, written back with the read's
+    /// etag (retried when a server changed it meanwhile); created when there is none.
+    pub fn push_reply(&self, universe: i64, user_id: i64, reply: &Value) -> Result<(), ApiError> {
+        let id = format!("fb-{user_id}");
+        let url = self.url(universe, &format!("data-stores/{NAME}/entries/{id}"));
+        let mut attempt = 0;
+        loop {
+            let (mut list, etag) =
+                match send(|| self.agent.get(&url).header("x-api-key", &self.key).call()) {
+                    Ok((_, v)) => {
+                        let list = match decode(&v["value"]) {
+                            Value::Array(a) => a,
+                            _ => vec![],
+                        };
+                        (list, v["etag"].as_str().map(str::to_string))
+                    }
+                    Err(e) if e.status == 404 => (vec![], None),
+                    Err(e) => return Err(e),
+                };
+            // Sent twice (a retry after an answer that was lost): once is enough.
+            if !list.iter().any(|r| r["id"] == reply["id"]) {
+                list.push(reply.clone());
+            }
+            let mut body = json!({ "value": list });
+            if let Some(etag) = &etag {
+                body["etag"] = json!(etag);
+            }
+            let patch = format!("{url}?allowMissing=true");
+            match send(|| {
+                self.agent
+                    .patch(&patch)
+                    .header("x-api-key", &self.key)
+                    .header("Content-Type", "application/json")
+                    .send_json(&body)
+            }) {
+                Ok(_) => return Ok(()),
+                // Changed by a server since it was read (etag): read it again.
+                Err(e) if matches!(e.status, 409 | 412) && attempt < 4 => attempt += 1,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+/// What a refused reply means, in words.
+pub fn explain_reply(e: &ApiError) -> String {
+    match e.status {
+        403 => format!(
+            "the key cannot write replies ({}). On create.roblox.com › Open Cloud › API keys, add to the live \
+             key, under « universe-datastores », Create entry and Update entry for the experience",
+            e.message
+        ),
+        _ => explain(e),
+    }
+}
+
 /// `h-2026120814-s3-p0` → unix time of that UTC hour.
 pub fn record_hour(id: &str) -> Option<i64> {
     let h = id.strip_prefix("h-")?.split('-').next()?;
@@ -416,6 +474,11 @@ pub fn ingest(
                 None,
                 None,
             )?,
+            "fb" | "fr" | "fd" => {
+                if !crate::feedback::ingest(conn, game_id, server, kind, et, user, e)? {
+                    continue;
+                }
+            }
             _ => continue,
         }
         stored += 1;

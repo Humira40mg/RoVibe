@@ -19,6 +19,8 @@ use rovibe_core::live;
 use crate::dialogs::Shared;
 use crate::studio_page::run_rovibe;
 
+mod feedback_view;
+
 /// The chart's colour (blue), the stretch before (grey), annotations (amber).
 const LINE: (f64, f64, f64) = (0.38, 0.63, 0.92);
 const ANNOTATION: (f64, f64, f64) = (0.97, 0.78, 0.30);
@@ -177,6 +179,14 @@ pub struct StatsPage {
     live_days: Cell<u32>,
     /// Starts an agent on a game with a task (the app's « + Agent »).
     ask_agent: Rc<dyn Fn(String, String)>,
+    /// The Feedback view (players' feedback) in place of the numbers, its switch, its filters, and how
+    /// many feedbacks there were at the last look (a new one rebuilds the view).
+    feedback_view: Cell<bool>,
+    feedback_btn: gtk::ToggleButton,
+    feedback_filter: RefCell<String>,
+    feedback_kind: RefCell<String>,
+    feedback_seen: Cell<i64>,
+    annotate_btn: gtk::Button,
 }
 
 impl StatsPage {
@@ -205,8 +215,23 @@ impl StatsPage {
         bar.set_margin_bottom(8);
         bar.set_margin_start(12);
         bar.set_margin_end(12);
+        let numbers_btn = gtk::ToggleButton::with_label(tr!("Numbers"));
+        let feedback_btn = gtk::ToggleButton::with_label(tr!("Feedback"));
+        feedback_btn.set_group(Some(&numbers_btn));
+        feedback_btn.set_tooltip_text(Some(tr!(
+            "What players told your games (bugs, suggestions), sorted and answered by you or an agent"
+        )));
+        // For screenshots: ROVIBE_STATS_VIEW=feedback opens the Feedback view.
+        let start_feedback = std::env::var("ROVIBE_STATS_VIEW").is_ok_and(|v| v == "feedback");
+        numbers_btn.set_active(!start_feedback);
+        feedback_btn.set_active(start_feedback);
+        let views = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        views.add_css_class("linked");
+        views.append(&numbers_btn);
+        views.append(&feedback_btn);
         for w in [
             game.upcast_ref::<gtk::Widget>(),
+            views.upcast_ref(),
             status.upcast_ref(),
             instrument.upcast_ref(),
             annotate.upcast_ref(),
@@ -267,6 +292,20 @@ impl StatsPage {
                 },
             ),
             ask_agent,
+            feedback_view: Cell::new(start_feedback),
+            feedback_btn: feedback_btn.clone(),
+            feedback_filter: RefCell::new("open".into()),
+            feedback_kind: RefCell::new(String::new()),
+            feedback_seen: Cell::new(0),
+            annotate_btn: annotate.clone(),
+        });
+        page.update_feedback_badge();
+        let p = page.clone();
+        feedback_btn.connect_toggled(move |b| {
+            if p.feedback_view.get() != b.is_active() {
+                p.feedback_view.set(b.is_active());
+                p.reload();
+            }
         });
         // Live stats: read the games' queues while the window is open, whatever page is shown.
         let weak = Rc::downgrade(&page);
@@ -295,6 +334,18 @@ impl StatsPage {
         instrument.connect_clicked(move |b| p.instrument(b));
         let p = page.clone();
         page.banner.connect_button_clicked(move |_| p.key_dialog());
+        // For screenshots: ROVIBE_FEEDBACK_REPLY=<id> opens the reply dialog of a feedback.
+        if let Some(id) = std::env::var("ROVIBE_FEEDBACK_REPLY")
+            .ok()
+            .and_then(|v| v.parse::<i64>().ok())
+        {
+            let p = page.clone();
+            glib::timeout_add_seconds_local_once(2, move || {
+                if let Ok(f) = rovibe_core::feedback::get(&p.ctx.borrow().db, id) {
+                    p.reply_dialog(&f);
+                }
+            });
+        }
         // For screenshots: ROVIBE_STATS_CHART=<metric>[@<range>] opens a chart of the shown game.
         if let Ok(spec) = std::env::var("ROVIBE_STATS_CHART") {
             let p = page.clone();
@@ -407,9 +458,13 @@ impl StatsPage {
             self.body.remove(&c);
         }
         self.live_box.replace(None);
-        match self.selected() {
-            Some(g) => self.show_game(&g),
-            None => self.show_overview(),
+        let feedback = self.feedback_view.get();
+        self.instrument_btn.set_visible(!feedback);
+        self.annotate_btn.set_visible(!feedback);
+        match (self.selected(), feedback) {
+            (g, true) => self.show_feedback(g.as_ref()),
+            (Some(g), false) => self.show_game(&g),
+            (None, false) => self.show_overview(),
         }
     }
 
@@ -731,6 +786,7 @@ impl StatsPage {
                 .set(now() + if error.is_some() { 60 } else { every });
             me.live_error.replace(error);
             me.refresh_live();
+            me.feedback_arrived();
         });
     }
 
@@ -1758,7 +1814,7 @@ impl StatsPage {
                 tr!("Not set: the Stats page cannot read what your games record"),
                 tr!(
                     "API systems memory-store (queue: dequeue, discard; sorted map: write) and universe-datastores \
-                 (objects: list, read, delete), on your experiences."
+                 (objects: list, read, delete; and create, update to reply to players' feedback), on your experiences."
                 ),
             ),
             (

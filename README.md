@@ -26,6 +26,9 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
   every number opens its chart over 24 hours to 90 days against the period before, with annotations; and a Stats
   module added to every game (kept up to date by RoVibe) so that its agents can measure its onboarding funnel,
   events and economy. Roblox's own analytics stay on the Creator Hub.
+- **Players' feedback** — bug reports and suggestions sent from the game, read in RoVibe and answered with an
+  optional reward; agents can summarise, sort and answer them for you, so you never have to read players' words
+  yourself ([`docs/FEEDBACK.md`](docs/FEEDBACK.md)).
 - **Publishing stays human** — agents can only upload *Saved* versions that players never see.
   Publishing to players is a deliberate, confirmed action in the UI.
 - **Nothing is overwritten silently** — the world file is each game's only source; before any upload RoVibe
@@ -147,11 +150,12 @@ rovibe live chart --game my-game --metric d30 --range 90d   # one number over ti
 rovibe stats annotate --game my-game --kind update --text "New map"
 rovibe stats instrument --game my-game             # add the Stats and Live modules (funnels, events, economy)
 rovibe live watch --game my-game                   # real-time numbers in the terminal (the window reads them too)
+rovibe feedback list --game my-game --summaries    # players' feedback, as agents summarised it
 ```
 
 See [`docs/ADD_GAME.md`](docs/ADD_GAME.md), [`docs/STUDIO.md`](docs/STUDIO.md), [`docs/ASSETS.md`](docs/ASSETS.md),
 [`docs/GATEWAY.md`](docs/GATEWAY.md), [`docs/ADD_AGENT.md`](docs/ADD_AGENT.md), [`docs/MEMORY.md`](docs/MEMORY.md),
-[`docs/STATS.md`](docs/STATS.md), [`docs/LIVE.md`](docs/LIVE.md), [`docs/INSTRUMENT.md`](docs/INSTRUMENT.md) and [`docs/MCP_TOOLS.md`](docs/MCP_TOOLS.md).
+[`docs/STATS.md`](docs/STATS.md), [`docs/LIVE.md`](docs/LIVE.md), [`docs/FEEDBACK.md`](docs/FEEDBACK.md), [`docs/INSTRUMENT.md`](docs/INSTRUMENT.md) and [`docs/MCP_TOOLS.md`](docs/MCP_TOOLS.md).
 
 ## Keyboard
 

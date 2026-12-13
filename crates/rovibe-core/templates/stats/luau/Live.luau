@@ -13,8 +13,8 @@
 -- Nothing is recorded until RoVibe has read this game once, and nothing more once RoVibe has been
 -- away for two weeks (that mark expires). In Studio, nothing is sent: batches are printed.
 --
--- The game's code does not call this module directly: `Stats` (events, funnels, economy, progress)
--- and `LiveAuto` (joins, leaves, server shutdown) do.
+-- The game's code does not call this module directly: `Stats` (events, funnels, economy, progress),
+-- `Feedback` (players' feedback) and `LiveAuto` (joins, leaves, server shutdown) do.
 
 local DataStoreService = game:GetService("DataStoreService")
 local HttpService = game:GetService("HttpService")
@@ -24,7 +24,7 @@ local RunService = game:GetService("RunService")
 
 local Live = {}
 
-Live.VERSION = 1
+Live.VERSION = 2
 Live.NAME = "RoVibeLive" -- queue, sorted map and data store name (RoVibe reads these)
 Live.FLUSH_SECONDS = 10 -- a batch per server this often (also the heartbeat for players online)
 Live.IDLE_FLUSH_SECONDS = 60 -- an empty server only says it is alive this often
@@ -78,7 +78,8 @@ local function now(): number
 end
 
 -- One event: { kind, time, userId, ... }. Kinds: s (session start), e (session end, with its start),
--- c (custom event), o (onboarding step), f (funnel step), $ (economy), p (progression).
+-- c (custom event), o (onboarding step), f (funnel step), $ (economy), p (progression), and from
+-- Feedback: fb (a player's feedback), fr (the rewards replies may give), fd (a reply delivered).
 local function push(event: Event)
 	if mode == "off" and not inStudio then
 		return

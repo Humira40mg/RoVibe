@@ -12,7 +12,7 @@
 
 import { DataStoreService, HttpService, MemoryStoreService, Players, RunService } from "@rbxts/services";
 
-const VERSION = 1;
+const VERSION = 2;
 const NAME = "RoVibeLive"; // queue, sorted map and data store name (RoVibe reads these)
 const FLUSH_SECONDS = 10;
 const IDLE_FLUSH_SECONDS = 60;
@@ -57,7 +57,7 @@ function warnOnce(message: string) {
 
 const now = () => math.floor(DateTime.now().UnixTimestampMillis / 100) / 10;
 
-/** One event: [kind, time, userId, ...]. Kinds: s, e (with its start), c, o, f, $, p (see Live.luau). */
+/** One event: [kind, time, userId, ...]. Kinds: s, e (with its start), c, o, f, $, p, fb, fr, fd (see Live.luau). */
 function push(event: unknown[]) {
 	if (mode === "off" && !inStudio) return;
 	if (events.size() >= MAX_BUFFERED) {
