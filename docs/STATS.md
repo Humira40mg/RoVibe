@@ -44,18 +44,19 @@ Metrics: `online`, `players`, `new`, `sessions`, `playtime`, `session`, `bounce`
 ## The Stats module, kept up to date
 
 The game measures itself through the RoVibe Stats module ([INSTRUMENT.md](INSTRUMENT.md)): `Stats` (the game's
-events, funnels, economy, progression; agents fill its tables) and `Live` / `LiveAuto` (sessions and players
-online, RoVibe's own).
+events, funnels, economy, progression; agents fill its tables), and RoVibe's own `Live` / `LiveAuto` (sessions
+and players online) and `Feedback` (players' feedback, [FEEDBACK.md](FEEDBACK.md)).
 
-`Live` carries a `VERSION`. When RoVibe ships a newer one, the window replaces `Live` and `LiveAuto` in **every
-game's code folder** when it starts (`stats.update_live_module`, on by default) and says so; `Stats`, the agents'
-file, is never touched. The game runs the new module from its next upload or publish. The page tells when the
+`Live` carries a `VERSION` (2 since players' feedback). When RoVibe ships a newer one, the window replaces `Live`,
+`LiveAuto` and `Feedback` in **every game's code folder** when it starts (`stats.update_live_module`, on by
+default) and says so. It also refreshes each game's `rovibe-stats` skill, the agents' guide to the module, whenever
+RoVibe ships a new one. `Stats`, the agents' file, is never touched. The game runs the new module from its next upload or publish. The page tells when the
 published game still runs an older module (its servers report their version) or when the code folder holds an
 older one (with the setting off): **Stats module ✓** updates it.
 
 ```bash
 rovibe stats instrument --game my-game   # add the module (missing files only), update Live, refresh the skill
-rovibe stats update-module               # bring every game's Live up to date
+rovibe stats update-module               # bring every game's Live (and the agents' skill) up to date
 rovibe stats update-module --game my-game
 ```
 

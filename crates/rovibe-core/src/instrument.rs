@@ -257,10 +257,11 @@ pub struct LiveUpdate {
 }
 
 /// Brings a game's `Live` module (and `LiveAuto`, `Feedback`) up to this RoVibe's version, when the game has it
-/// and it is older. `None` when there is nothing to do: no module, or already up to date (a newer one,
-/// from a newer RoVibe, is left alone too).
+/// and it is older, and refreshes the agents' `rovibe-stats` skill (their guide to the module) when it changed.
+/// `None` when there is nothing to do: no module, or all up to date (a newer `Live`, from a newer RoVibe, is
+/// left alone too).
 pub fn update_live(cfg: &Config, game: &Game) -> anyhow::Result<Option<LiveUpdate>> {
-    let Ok((_, _, folder, _, files)) = target(cfg, game) else {
+    let Ok((code, _, folder, _, files)) = target(cfg, game) else {
         return Ok(None);
     };
     let live = folder.join(files[OWNED[0]].0);
@@ -269,17 +270,25 @@ pub fn update_live(cfg: &Config, game: &Game) -> anyhow::Result<Option<LiveUpdat
     };
     let to = live_version(files[OWNED[0]].1).unwrap_or(1);
     let from = live_version(&current);
-    if from.is_some_and(|v| v >= to) {
-        return Ok(None);
-    }
     let mut written = vec![];
-    for i in OWNED {
-        let (name, text) = files[i];
-        let path = folder.join(name);
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
-            crate::util::write_atomic(&path, text.as_bytes())?;
-            written.push(path);
+    if from.is_none_or(|v| v < to) {
+        for i in OWNED {
+            let (name, text) = files[i];
+            let path = folder.join(name);
+            if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
+                crate::util::write_atomic(&path, text.as_bytes())?;
+                written.push(path);
+            }
         }
+    }
+    let skill = code.join(".claude/skills/rovibe-stats/SKILL.md");
+    if std::fs::read_to_string(&skill).ok().as_deref() != Some(SKILL) {
+        std::fs::create_dir_all(skill.parent().unwrap_or(&code))?;
+        crate::util::write_atomic(&skill, SKILL.as_bytes())?;
+        written.push(skill);
+    }
+    if written.is_empty() {
+        return Ok(None);
     }
     Ok(Some(LiveUpdate {
         game: game.slug.clone(),
@@ -417,14 +426,17 @@ mod tests {
         std::fs::write(dir.join("Live.luau"), &old).unwrap();
         std::fs::write(dir.join("LiveAuto.server.luau"), "-- old").unwrap();
         std::fs::write(dir.join("Stats.luau"), "-- edited").unwrap();
-        // A game from before Feedback existed gets it too.
+        // A game from before Feedback existed gets it too, and the agents' skill is refreshed.
         std::fs::remove_file(dir.join("Feedback.luau")).unwrap();
+        let skill = code.join(".claude/skills/rovibe-stats/SKILL.md");
+        std::fs::write(&skill, "old skill").unwrap();
         let (done, failed) = update_live_all(&conn, &cfg);
         assert!(failed.is_empty(), "{failed:?}");
         assert_eq!(done.len(), 1);
         assert_eq!((done[0].from, done[0].to), (Some(0), v));
-        assert_eq!(done[0].written.len(), 3);
+        assert_eq!(done[0].written.len(), 4);
         assert!(dir.join("Feedback.luau").is_file());
+        assert_eq!(std::fs::read_to_string(&skill).unwrap(), SKILL);
         assert_eq!(
             std::fs::read_to_string(dir.join("Live.luau")).unwrap(),
             LUAU_LIVE
@@ -437,9 +449,16 @@ mod tests {
             std::fs::read_to_string(dir.join("Stats.luau")).unwrap(),
             "-- edited"
         );
-        // A newer one (from a newer RoVibe) is left alone.
+        // A newer one (from a newer RoVibe) is left alone; only an outdated skill is refreshed.
         let newer = LUAU_LIVE.replace(&format!("Live.VERSION = {v}"), "Live.VERSION = 99");
         std::fs::write(dir.join("Live.luau"), &newer).unwrap();
         assert!(update_live(&cfg, &g).unwrap().is_none());
+        std::fs::write(&skill, "old skill").unwrap();
+        let u = update_live(&cfg, &g).unwrap().unwrap();
+        assert_eq!(u.written, vec![skill.clone()]);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("Live.luau")).unwrap(),
+            newer
+        );
     }
 }

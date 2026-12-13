@@ -48,7 +48,8 @@ pub enum StatsCmd {
         #[arg(long, default_value = "luau")]
         language: String,
     },
-    /// Bring every game's Live module up to this RoVibe's version (the window does it by itself when
+    /// Bring every game's Live module (with LiveAuto and Feedback) up to this RoVibe's version and
+    /// refresh the agents' rovibe-stats skill (the window does it by itself when
     /// `stats.update_live_module` is on). The game runs it from its next upload or publish.
     UpdateModule {
         /// Only this game.
