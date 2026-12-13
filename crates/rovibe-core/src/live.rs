@@ -208,6 +208,64 @@ impl Client {
     }
 }
 
+impl Client {
+    /// Adds a reply to a player's waiting replies (data store entry `fb-<userId>`, a JSON list the
+    /// Feedback module empties when it hands them over). Read, appended, written back with the read's
+    /// etag (retried when a server changed it meanwhile); created when there is none.
+    pub fn push_reply(&self, universe: i64, user_id: i64, reply: &Value) -> Result<(), ApiError> {
+        let id = format!("fb-{user_id}");
+        let url = self.url(universe, &format!("data-stores/{NAME}/entries/{id}"));
+        let mut attempt = 0;
+        loop {
+            let (mut list, etag) =
+                match send(|| self.agent.get(&url).header("x-api-key", &self.key).call()) {
+                    Ok((_, v)) => {
+                        let list = match decode(&v["value"]) {
+                            Value::Array(a) => a,
+                            _ => vec![],
+                        };
+                        (list, v["etag"].as_str().map(str::to_string))
+                    }
+                    Err(e) if e.status == 404 => (vec![], None),
+                    Err(e) => return Err(e),
+                };
+            // Sent twice (a retry after an answer that was lost): once is enough.
+            if !list.iter().any(|r| r["id"] == reply["id"]) {
+                list.push(reply.clone());
+            }
+            let mut body = json!({ "value": list });
+            if let Some(etag) = &etag {
+                body["etag"] = json!(etag);
+            }
+            let patch = format!("{url}?allowMissing=true");
+            match send(|| {
+                self.agent
+                    .patch(&patch)
+                    .header("x-api-key", &self.key)
+                    .header("Content-Type", "application/json")
+                    .send_json(&body)
+            }) {
+                Ok(_) => return Ok(()),
+                // Changed by a server since it was read (etag): read it again.
+                Err(e) if matches!(e.status, 409 | 412) && attempt < 4 => attempt += 1,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+/// What a refused reply means, in words.
+pub fn explain_reply(e: &ApiError) -> String {
+    match e.status {
+        403 => format!(
+            "the key cannot write replies ({}). On create.roblox.com › Open Cloud › API keys, add to the live \
+             key, under « universe-datastores », Create entry and Update entry for the experience",
+            e.message
+        ),
+        _ => explain(e),
+    }
+}
+
 /// `h-2026120814-s3-p0` → unix time of that UTC hour.
 pub fn record_hour(id: &str) -> Option<i64> {
     let h = id.strip_prefix("h-")?.split('-').next()?;
@@ -318,11 +376,12 @@ pub fn ingest(
     }
     let players = b["p"].as_i64().unwrap_or(0);
     conn.execute(
-        "INSERT INTO live_server (game_id, server, place_id, place_version, first_t, last_t, players)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)
+        "INSERT INTO live_server (game_id, server, place_id, place_version, first_t, last_t, players, module_version)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7)
          ON CONFLICT (game_id, server) DO UPDATE SET
            first_t = MIN(first_t, excluded.first_t),
            place_version = CASE WHEN excluded.last_t >= last_t THEN excluded.place_version ELSE place_version END,
+           module_version = COALESCE(excluded.module_version, module_version),
            players = CASE WHEN excluded.last_t >= last_t THEN excluded.players ELSE players END,
            last_t = MAX(last_t, excluded.last_t)",
         params![
@@ -331,7 +390,8 @@ pub fn ingest(
             b["pl"].as_i64(),
             b["pv"].as_i64(),
             t,
-            players
+            players,
+            b["v"].as_i64()
         ],
     )?;
     conn.execute(
@@ -414,6 +474,11 @@ pub fn ingest(
                 None,
                 None,
             )?,
+            "fb" | "fr" | "fd" => {
+                if !crate::feedback::ingest(conn, game_id, server, kind, et, user, e)? {
+                    continue;
+                }
+            }
             _ => continue,
         }
         stored += 1;
@@ -619,6 +684,18 @@ pub struct PollState {
     pub error: Option<String>,
 }
 
+/// The Live module version the game's newest server runs (`None` before any batch that says).
+pub fn running_module_version(conn: &Connection, game_id: i64) -> anyhow::Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT module_version FROM live_server WHERE game_id = ?1 AND module_version IS NOT NULL
+             ORDER BY last_t DESC LIMIT 1",
+            [game_id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 pub fn poll_state(conn: &Connection, game_id: i64) -> anyhow::Result<Option<PollState>> {
     Ok(conn
         .query_row(
@@ -731,6 +808,9 @@ pub struct Snapshot {
     /// New players of 7 days ago who came back today (so far), and the last full day.
     pub d7_today: Retention,
     pub d7: Retention,
+    /// New players of 30 days ago who came back today (so far), and the last full day.
+    pub d30_today: Retention,
+    pub d30: Retention,
     pub funnels: Vec<Funnel>,
     pub events: Vec<Named>,
     pub economy: Vec<Currency>,
@@ -743,7 +823,7 @@ pub struct Snapshot {
 const SESSION_END: &str =
     "COALESCE(s.end, CASE WHEN v.last_t >= ?2 - ?3 THEN ?2 ELSE MAX(v.last_t, s.start) END)";
 
-fn sessions_cte() -> String {
+pub(crate) fn sessions_cte() -> String {
     format!(
         "WITH ss AS (SELECT s.user_id, s.start, s.end, {SESSION_END} AS fin
                      FROM live_session s LEFT JOIN live_server v ON v.game_id = s.game_id AND v.server = s.server
@@ -948,6 +1028,8 @@ pub struct Period {
     pub d1: Retention,
     /// New players of 8 to 14 days ago (`days` ago and more), back 7 days later.
     pub d7: Retention,
+    /// New players of 31 to `days` + 30 days ago, back 30 days later.
+    pub d30: Retention,
     pub per_day: Vec<DayNumbers>,
     pub funnels: Vec<Funnel>,
     pub events: Vec<Named>,
@@ -977,6 +1059,7 @@ impl Period {
             bounce: self.total.bounce(),
             d1: self.d1.clone(),
             d7: self.d7.clone(),
+            d30: self.d30.clone(),
             ..Default::default()
         }
     }
@@ -1030,11 +1113,16 @@ pub fn period(conn: &Connection, game_id: i64, now: i64, days: u32) -> anyhow::R
     // Retention over full days only: cohorts whose next day (or 7th day) is over and in the period.
     let mut d1 = Retention::default();
     let mut d7 = Retention::default();
+    let mut d30 = Retention::default();
     for n in 1..=days as i64 {
         let back = day(n);
         let back_end = day(n - 1);
         d1 = add(&d1, &retention(conn, game_id, day(n + 1), back, back_end)?);
         d7 = add(&d7, &retention(conn, game_id, day(n + 7), back, back_end)?);
+        d30 = add(
+            &d30,
+            &retention(conn, game_id, day(n + 30), back, back_end)?,
+        );
     }
     let (funnels, events, economy) = activity(conn, game_id, from, now + 1)?;
     let dropped: i64 = conn.query_row(
@@ -1052,6 +1140,7 @@ pub fn period(conn: &Connection, game_id: i64, now: i64, days: u32) -> anyhow::R
         peak_online: per_day.iter().map(|d| d.peak_online).max().unwrap_or(0),
         d1,
         d7,
+        d30,
         per_day,
         funnels,
         events,
@@ -1110,6 +1199,8 @@ pub fn snapshot(conn: &Connection, game_id: i64, now: i64) -> anyhow::Result<Sna
     let d1 = retention(conn, game_id, day(2), yesterday, today)?;
     let d7_today = retention(conn, game_id, day(7), today, now)?;
     let d7 = retention(conn, game_id, day(8), yesterday, today)?;
+    let d30_today = retention(conn, game_id, day(30), today, now)?;
+    let d30 = retention(conn, game_id, day(31), yesterday, today)?;
 
     let (funnels, events, economy) = activity(conn, game_id, today, now + 1)?;
     let dropped_today: i64 = conn.query_row(
@@ -1137,6 +1228,8 @@ pub fn snapshot(conn: &Connection, game_id: i64, now: i64) -> anyhow::Result<Sna
         d1,
         d7_today,
         d7,
+        d30_today,
+        d30,
         funnels,
         events,
         economy,
@@ -1230,6 +1323,27 @@ const D7_PCT: Bands = Bands {
     limits: [0.5, 1.0, 2.0, 4.0],
     lower_is_better: false,
 };
+/// D30: median about 0.5 %, top 1 % about 4.7 % (same report); the limits between are an estimate
+/// following D7's spread.
+const D30_PCT: Bands = Bands {
+    limits: [0.15, 0.3, 0.7, 1.5],
+    lower_is_better: false,
+};
+
+/// The limits between the grades of a graded number (`session`, `playtime`: minutes; `bounce`, `d1`,
+/// `d7`, `d30`: percent), worst to best, and whether lower is better.
+pub fn grade_limits(key: &str) -> Option<([f64; 4], bool)> {
+    let b = match key {
+        "session" => &SESSION_MIN,
+        "playtime" => &PLAYTIME_MIN,
+        "bounce" => &BOUNCE_PCT,
+        "d1" => &D1_PCT,
+        "d7" => &D7_PCT,
+        "d30" => &D30_PCT,
+        _ => return None,
+    };
+    Some((b.limits, b.lower_is_better))
+}
 
 impl Bands {
     fn grade(&self, v: f64) -> Grade {
@@ -1252,7 +1366,7 @@ impl Bands {
 /// One graded number of the Live section.
 #[derive(Debug, Clone, Serialize)]
 pub struct Graded {
-    /// `session`, `playtime`, `bounce`, `d1`, `d7`.
+    /// `session`, `playtime`, `bounce`, `d1`, `d7`, `d30`.
     pub key: &'static str,
     /// None when too few players to judge yet.
     pub grade: Option<Grade>,
@@ -1310,6 +1424,7 @@ pub fn grades_over(s: &Snapshot, days: Option<u32>) -> Vec<Graded> {
     for (key, b, full, today, label) in [
         ("d1", &D1_PCT, &s.d1, &s.d1_today, "D1"),
         ("d7", &D7_PCT, &s.d7, &s.d7_today, "D7"),
+        ("d30", &D30_PCT, &s.d30, &s.d30_today, "D30"),
     ] {
         let (r, when) = if days.is_some() {
             (full, "cohorts of the period")
@@ -1407,6 +1522,11 @@ pub fn summary(conn: &Connection, game_id: i64, name: &str, now: i64) -> anyhow:
         "- D7: {} back today; last full day {}\n",
         retention_text(&s.d7_today),
         retention_text(&s.d7)
+    ));
+    out.push_str(&format!(
+        "- D30: {} back today; last full day {}\n",
+        retention_text(&s.d30_today),
+        retention_text(&s.d30)
     ));
     for f in &s.funnels {
         let first = f.steps.first().map(|x| x.count).unwrap_or(0).max(1) as f64;
@@ -1513,6 +1633,11 @@ pub fn period_summary(
         p.days + 7,
         retention_text(&p.d7)
     ));
+    out.push_str(&format!(
+        "- D30 (new players of 31 to {} days ago, back 30 days later): {}\n",
+        p.days + 30,
+        retention_text(&p.d30)
+    ));
     let graded: Vec<String> = grades_over(&p.as_snapshot(), Some(p.days))
         .iter()
         .filter_map(|g| {
@@ -1600,8 +1725,9 @@ pub fn analysis_task(days: u32, language: &str) -> String {
     format!(
         "Analyse this game's stats and find how to improve them. The user is new to game design: be concrete \
          and simple, and answer in {language}.\n\
-         1. Read the numbers: live_summary with days={days} (one line per day) and without days (today), then \
-         stats_summary (Roblox's own daily analytics, a day late; it may be empty).\n\
+         1. Read the numbers: live_summary with days={days} (one line per day) and without days (today). \
+         Roblox's own analytics are on the Creator Hub (create.roblox.com › the experience › Analytics) if the \
+         user wants to compare.\n\
          2. Read the game's design documents (docs/, GDD.md) and, where it helps, its code, to know what players \
          actually do.\n\
          3. Explain what the numbers say, and which of them hold the game back most in Roblox's recommendations \

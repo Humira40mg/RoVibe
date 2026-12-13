@@ -29,7 +29,7 @@ pub enum LiveCmd {
         #[arg(long)]
         every: Option<u32>,
     },
-    /// Today's live numbers of a game: players online, sessions, new players, bounce, D1/D7,
+    /// Today's live numbers of a game: players online, sessions, new players, bounce, D1/D7/D30,
     /// funnels, events, economy.
     Show {
         #[arg(long)]
@@ -38,6 +38,19 @@ pub enum LiveCmd {
         /// line per day.
         #[arg(long)]
         days: Option<u32>,
+    },
+    /// One number over time, as the Stats page charts it: hour by hour or day by day, with the stretch
+    /// before it to compare.
+    Chart {
+        #[arg(long)]
+        game: String,
+        /// online, players, new, sessions, playtime, session, bounce, d1, d7, d30, event:<name>,
+        /// earned:<currency>, spent:<currency>, funnel:<name>.
+        #[arg(long)]
+        metric: String,
+        /// 24h, 7d, 30d, 90d or all.
+        #[arg(long, default_value = "30d")]
+        range: String,
     },
     /// Players online, per bucket.
     Online {
@@ -173,6 +186,56 @@ pub fn live_cmd(c: LiveCmd, json: bool) -> anyhow::Result<()> {
                         println!("Last read failed: {e}");
                     }
                 }
+            }
+        }
+        LiveCmd::Chart {
+            game,
+            metric,
+            range,
+        } => {
+            use rovibe_core::live_chart::{self, Metric, Range, Unit};
+            let g = games::get(&ctx.db, &game)?;
+            let m = Metric::parse(&metric).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "unknown metric « {metric} »: online, players, new, sessions, playtime, session, bounce, \
+                     d1, d7, d30, event:<name>, earned:<currency>, spent:<currency>, funnel:<name>"
+                )
+            })?;
+            let r = Range::parse(&range).ok_or_else(|| {
+                anyhow::anyhow!("unknown range « {range} »: 24h, 7d, 30d, 90d or all")
+            })?;
+            let c = live_chart::chart(&ctx.db, g.id, &m, r, now())?;
+            if json {
+                return print_json(&c);
+            }
+            let show = |v: Option<f64>| match (v, c.unit) {
+                (None, _) => "—".to_string(),
+                (Some(v), Unit::Seconds) => live::duration(Some(v)),
+                (Some(v), Unit::Rate) => format!("{:.1} %", v * 100.0),
+                (Some(v), _) => format!("{v:.0}"),
+            };
+            println!(
+                "{} of « {} », {} ({}): {}",
+                m.key(),
+                g.name,
+                c.range.key(),
+                if c.hourly { "by hour" } else { "by day" },
+                show(c.total)
+            );
+            if let Some(d) = c.change() {
+                println!(
+                    "  {} the stretch before ({}){}",
+                    if d >= 0.0 { "up on" } else { "down on" },
+                    show(c.previous_total),
+                    if c.unit == Unit::Rate {
+                        format!(", {d:+.1} points")
+                    } else {
+                        format!(", {d:+.0} %")
+                    }
+                );
+            }
+            for b in &c.buckets {
+                println!("{}  {}", crate::fmt_time(b.start), show(b.value));
             }
         }
         LiveCmd::Online {

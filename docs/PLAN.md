@@ -554,6 +554,11 @@ tooltip. Annotations (publish, ad campaign, thumbnail change…) are vertical ma
 big tiles with 7-day and 28-day deltas, Cairo line charts with hover details, a one-sentence tooltip per indicator;
 an overview screen compares all games. MCP `stats_summary(game)` returns ~10 lines of text.
 
+> **Since December 2026** the Stats page shows only RoVibe's live stats ([LIVE.md](LIVE.md)): the Open Cloud
+> analytics read-back above (fetch, daily timer, `stats_summary`) was removed, Roblox's own numbers being on the
+> Creator Hub. Every live number opens a chart over 24 h to 90 days against the period before, D30 retention was
+> added, and RoVibe keeps each game's Live module up to date ([STATS.md](STATS.md)).
+
 API keys: one per purpose, never in the repo, the config or the DB (Secret Service through `secret-tool` when
 available, otherwise a `0600` file in RoVibe's data folder) — `analytics` (`universe.analytics:read`), `agent-save`
 (`universe-places:write`, also used by the publish dialog, see §8).

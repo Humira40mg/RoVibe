@@ -21,10 +21,14 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 - **Game design interview** — no game design document yet? Answer guided questions (typed or dictated) with an AI
   game designer that proposes options, flags vague or incoherent answers with better ones, and writes a complete
   document for the game's agents ([`docs/GDD.md`](docs/GDD.md)).
-- **Game stats** — your own history of Roblox Open Cloud analytics (Home bounce rate, D1/D7/D30 retention,
-  playtime, revenue, traffic sources) with annotated charts, **live stats** computed by RoVibe from what the
-  games send (players online, sessions, new players, bounce, D1/D7, funnels, seconds behind instead of a day),
-  and a Stats module added to every game so that its agents can measure its onboarding funnel, events and economy.
+- **Game stats** — **live stats** computed by RoVibe from what the games send (players online, sessions, new
+  players, playtime, bounce, D1/D7/D30 retention, funnels, events, economy; seconds behind instead of a day), where
+  every number opens its chart over 24 hours to 90 days against the period before, with annotations; and a Stats
+  module added to every game (kept up to date by RoVibe) so that its agents can measure its onboarding funnel,
+  events and economy. Roblox's own analytics stay on the Creator Hub.
+- **Players' feedback** — bug reports and suggestions sent from the game, read in RoVibe and answered with an
+  optional reward; agents can summarise, sort and answer them for you, so you never have to read players' words
+  yourself ([`docs/FEEDBACK.md`](docs/FEEDBACK.md)).
 - **Publishing stays human** — agents can only upload *Saved* versions that players never see.
   Publishing to players is a deliberate, confirmed action in the UI.
 - **Nothing is overwritten silently** — the world file is each game's only source; before any upload RoVibe
@@ -62,9 +66,10 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 - game memory: a Markdown vault (Obsidian-compatible) indexed in SQLite with full-text search, links and backlinks,
   a module map of each game's code, MCP tools for agents, a briefing at the start of each agent session, and a
   Memory page with a graph of each note's neighbourhood;
-- stats: daily Open Cloud analytics kept in SQLite (fetched by the window, `rovibe stats fetch` or a daily timer),
-  API keys in the desktop keyring, a Stats page with tiles, annotated charts, funnels and a comparison of all games,
-  the `stats_summary` tool for agents, and the RoVibe Stats module (Luau or roblox-ts) with its agent skill;
+- stats: live numbers read through Open Cloud (MemoryStore queue and a data store record the games keep), API keys
+  in the desktop keyring, a Stats page with graded tiles, charts over time for every number, funnels and a comparison
+  of all games, the `live_summary` tool for agents, and the RoVibe Stats module (Luau or roblox-ts) with its agent
+  skill, whose Live part RoVibe updates in every game;
 - the window in English, French, Spanish, Brazilian Portuguese or German (menu › Settings, English by default;
   [`docs/LANGUAGES.md`](docs/LANGUAGES.md));
 - a shared headless Blender: agents model and render in their own scene and see the images, a Blender page in the
@@ -140,17 +145,17 @@ rovibe memory scan --game my-game                  # one note per script module,
 rovibe memory search daily reward                  # systems, decisions, lessons of every game
 rovibe memory write "Daily Rewards" --game my-game --kind system --body "7-day streak, DataStore Rewards…"
 
-rovibe stats key set                               # paste an Open Cloud key with universe.analytics:read
-rovibe stats fetch --all                           # history of every game with a universe id
-rovibe stats timer install                         # …and every day after that
+rovibe stats key set live                          # paste an Open Cloud key for live stats (docs/LIVE.md)
+rovibe live chart --game my-game --metric d30 --range 90d   # one number over time
 rovibe stats annotate --game my-game --kind update --text "New map"
 rovibe stats instrument --game my-game             # add the Stats and Live modules (funnels, events, economy)
 rovibe live watch --game my-game                   # real-time numbers in the terminal (the window reads them too)
+rovibe feedback list --game my-game --summaries    # players' feedback, as agents summarised it
 ```
 
 See [`docs/ADD_GAME.md`](docs/ADD_GAME.md), [`docs/STUDIO.md`](docs/STUDIO.md), [`docs/ASSETS.md`](docs/ASSETS.md),
 [`docs/GATEWAY.md`](docs/GATEWAY.md), [`docs/ADD_AGENT.md`](docs/ADD_AGENT.md), [`docs/MEMORY.md`](docs/MEMORY.md),
-[`docs/STATS.md`](docs/STATS.md), [`docs/LIVE.md`](docs/LIVE.md), [`docs/INSTRUMENT.md`](docs/INSTRUMENT.md) and [`docs/MCP_TOOLS.md`](docs/MCP_TOOLS.md).
+[`docs/STATS.md`](docs/STATS.md), [`docs/LIVE.md`](docs/LIVE.md), [`docs/FEEDBACK.md`](docs/FEEDBACK.md), [`docs/INSTRUMENT.md`](docs/INSTRUMENT.md) and [`docs/MCP_TOOLS.md`](docs/MCP_TOOLS.md).
 
 ## Keyboard
 

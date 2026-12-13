@@ -547,7 +547,7 @@ impl App {
         if let Ok(n) = std::env::var("ROVIBE_MEMORY_NOTE") {
             a.memory.open_note(&n);
         }
-        a.stats.maybe_auto_fetch();
+        a.stats.update_modules();
         crate::blender_page::autostart(&a.ctx);
         // The Discord bot runs while the window is open (docs/DISCORD.md).
         crate::discord::start_if_enabled(&a.ctx);

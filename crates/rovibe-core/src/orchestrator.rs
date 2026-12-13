@@ -37,8 +37,8 @@ pub const READ_ONLY: [&str; 9] = [
     "memory_search",
     "memory_read",
     "memory_related",
-    "stats_summary",
     "live_summary",
+    "feedback_list",
     "assets_search",
 ];
 

@@ -1,52 +1,18 @@
-//! `rovibe stats …`: Roblox analytics history (plan §7), annotations, the instrumentation template.
+//! `rovibe stats …`: the Stats module in each game (instrumentation template, Live module updates),
+//! annotations drawn on the live charts, API keys. The numbers themselves: `rovibe live …`.
 
 use std::io::{BufRead, IsTerminal, Write};
 
 use clap::Subcommand;
-use rovibe_core::stats::{self, DEFS};
+use rovibe_core::stats;
 use rovibe_core::util::{display_path, now};
 use rovibe_core::{Ctx, games, instrument, journal, secrets};
 use serde_json::json;
 
-use crate::{fmt_time, print_json};
+use crate::print_json;
 
 #[derive(Subcommand)]
 pub enum StatsCmd {
-    /// Fetch the last days of analytics from Roblox Open Cloud (needs the `analytics` key).
-    Fetch {
-        #[arg(long, required_unless_present = "all")]
-        game: Option<String>,
-        #[arg(long)]
-        all: bool,
-        /// Days to (re)fetch, default from the config (35).
-        #[arg(long)]
-        days: Option<u32>,
-        /// Only these series (keys from `rovibe stats metrics`), comma-separated.
-        #[arg(long, value_delimiter = ',')]
-        only: Option<Vec<String>>,
-    },
-    /// The dashboard of a game: latest values, 7- and 28-day averages and changes.
-    Show {
-        #[arg(long)]
-        game: String,
-    },
-    /// The stored days of one series.
-    Series {
-        #[arg(long)]
-        game: String,
-        /// A key from `rovibe stats metrics` (dau, d1, events…).
-        #[arg(long)]
-        metric: String,
-        #[arg(long, default_value_t = 28)]
-        days: u32,
-    },
-    /// The short text agents get from `stats_summary`.
-    Summary {
-        #[arg(long)]
-        game: String,
-    },
-    /// The series RoVibe keeps, with their Roblox metric names.
-    Metrics,
     /// Mark a day on the charts (a publish, an update, an ad campaign, a new thumbnail).
     Annotate {
         #[arg(long)]
@@ -82,10 +48,17 @@ pub enum StatsCmd {
         #[arg(long, default_value = "luau")]
         language: String,
     },
+    /// Bring every game's Live module up to this RoVibe's version (the window does it by itself when
+    /// `stats.update_live_module` is on). The game runs it from its next upload or publish.
+    UpdateModule {
+        /// Only this game.
+        #[arg(long)]
+        game: Option<String>,
+    },
     /// API keys: set (read from stdin, never from the command line), show, rm.
     #[command(subcommand)]
     Key(KeyCmd),
-    /// A daily systemd user timer running `rovibe stats fetch --all`.
+    /// The old daily timer that fetched Roblox's analytics (no longer used): status, remove.
     #[command(subcommand)]
     Timer(TimerCmd),
 }
@@ -107,12 +80,6 @@ pub enum KeyCmd {
 
 #[derive(Subcommand)]
 pub enum TimerCmd {
-    /// Write and start `rovibe-stats.timer` (daily, catches up after the computer was off).
-    Install {
-        /// Print the unit files only.
-        #[arg(long)]
-        print: bool,
-    },
     Remove,
     Status,
 }
@@ -153,211 +120,9 @@ fn today() -> String {
         .unwrap_or_else(|| stats::day_of(now()))
 }
 
-fn fetch_one(
-    ctx: &Ctx,
-    client: &stats::Client,
-    g: &games::Game,
-    days: u32,
-    only: Option<&[&str]>,
-) -> anyhow::Result<stats::FetchReport> {
-    let r = stats::fetch(&ctx.db, client, g, &today(), days, only)?;
-    journal::log(
-        &ctx.db,
-        "user",
-        Some(g.id),
-        "stats.fetch",
-        &json!({ "points": r.points, "errors": r.errors }),
-    )?;
-    Ok(r)
-}
-
 pub fn stats_cmd(c: StatsCmd, json: bool) -> anyhow::Result<()> {
     let ctx = Ctx::open()?;
     match c {
-        StatsCmd::Fetch {
-            game,
-            all,
-            days,
-            only,
-        } => {
-            let key = secrets::get(&ctx.paths, "analytics")?
-                .map(|k| k.0)
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "no analytics key: create one on create.roblox.com (Open Cloud › API keys, \
-                         universe.analytics:read on your experiences), then rovibe stats key set"
-                    )
-                })?;
-            let client = stats::Client::new(&key);
-            let days = days.unwrap_or(ctx.config.stats.fetch_days);
-            let only: Option<Vec<&str>> = only
-                .as_ref()
-                .map(|o| o.iter().map(String::as_str).collect());
-            if let Some(o) = &only {
-                for k in o {
-                    anyhow::ensure!(
-                        stats::def(k).is_some(),
-                        "unknown series « {k} » (rovibe stats metrics)"
-                    );
-                }
-            }
-            let list: Vec<games::Game> = if all {
-                games::list(&ctx.db, None)?
-                    .into_iter()
-                    .filter(|g| g.universe_id.is_some())
-                    .collect()
-            } else {
-                vec![games::get(&ctx.db, game.as_deref().unwrap_or_default())?]
-            };
-            let mut out = vec![];
-            for g in &list {
-                match fetch_one(&ctx, &client, g, days, only.as_deref()) {
-                    Ok(r) => out.push(json!(r)),
-                    Err(e) if all => out.push(json!({ "game": g.slug, "error": format!("{e:#}") })),
-                    Err(e) => return Err(e),
-                }
-            }
-            if json {
-                return print_json(&out);
-            }
-            if out.is_empty() {
-                println!("no game has a universe id (rovibe game edit <game> --universe <id>)");
-            }
-            for r in out {
-                let g = r["game"].as_str().unwrap_or("");
-                if let Some(e) = r["error"].as_str() {
-                    println!("{g:<20} {e}");
-                    continue;
-                }
-                println!(
-                    "{g:<20} {} values, {} → {}",
-                    r["points"],
-                    r["from"].as_str().unwrap_or(""),
-                    r["to"].as_str().unwrap_or("")
-                );
-                for (k, e) in r["errors"].as_object().into_iter().flatten() {
-                    println!("  {k}: {}", e.as_str().unwrap_or(""));
-                }
-            }
-            Ok(())
-        }
-        StatsCmd::Show { game } => {
-            let g = games::get(&ctx.db, &game)?;
-            let tiles = stats::tiles(&ctx.db, g.id, &today())?;
-            let last = stats::last_fetch(&ctx.db, g.id)?;
-            if json {
-                return print_json(&json!({ "game": g.slug, "last_fetch": last, "tiles": tiles }));
-            }
-            match &last {
-                Some(f) => println!("{} — fetched {}", g.name, fmt_time(f.at)),
-                None => println!(
-                    "{} — never fetched (rovibe stats fetch --game {})",
-                    g.name, g.slug
-                ),
-            }
-            for t in &tiles {
-                let v = |x: Option<f64>| {
-                    x.map(|x| stats::format_value(t.unit, x, t.fractions))
-                        .unwrap_or_else(|| "–".into())
-                };
-                let pct = |x: Option<f64>| x.map(|x| format!("{x:+.0} %")).unwrap_or_default();
-                let last = t
-                    .last
-                    .as_ref()
-                    .map(|p| {
-                        format!(
-                            "{} {}{}",
-                            p.day,
-                            v(p.value),
-                            p.status
-                                .as_deref()
-                                .map(|s| format!(" ({s})"))
-                                .unwrap_or_default()
-                        )
-                    })
-                    .unwrap_or_else(|| "no data".into());
-                println!(
-                    "  {:<20} 7 days {:>10} {:>6}   28 days {:>10} {:>6}   last {last}",
-                    t.label,
-                    v(t.avg7),
-                    pct(t.delta7),
-                    v(t.avg28),
-                    pct(t.delta28)
-                );
-            }
-            if let Some(f) = last {
-                for (k, e) in f.errors {
-                    println!("  ! {k}: {e}");
-                }
-            }
-            Ok(())
-        }
-        StatsCmd::Series { game, metric, days } => {
-            let g = games::get(&ctx.db, &game)?;
-            let d = stats::def(&metric).ok_or_else(|| {
-                anyhow::anyhow!("unknown series « {metric} » (rovibe stats metrics)")
-            })?;
-            let s = stats::series(
-                &ctx.db,
-                g.id,
-                d,
-                &stats::add_days(&today(), -(days as i64))?,
-            )?;
-            if json {
-                return print_json(&s);
-            }
-            for x in &s {
-                if !x.breakdown.is_empty() {
-                    println!("{}", x.breakdown);
-                }
-                let fr = stats::rates_are_fractions(&x.points);
-                for p in &x.points {
-                    println!(
-                        "  {} {:>12}{}",
-                        p.day,
-                        p.value
-                            .map(|v| stats::format_value(d.unit, v, fr))
-                            .unwrap_or_else(|| "–".into()),
-                        p.status
-                            .as_deref()
-                            .map(|s| format!("  {s}"))
-                            .unwrap_or_default()
-                    );
-                }
-            }
-            if s.is_empty() {
-                println!("no value stored");
-            }
-            Ok(())
-        }
-        StatsCmd::Summary { game } => {
-            let g = games::get(&ctx.db, &game)?;
-            let s = stats::summary(&ctx.db, &ctx.config, &g, &today())?;
-            if json {
-                return print_json(&json!({ "summary": s }));
-            }
-            println!("{s}");
-            Ok(())
-        }
-        StatsCmd::Metrics => {
-            if json {
-                return print_json(&DEFS);
-            }
-            for d in DEFS {
-                println!(
-                    "{:<13} {:<30} {}{}",
-                    d.key,
-                    d.metric,
-                    d.label,
-                    if d.breakdown.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" (by {})", d.breakdown.join(", "))
-                    }
-                );
-            }
-            Ok(())
-        }
         StatsCmd::Annotate {
             game,
             day,
@@ -436,15 +201,26 @@ pub fn stats_cmd(c: StatsCmd, json: bool) -> anyhow::Result<()> {
             }
             let g = games::get(&ctx.db, game.as_deref().unwrap_or_default())?;
             let r = instrument::install(&ctx.db, &ctx.config, &g)?;
+            // RoVibe's own Live module, brought up to date when it is older.
+            let live = instrument::update_live(&ctx.config, &g)?;
             journal::log(
                 &ctx.db,
                 "user",
                 Some(g.id),
                 "stats.instrument",
-                &json!({ "module": r.module, "written": r.written }),
+                &json!({ "module": r.module, "written": r.written, "live_updated": live }),
             )?;
             if json {
-                return print_json(&r);
+                let mut v = serde_json::to_value(&r)?;
+                v["live_updated"] = serde_json::to_value(&live)?;
+                return print_json(&v);
+            }
+            if let Some(u) = &live {
+                println!(
+                    "Live module v{} → v{} (live from the next upload or publish)",
+                    u.from.map_or("?".into(), |v| v.to_string()),
+                    u.to
+                );
             }
             println!(
                 "{} ({}) → {}",
@@ -460,6 +236,53 @@ pub fn stats_cmd(c: StatsCmd, json: bool) -> anyhow::Result<()> {
             }
             if let Some(n) = &r.note {
                 println!("  memory note {n}");
+            }
+            Ok(())
+        }
+        StatsCmd::UpdateModule { game } => {
+            let (done, failed) = match game {
+                Some(slug) => {
+                    let g = games::get(&ctx.db, &slug)?;
+                    match instrument::update_live(&ctx.config, &g)? {
+                        Some(u) => {
+                            journal::log(
+                                &ctx.db,
+                                "user",
+                                Some(g.id),
+                                "stats.live_module_updated",
+                                &json!({"from": u.from, "to": u.to, "folder": u.folder}),
+                            )?;
+                            (vec![u], vec![])
+                        }
+                        None => (vec![], vec![]),
+                    }
+                }
+                None => instrument::update_live_all(&ctx.db, &ctx.config),
+            };
+            if json {
+                return print_json(&json!({
+                    "version": instrument::template_live_version(),
+                    "updated": done,
+                    "failed": failed,
+                }));
+            }
+            for u in &done {
+                println!(
+                    "{}: Live module v{} → v{} in {} (live from the next upload or publish)",
+                    u.game,
+                    u.from.map_or("?".into(), |v| v.to_string()),
+                    u.to,
+                    display_path(&u.folder)
+                );
+            }
+            for (g, e) in &failed {
+                println!("{g}: {e}");
+            }
+            if done.is_empty() && failed.is_empty() {
+                println!(
+                    "every game's Live module is up to date (v{})",
+                    instrument::template_live_version()
+                );
             }
             Ok(())
         }
@@ -544,17 +367,17 @@ fn key_cmd(ctx: &Ctx, k: KeyCmd, json: bool) -> anyhow::Result<()> {
     }
 }
 
+/// The daily timer earlier versions installed to fetch Roblox's analytics; kept only to remove it.
 const STATS_TIMER: crate::daily_timer::Daily = crate::daily_timer::Daily {
     unit: "rovibe-stats",
-    what: "fetch the games' Roblox analytics",
-    args: "stats fetch --all",
+    what: "fetch the games' Roblox analytics (no longer used: remove it)",
+    args: "stats timer remove",
     journal: "stats.timer_install",
-    hint: "rovibe stats timer install",
+    hint: "rovibe stats timer remove",
 };
 
-fn timer_cmd(ctx: &Ctx, t: TimerCmd, json: bool) -> anyhow::Result<()> {
+fn timer_cmd(_ctx: &Ctx, t: TimerCmd, json: bool) -> anyhow::Result<()> {
     match t {
-        TimerCmd::Install { print } => STATS_TIMER.install(ctx, print, json),
         TimerCmd::Remove => STATS_TIMER.remove(json),
         TimerCmd::Status => STATS_TIMER.status(json),
     }

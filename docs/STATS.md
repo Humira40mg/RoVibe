@@ -1,101 +1,65 @@
 # Game stats
 
-RoVibe keeps your own history of each game's Roblox analytics and shows it on the **Stats** page (Ctrl+4):
-daily players, Home bounce and play-through, D1/D7/D30 retention, playtime, session length, revenue, traffic
-sources, and the game's own events, economy and funnels. Days are annotated with what happened (a publish, an
-update, an ad campaign, a new thumbnail) so the effect of a change can be read on the chart.
+The **Stats** page (Ctrl+4) shows each game's **live numbers**, computed by RoVibe from what the game's Live module
+records ([LIVE.md](LIVE.md)): players online, players and new players, sessions, playtime per player, session
+length, bounce, D1/D7/D30 retention, the funnels, the game's own events and its currencies. Roblox's own analytics
+(Home impressions, traffic sources, revenue…) are on the Creator Hub (create.roblox.com › the experience ›
+Analytics): RoVibe no longer copies them.
 
-The numbers come from the [Open Cloud Analytics Query API](https://create.roblox.com/docs/cloud/guides/analytics),
-read-only, and arrive a day late. Above them, the **Live** section shows RoVibe's own real-time numbers (players
-online, sessions, new players, bounce, D1/D7, today's funnels), computed from what the game sends: see
-[LIVE.md](LIVE.md).
+## The page
 
-## 1. An API key
+- **A game** (the sidebar selection follows): its Live section, **Today** or **7 days**.
+  - Tiles: players online, players, playtime per player, session length, bounce, D1, D7 and D30. The per-player
+    numbers are coloured by how they compare with other Roblox games for Roblox's recommendations (hover a tile
+    for the basis).
+  - Players online (the last hour, or each hour of the last 7 days), one row per day (7 days), the **funnels**
+    (one card each: a bar per step narrowing like a funnel, the share of step 1, the loss from the step before,
+    and the biggest loss marked in red), the **events** (count, with a bar) and the **currencies** (earned,
+    spent).
+  - **Every number opens its chart**: the tiles, the players-online line, the day table's column headers, each
+    funnel, each event, earned and spent. The chart shows **24 h** (hour by hour; players online every 15 min),
+    **7 days**, **30 days**, **90 days** or **All** (day by day; players online hour by hour over 7 days), with
+    the stretch just before as a dashed line and the change against it, the « good » level for Roblox's
+    recommendations (dotted green, for graded numbers), and the annotations (publishes, updates…). Hover a point
+    for its value, its sample (returned / cohort, players, sessions), the value before and the annotations of
+    that day.
+  - Retention charts plot each day's new players at their first day: the D30 point of 1 December is the share of
+    the players new that day who played again on 31 December, shown once 31 December is over.
+- **All games**: every game side by side (online now, players today and over 7 days, playtime, session, bounce,
+  D1, D7, D30); click a game to open it.
+- **Ask an agent to analyse…** starts an agent that reads the live numbers (7 days and today) and the game's
+  design documents, and proposes the improvements that should move Roblox's recommendations most. It changes
+  nothing until you choose.
 
-On [create.roblox.com](https://create.roblox.com) › **Open Cloud** › **API keys** › **Create API key**:
-
-- Create it from your **own account**, even when the experiences belong to a group you are in: group keys do not
-  offer analytics.
-- **Access permissions**: add the **universe-analytics** API system, select the experiences RoVibe may read, and
-  tick the **read** operation (`universe.analytics:read`). A key saved without a system has no permission at all:
-  RoVibe asks Roblox what the key allows and says so when a fetch is refused.
-- **Security**: restrict the key to your IP if you like; give it an expiration date if your policy wants one.
-
-Then give it to RoVibe, either in the window (menu › **API keys…**, or **Add the key…** on the Stats page) or on the
-command line:
-
-```bash
-rovibe stats key set            # paste the key; it is read from stdin and not echoed
-rovibe stats key show           # where it is kept, masked (abcd…wxyz)
-rovibe stats key rm
-```
-
-The key is stored in the desktop keyring (Secret Service, through `secret-tool`) when there is one, otherwise in
-`~/.local/share/rovibe/keys/analytics` with mode 600. It is never written to the config, the database, the
-journal or a log. `ROVIBE_KEY_ANALYTICS` in the environment overrides both (for scripts).
-
-Each game also needs its **universe id** (the experience id, not the place id):
+The same chart on the command line:
 
 ```bash
-rovibe game edit my-game --universe 1234567
+rovibe live chart --game my-game --metric d30 --range 90d
+rovibe live chart --game my-game --metric event:BossDefeated --range 7d --json
 ```
 
-## 2. Fetching
+Metrics: `online`, `players`, `new`, `sessions`, `playtime`, `session`, `bounce`, `d1`, `d7`, `d30`,
+`event:<name>`, `earned:<currency>`, `spent:<currency>`, `funnel:<name>`. Ranges: `24h`, `7d`, `30d`, `90d`, `all`.
+
+## The Stats module, kept up to date
+
+The game measures itself through the RoVibe Stats module ([INSTRUMENT.md](INSTRUMENT.md)): `Stats` (the game's
+events, funnels, economy, progression; agents fill its tables) and `Live` / `LiveAuto` (sessions and players
+online, RoVibe's own).
+
+`Live` carries a `VERSION`. When RoVibe ships a newer one, the window replaces `Live` and `LiveAuto` in **every
+game's code folder** when it starts (`stats.update_live_module`, on by default) and says so; `Stats`, the agents'
+file, is never touched. The game runs the new module from its next upload or publish. The page tells when the
+published game still runs an older module (its servers report their version) or when the code folder holds an
+older one (with the setting off): **Stats module ✓** updates it.
 
 ```bash
-rovibe stats fetch --game my-game        # the last 35 days (config: stats.fetch_days)
-rovibe stats fetch --all --days 365      # every game with a universe id, a year of history
-rovibe stats fetch --game my-game --only dau,d1,d7
-rovibe stats timer install               # fetch every day (systemd user timer, catches up after sleep)
-rovibe stats timer status
+rovibe stats instrument --game my-game   # add the module (missing files only), update Live, refresh the skill
+rovibe stats update-module               # bring every game's Live up to date
+rovibe stats update-module --game my-game
 ```
 
-Each fetch re-reads the last days, because Roblox revises recent values: points marked `Projected` (estimates,
-drawn as hollow dots) become final a few days later, and `NotStatisticallySignificant` points (too few players,
-grey dots) stay as they are. Values are stored per day in the database, so the history keeps growing even past
-what Roblox shows in the Creator Hub. Roblox keeps up to four years; `--days` can go that far once.
-
-A series that fails (a metric Roblox does not have for this game yet, a quota) is reported and the others are
-kept. A rejected key stops the fetch with a message about the permission. When Roblox answers that a query asked
-for too many points, RoVibe splits the period in two and retries.
-
-The window fetches by itself when it starts and the last fetch is older than `stats.auto_fetch_hours` (24 by
-default, `0` to turn it off), and **Fetch now** fetches every game.
-
-## 3. Reading
-
-```bash
-rovibe stats show --game my-game          # latest values, 7- and 28-day averages and their change
-rovibe stats series --game my-game --metric d1 --days 90
-rovibe stats summary --game my-game       # the text agents get from the stats_summary tool
-rovibe stats metrics                      # the series RoVibe keeps and their Roblox names
-```
-
-| Key | Roblox metric | Shown as |
-|---|---|---|
-| `dau` | `DailyActiveUsers` | Daily players |
-| `visits` | `Visits` | Visits |
-| `bounce` | `RFYDuration0To60` | Home bounce: share of players from the Home recommendations who left within 60 s |
-| `ptr` | `RFYPlayThroughRate` | Home play-through: share of Home impressions that became a play |
-| `d1`, `d7`, `d30` | `ForwardD1Retention`… | Share of that day's new players who came back 1, 7, 30 days later |
-| `playtime` | `AveragePlayTimeMinutesPerDAU` | Playtime per player (minutes a day) |
-| `session` | `AverageSessionLengthMinutes` | Session length |
-| `revenue`, `payers` | `DailyRevenue`, `PayingUsers` | Robux earned, paying players |
-| `sources` | `DailyActiveUsers` by `AcquisitionSource` | Traffic sources |
-| `events`, `event-values` | `CustomEventCount`, `CustomEventSumValue` by `CustomEventName` | The game's own events |
-| `economy` | `EconomyTransactionAmount` by `FlowType`, `CurrencyType` | Currency earned and spent |
-| `funnels` | `FunnelStepCompletionRate` by `FunnelName`, `FunnelStep` | Funnels, over the last 28 days |
-
-The last four only have data once the game sends events: see [INSTRUMENT.md](INSTRUMENT.md). Roblox only accepts
-event names, currencies and funnel names as filters, not as breakdowns: RoVibe first lists them
-(`dimension-values`, the 25 biggest), then queries each one.
-
-On the **Stats** page: pick a game (the sidebar selection follows) or **All games** to compare them side by side;
-pick the period (28 days, 90 days, a year). Tiles show the 7-day average and its change against the 7 and 28 days
-before (green when it is better, red when it is worse: a higher bounce is worse). Click a tile to chart it; hover
-the chart for each day's value.
-
-## 4. Annotations
+## Annotations
 
 ```bash
 rovibe stats annotate --game my-game --kind update --text "Update 1.2: new boats"            # today
@@ -106,29 +70,43 @@ rovibe stats unannotate 3
 
 Kinds: `publish`, `update`, `ad_campaign`, `thumbnail`, `other`. `--note` links the annotation to a game memory
 note. Memory notes of kind `update` ([MEMORY.md](MEMORY.md)) appear on the charts too, on their `updated` day, so an
-agent that records a release in memory annotates the chart at the same time.
+agent that records a release in memory annotates the chart at the same time. **Annotate…** on the page adds one.
 
-## 5. Agents
+## Keys
 
-Agents read the numbers with the `stats_summary` MCP tool (about ten lines of text, allowed without a prompt; today's
-live numbers with `live_summary`) and
-add the game's own measurements with the RoVibe Stats module: [INSTRUMENT.md](INSTRUMENT.md).
+The page needs the `live` key ([LIVE.md](LIVE.md#the-key)); menu › **API keys…**, or **Add the key…** on the page:
+
+```bash
+rovibe stats key set live       # paste the key; it is read from stdin and not echoed
+rovibe stats key show           # which keys exist and where they are kept, masked (abcd…wxyz)
+rovibe stats key rm live
+```
+
+Keys are stored in the desktop keyring (Secret Service) when there is one, otherwise in
+`~/.local/share/rovibe/keys/<name>` with mode 600, never in the config, the database, the journal or a log.
+`ROVIBE_KEY_LIVE` in the environment overrides both (for scripts). An older `analytics` key still works for live
+stats when it has their permissions and no `live` key is set.
+
+Earlier versions read Roblox's analytics through Open Cloud and could install a daily timer for it:
+`rovibe stats timer status` shows whether it is still there, `rovibe stats timer remove` removes it. The numbers
+they stored stay in the database, unused.
+
+## Players' feedback
+
+The page's **Feedback** view (next to **Numbers**) lists what players told the games, sorted and answered by you or
+an agent, with optional rewards: [FEEDBACK.md](FEEDBACK.md).
+
+## Agents
+
+Agents read the numbers with the `live_summary` MCP tool (today, or `days` for one line per day; allowed without a
+prompt) and add the game's own measurements with the RoVibe Stats module: [INSTRUMENT.md](INSTRUMENT.md).
 
 ## Configuration
 
 ```toml
 [stats]
-fetch_days = 35             # days re-fetched each time
-auto_fetch_hours = 24       # the window fetches on start when older; 0 = never
 instrument_on_import = true # add the Stats module after `game import-place`
+update_live_module = true   # replace an older Live module in every game's code folder when the window starts
+feedback_agent_replies = "send" # or "draft" (FEEDBACK.md)
+feedback_hide_text = true       # the Feedback view shows agents' summaries instead of players' words
 ```
-
-## Limits
-
-- Roblox computes analytics once a day: yesterday's values appear during the day, as estimates.
-- Rates come as fractions (0.057 for 5.7 %), checked on real data; Roblox does not document it, so RoVibe still
-  treats a series whose values all stay within 0–1 as fractions.
-- A user-owned key works for experiences of a group where you have a role; group-owned keys do not offer the
-  analytics permission (December 2026).
-- Data store reading is not used for these numbers: everything above comes from Roblox's own analytics. Live
-  stats only read (and delete) the entries of the `RoVibeLive` data store the Live module writes.

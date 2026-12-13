@@ -195,27 +195,11 @@ answer `structuredContent.status = "existing_assets_found"` with `candidates` in
 
 ## Stats
 
-### `stats_summary`
-
-`{ game? }` (defaults to the agent's own game). About ten lines of text: when the numbers were fetched, the 7-day
-average of daily players, Home bounce and play-through, D1/D7 retention, playtime, session length and revenue with
-their change against the 7 days before, the game's top events of the week, and the latest annotations. Allowed
-without a prompt. The numbers come from `rovibe stats fetch` ([STATS.md](STATS.md)); agents add the game's own
-events with the Stats module ([INSTRUMENT.md](INSTRUMENT.md)).
-
-```
-Stats of « Boat Race » (fetched 2026-12-05 08:12 UTC; Roblox numbers arrive a day late)
-- Daily players: 596 (7-day average, stable vs the 7 days before)
-- Retention D1: 23.5 % (7-day average, +2 % vs the 7 days before)
-- Game events (7 days): RoundWon 1788, ShopOpened 963
-- 2026-11-14 update: Update 1.2: new boats
-```
-
 ### `live_summary`
 
 `{ game? }`. Today's live numbers, computed by RoVibe from what the game's servers send ([LIVE.md](LIVE.md)),
 seconds old: players online and peak, players and new players today, sessions, session length, playtime per
-player, bounce, D1/D7 so far and for the last full day, today's funnels, events and currencies. Reads the queue
+player, bounce, D1/D7/D30 so far and for the last full day, today's funnels, events and currencies. Reads the queue
 first when nobody did in the last 30 s. Allowed without a prompt.
 
 ```
@@ -227,6 +211,28 @@ Live stats of « Boat Race » (today since local midnight):
 - D1: 21.3 % (17/80) yesterday's new players back today; last full day 24.1 % (21/87)
 - Funnel Onboarding: Joined 87 (100 %) → FirstRace 61 (70 %) → FirstUpgrade 30 (34 %)
 ```
+
+## Players' feedback
+
+What players send through the game's Feedback module ([FEEDBACK.md](FEEDBACK.md)). The three tools are allowed
+without a prompt; with `stats.feedback_agent_replies = "draft"`, `feedback_reply` keeps the reply as a draft for
+the developer.
+
+### `feedback_list`
+
+`{ game?, status?, kind?, limit? }`. Feedback newest first (`status`: `untriaged`, `open` (default), `new`, `read`,
+`replied`, `ignored`, `drafts`, `all`), with counts, the rewards the game declared and whether replies are sent or
+drafted. Reads the live stats first when nobody did in the last 30 s.
+
+### `feedback_triage`
+
+`{ id, summary?, category?, priority?, note?, status? }`. A neutral one-line summary the developer reads instead of
+the player's words, a topic, a priority (1 urgent .. 3 low), what to do; `status: "ignored"` for spam or insults.
+
+### `feedback_reply`
+
+`{ id, text, reward?, amount? }`. A reply (at most 500 characters) and an optional reward from the game's list (at
+most its `max`). Written to the player's data store entry; their server hands it over on their next visit.
 
 ## Places
 

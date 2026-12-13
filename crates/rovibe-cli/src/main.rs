@@ -17,6 +17,7 @@ mod blender_cmd;
 mod cloud_cmd;
 mod daily_timer;
 mod discord_cmd;
+mod feedback_cmd;
 mod gdd_cmd;
 mod live_cmd;
 mod locks_cmd;
@@ -63,7 +64,7 @@ enum Cmd {
     /// Game memory: Markdown notes (an Obsidian vault) on systems, modules, decisions and lessons.
     #[command(subcommand)]
     Memory(memory_cmd::MemoryCmd),
-    /// Roblox analytics of your games: fetch, dashboard, annotations, instrumentation, API keys.
+    /// The Stats module in your games, annotations, API keys.
     #[command(subcommand)]
     Stats(stats_cmd::StatsCmd),
     /// Open Cloud actions with the optional agent-cloud key: Luau tests in the cloud, game events,
@@ -71,9 +72,12 @@ enum Cmd {
     #[command(subcommand)]
     Cloud(cloud_cmd::CloudCmd),
     /// Real-time stats computed by RoVibe from what the games send: players online, sessions,
-    /// new players, bounce, D1/D7, funnels, events, economy.
+    /// new players, bounce, D1/D7/D30, funnels, events, economy.
     #[command(subcommand)]
     Live(live_cmd::LiveCmd),
+    /// Players' feedback sent by the games (Feedback module): read, sort, reply, reward.
+    #[command(subcommand)]
+    Feedback(feedback_cmd::FeedbackCmd),
     /// RoVibe's shared headless Blender: status, start/stop, run Python, render, view a library model.
     #[command(subcommand)]
     Blender(blender_cmd::BlenderCmd),
@@ -497,6 +501,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::Stats(c) => stats_cmd::stats_cmd(c, json),
         Cmd::Cloud(c) => cloud_cmd::cloud_cmd(c, json),
         Cmd::Live(c) => live_cmd::live_cmd(c, json),
+        Cmd::Feedback(c) => feedback_cmd::feedback_cmd(c, json),
         Cmd::Blender(c) => blender_cmd::blender_cmd(c, json),
         Cmd::Backup(c) => backup_cmd::backup_cmd(c, json),
         Cmd::Voice(c) => voice_cmd(c, json),

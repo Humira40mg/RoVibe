@@ -1,6 +1,7 @@
 // RoVibe live stats: this game's own numbers (players online, sessions, new players, retention,
 // funnels, events, economy), computed by RoVibe from what the servers record here.
-// Added by RoVibe (`rovibe stats instrument`). RoVibe never rewrites this file.
+// Added by RoVibe (`rovibe stats instrument`). RoVibe keeps this file up to date: when it ships a newer
+// VERSION, it replaces this file (and live-auto) in the game's code. Do not edit it: edits would be lost.
 //
 // Every server appends its batches every DURABLE_SECONDS to the data store `RoVibeLive`, one entry per
 // hour and shard (`h-<UTC hour>-s<shard>-p<part>`): always written, so RoVibe can stay closed all day
@@ -11,7 +12,7 @@
 
 import { DataStoreService, HttpService, MemoryStoreService, Players, RunService } from "@rbxts/services";
 
-const VERSION = 1;
+const VERSION = 2;
 const NAME = "RoVibeLive"; // queue, sorted map and data store name (RoVibe reads these)
 const FLUSH_SECONDS = 10;
 const IDLE_FLUSH_SECONDS = 60;
@@ -56,7 +57,7 @@ function warnOnce(message: string) {
 
 const now = () => math.floor(DateTime.now().UnixTimestampMillis / 100) / 10;
 
-/** One event: [kind, time, userId, ...]. Kinds: s, e (with its start), c, o, f, $, p (see Live.luau). */
+/** One event: [kind, time, userId, ...]. Kinds: s, e (with its start), c, o, f, $, p, fb, fr, fd (see Live.luau). */
 function push(event: unknown[]) {
 	if (mode === "off" && !inStudio) return;
 	if (events.size() >= MAX_BUFFERED) {
