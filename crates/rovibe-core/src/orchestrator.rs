@@ -30,14 +30,13 @@ use crate::util::now;
 pub const SERVER: &str = "rovibe-orchestrator";
 
 /// RoVibe tools the orchestrator may use besides its own: they only read.
-pub const READ_ONLY: [&str; 9] = [
+pub const READ_ONLY: [&str; 8] = [
     "game_list",
     "game_show",
     "lock_status",
     "memory_search",
     "memory_read",
     "memory_related",
-    "stats_summary",
     "live_summary",
     "assets_search",
 ];

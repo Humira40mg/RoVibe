@@ -362,6 +362,11 @@ CREATE TABLE agent_outbox (
     r#"
 ALTER TABLE studio_session ADD COLUMN changed INTEGER NOT NULL DEFAULT 1;
 "#,
+    // 15 — the Live module version each server runs (batches carry it), to tell when the published game
+    // still runs an older module than the one in its code folder (instrument.rs).
+    r#"
+ALTER TABLE live_server ADD COLUMN module_version INTEGER;
+"#,
 ];
 
 /// Opens the database, sets the connection pragmas and runs pending migrations.

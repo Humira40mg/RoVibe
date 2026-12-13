@@ -685,24 +685,22 @@ impl Default for MemorySettings {
     }
 }
 
-/// Game stats (plan §7).
+/// Game stats (plan §7): the Stats module in each game.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct StatsSettings {
-    /// Days re-fetched each time (recent values move from `Projected` to final).
-    pub fetch_days: u32,
-    /// The window fetches on start when the last fetch is older than this (0 = never).
-    pub auto_fetch_hours: u32,
     /// Add the RoVibe Stats module to a game's code after `game import-place`.
     pub instrument_on_import: bool,
+    /// When RoVibe ships a newer Live module, replace the older one in every game's code folder (the
+    /// game runs it from its next upload or publish).
+    pub update_live_module: bool,
 }
 
 impl Default for StatsSettings {
     fn default() -> Self {
         StatsSettings {
-            fetch_days: 35,
-            auto_fetch_hours: 24,
             instrument_on_import: true,
+            update_live_module: true,
         }
     }
 }

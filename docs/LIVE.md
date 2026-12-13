@@ -1,8 +1,8 @@
 # Live stats
 
-Roblox computes its analytics once a day, so the Stats page's Roblox numbers ([STATS.md](STATS.md)) are always a
-day late. **Live stats** are RoVibe's own: each game's servers report what happens, and RoVibe computes the
-numbers itself, about 15 seconds behind the game.
+Roblox computes its analytics once a day, so they are always a day late (they stay on the Creator Hub). **Live
+stats** are RoVibe's own: each game's servers report what happens, and RoVibe computes the numbers itself, about
+15 seconds behind the game. The Stats page shows them, with a chart over time for each ([STATS.md](STATS.md)).
 
 | Number | How RoVibe computes it |
 |---|---|
@@ -13,11 +13,13 @@ numbers itself, about 15 seconds behind the game.
 | Bounce | Share of today's new players whose first session lasted less than 60 s |
 | D1 so far, D1 | Yesterday's new players who played today; the last full day (the day before's, back yesterday) |
 | D7 so far, D7 | New players of 7 days ago who played today; the last full day |
+| D30 so far, D30 | New players of 30 days ago who played today; the last full day (needs 31 days of data) |
 | Funnels | Today's onboarding steps (players) and other funnels (attempts), with the share of step 1 |
 | Events, economy | Today's custom events (count, sum) and currencies (earned, spent) |
 
-What only Roblox sees (Home recommendations, impressions, play-through, traffic sources, revenue) stays in the
-daily part of the page.
+Retention needs no change in the game: RoVibe keeps every session and player (not pruned), so D30 is computed
+from the same sessions as D1. What only Roblox sees (Home recommendations, impressions, play-through, traffic
+sources, revenue) is on the Creator Hub.
 
 ## How it works
 
@@ -54,14 +56,14 @@ on your computer only.
 
 ## The key
 
-Live stats use the `live` key if there is one, else the analytics key. The simplest is to edit your analytics key
-on create.roblox.com › Open Cloud › API keys and add, for the same experiences:
+Live stats use the `live` key (else an older analytics key that has these permissions). Create it on
+create.roblox.com › Open Cloud › API keys, from your own account, for your experiences, with:
 
 - **memory-store**: `memory-store.queue:dequeue`, `memory-store.queue:discard`, `memory-store.sorted-map:write`
 - **universe-datastores**: `universe-datastores.objects:list`, `universe-datastores.objects:read`,
   `universe-datastores.objects:delete`
 
-Or create a separate key with only these and save it as `live` (menu › API keys…, or `rovibe stats key set live`).
+Save it as `live` (menu › API keys…, or `rovibe stats key set live`).
 A read refused for a missing permission is shown on the Stats page and by `rovibe live poll`.
 
 ## Commands
@@ -71,6 +73,7 @@ rovibe live poll                       # read every game once (queue and data st
 rovibe live watch --game my-game       # read every 5 s and print the numbers (without the window open)
 rovibe live show --game my-game        # today's numbers (--json for all of them)
 rovibe live online --game my-game --minutes 120 --step 5
+rovibe live chart --game my-game --metric d30 --range 90d   # one number over time, as the page charts it
 ```
 
 Agents read the same text with the `live_summary` MCP tool (allowed without a prompt), which reads the queue
@@ -93,7 +96,9 @@ keep_days = 180         # minute counts and events kept; sessions and players ar
   data arrived; players online come back within 20 s of opening.
 - Live data starts the day the Live module is published and RoVibe first reads it: for the first week,
   players who played before count as new on their first session after it, so D1/D7 and new players settle
-  after a week.
+  after a week, D30 after a month.
 - A server that stops without saying (a crash) closes its open sessions at its last batch.
+- The module's `VERSION` is in every batch: the Stats page says when the published game runs an older Live
+  module than its code folder holds (RoVibe updates the code folder by itself, [STATS.md](STATS.md)).
 - The game's servers may run an older version for a while after a publish: until they restart (Creator
   Dashboard › Shut down servers, or migrate to the latest update), those servers do not send live data.

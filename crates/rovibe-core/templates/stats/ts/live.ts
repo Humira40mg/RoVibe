@@ -1,6 +1,7 @@
 // RoVibe live stats: this game's own numbers (players online, sessions, new players, retention,
 // funnels, events, economy), computed by RoVibe from what the servers record here.
-// Added by RoVibe (`rovibe stats instrument`). RoVibe never rewrites this file.
+// Added by RoVibe (`rovibe stats instrument`). RoVibe keeps this file up to date: when it ships a newer
+// VERSION, it replaces this file (and live-auto) in the game's code. Do not edit it: edits would be lost.
 //
 // Every server appends its batches every DURABLE_SECONDS to the data store `RoVibeLive`, one entry per
 // hour and shard (`h-<UTC hour>-s<shard>-p<part>`): always written, so RoVibe can stay closed all day

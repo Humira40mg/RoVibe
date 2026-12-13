@@ -195,27 +195,11 @@ answer `structuredContent.status = "existing_assets_found"` with `candidates` in
 
 ## Stats
 
-### `stats_summary`
-
-`{ game? }` (defaults to the agent's own game). About ten lines of text: when the numbers were fetched, the 7-day
-average of daily players, Home bounce and play-through, D1/D7 retention, playtime, session length and revenue with
-their change against the 7 days before, the game's top events of the week, and the latest annotations. Allowed
-without a prompt. The numbers come from `rovibe stats fetch` ([STATS.md](STATS.md)); agents add the game's own
-events with the Stats module ([INSTRUMENT.md](INSTRUMENT.md)).
-
-```
-Stats of « Boat Race » (fetched 2026-12-05 08:12 UTC; Roblox numbers arrive a day late)
-- Daily players: 596 (7-day average, stable vs the 7 days before)
-- Retention D1: 23.5 % (7-day average, +2 % vs the 7 days before)
-- Game events (7 days): RoundWon 1788, ShopOpened 963
-- 2026-11-14 update: Update 1.2: new boats
-```
-
 ### `live_summary`
 
 `{ game? }`. Today's live numbers, computed by RoVibe from what the game's servers send ([LIVE.md](LIVE.md)),
 seconds old: players online and peak, players and new players today, sessions, session length, playtime per
-player, bounce, D1/D7 so far and for the last full day, today's funnels, events and currencies. Reads the queue
+player, bounce, D1/D7/D30 so far and for the last full day, today's funnels, events and currencies. Reads the queue
 first when nobody did in the last 30 s. Allowed without a prompt.
 
 ```

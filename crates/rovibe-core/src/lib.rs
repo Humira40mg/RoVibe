@@ -21,6 +21,7 @@ pub mod instrument;
 pub mod journal;
 pub mod langsetup;
 pub mod live;
+pub mod live_chart;
 pub mod locks;
 pub mod mcp_setup;
 pub mod memory;

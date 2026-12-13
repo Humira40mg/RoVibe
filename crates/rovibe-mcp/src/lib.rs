@@ -44,7 +44,7 @@ assets there. When RoVibe opens the world, it puts the code folder's scripts int
 reuse what exists; register what you make (assets_register) and record Roblox ids after uploads \
 (assets_mark_uploaded). Each game has a memory (Markdown notes on its systems, modules, decisions and lessons): \
 search it (memory_search) before building a system, since another game may already have one to reuse, and when you \
-finish something worth knowing, record what you built, where and why (memory_write). Game analytics: stats_summary (Roblox, a day late), live_summary (real time); \
+finish something worth knowing, record what you built, where and why (memory_write). Game analytics: live_summary (real time; Roblox's own analytics are on the Creator Hub); \
 log new events through the game's RoVibe Stats module (rovibe-stats skill). When RoVibe started you as an \
 agent, report with agent_status when you need the user. To put your work on Roblox, publish_saved uploads a \
 Saved version of the game's world (players do not get it); it needs the studio lock (RoVibe saves the world in \
@@ -340,12 +340,6 @@ pub struct CloudIconArgs {
     pub file: Option<String>,
     /// Or an image asset id already on Roblox.
     pub asset: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct StatsSummaryArgs {
-    /// Game slug; defaults to the game you were started for.
-    pub game: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1584,28 +1578,9 @@ registering one. Does not touch your own scene."
     }
 
     #[tool(
-        description = "The game's Roblox analytics in about ten lines: daily players, retention D1/D7, playtime, \
-session length, Home bounce and play-through, revenue (7-day averages and their change), the game's own events, and \
-the latest annotations (publishes, updates). Read it before and after changing gameplay; numbers arrive a day late."
-    )]
-    fn stats_summary(&self, Parameters(a): Parameters<StatsSummaryArgs>) -> Result<String, String> {
-        let ctx = self
-            .ctx
-            .lock()
-            .map_err(|_| "internal lock poisoned".to_string())?;
-        let game = a
-            .game
-            .or_else(own_game)
-            .ok_or("give a game (slug): this session was not started for one")?;
-        let g = games::get(&ctx.db, &game).map_err(err)?;
-        rovibe_core::stats::summary(&ctx.db, &ctx.config, &g, &rovibe_core::stats::day_of(now()))
-            .map_err(err)
-    }
-
-    #[tool(
         description = "The game's live stats, computed by RoVibe from what its servers send (seconds old, not a \
 day): players online now and peak, players and new players today, sessions, session length, playtime per player, \
-bounce (new players gone within 60 s), D1/D7 retention so far, today's funnels, events and economy. With `days`, the \
+bounce (new players gone within 60 s), D1/D7/D30 retention so far, today's funnels, events and economy. With `days`, the \
 last N days with one line per day (trends, before/after a change). Use it right after a publish or a change to see its \
 effect; it needs the game's Live module (rovibe-stats skill)."
     )]

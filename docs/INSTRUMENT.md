@@ -28,7 +28,9 @@ rovibe stats instrument --print --language luau   # just print the files, to add
   copy of every `Stats` call, seen in RoVibe within seconds ([LIVE.md](LIVE.md)). Games instrumented before live
   stats get these two files when `instrument` runs again; their older `Stats` file does not forward its events
   to `Live` (sessions, players online and retention work anyway): ask an agent to add the `live(...)` lines of
-  the new template, or delete `Stats` first to get the new one (and re-declare its tables).
+  the new template, or delete `Stats` first to get the new one (and re-declare its tables). `Live` and
+  `LiveAuto` are RoVibe's: do not edit them. When RoVibe ships a newer `Live` (a higher `VERSION`), it replaces
+  both in every game's code folder by itself; the game runs it from its next upload or publish ([STATS.md](STATS.md)).
 - **`StatsAuto`** logs step 1 of the onboarding funnel (`Joined`) for every player: the funnel has a starting point
   from the first published session, before any agent has touched it.
 - The **`rovibe-stats` skill** (`.claude/skills/rovibe-stats/SKILL.md`) tells agents what to measure and how.
@@ -77,4 +79,4 @@ nothing Roblox already measures, one line next to the code it measures, and a me
 Events are only sent from published servers. The **Live** section of the Stats page shows today's funnels,
 events and currencies within seconds; Roblox's **Funnels**, **Game events** and **Economy** sections fill in after
 the first day of play. In Studio, playtest and read
-the `[RoVibe stats]` lines in the Output to check the calls. Agents read the results with `live_summary` (today) and `stats_summary` (Roblox's history).
+the `[RoVibe stats]` lines in the Output to check the calls. Agents read the results with `live_summary` (today, or the last days); Roblox's own analytics of these events are on the Creator Hub.

@@ -142,7 +142,6 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
             "memory_search",
             "memory_write",
             "publish_saved",
-            "stats_summary",
             "studio_switch"
         ]
     );
