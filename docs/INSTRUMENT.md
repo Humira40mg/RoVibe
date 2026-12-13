@@ -1,12 +1,15 @@
 # Instrumenting a game
 
-Roblox already measures retention, playtime, sessions, revenue and where players come from, for every game
-([STATS.md](STATS.md)). What it cannot know is what happens *inside* your game: how far new players get, which
-features they use, how the currency flows, where they get stuck. That is what the game reports itself, through
-Roblox's [`AnalyticsService`](https://create.roblox.com/docs/reference/engine/classes/AnalyticsService), and RoVibe
-reads back with the rest.
+RoVibe measures sessions, players online, playtime, bounce and D1/D7/D30 retention of every game by itself, from
+what the game's Live module records ([LIVE.md](LIVE.md)). What it cannot know is what happens *inside* your game:
+how far new players get, which features they use, how the currency flows, where they get stuck. That is what the
+game reports itself, through the RoVibe Stats module: each call goes to RoVibe's live stats (seconds later, on the
+Stats page) and to Roblox's
+[`AnalyticsService`](https://create.roblox.com/docs/reference/engine/classes/AnalyticsService) (a day later, on the
+Creator Hub).
 
-RoVibe adds the same small module to every game, and the game's agents fill it in.
+RoVibe adds the same small set of modules to every game and keeps its own ones up to date; the game's agents fill
+in `Stats`. Players' feedback goes through the same set ([FEEDBACK.md](FEEDBACK.md)).
 
 ## What RoVibe adds
 
@@ -38,8 +41,17 @@ rovibe stats instrument --print --language luau   # just print the files, to add
 - The **`rovibe-stats` skill** (`.claude/skills/rovibe-stats/SKILL.md`) tells agents what to measure and how.
 - A memory note **`<game>/Stats instrumentation`** lists what is measured and where; agents keep it up to date.
 
-Existing files are never overwritten: run `instrument` again after an upgrade and only the skill is refreshed. In
-the window: Stats page › **Add Stats module**.
+`Stats` and `StatsAuto` are written once and never overwritten (agents edit `Stats`). `Live`, `LiveAuto` and
+`Feedback` are RoVibe's: when RoVibe ships a newer `Live` (a higher `VERSION`, now 2), the window rewrites the three
+in every game's code folder when it starts (`stats.update_live_module`), and adds `Feedback` to games that predate
+it. Running `instrument` again does the same for one game, restores missing files and refreshes the skill. In the
+window: Stats page › **Add Stats module** (**Stats module ✓** once it is there). The game runs a new module from its
+next upload or publish; the page says while the published game still runs an older one.
+
+| Live module | What changed |
+|---|---|
+| v1 | Sessions, players online, a copy of every `Stats` call |
+| v2 | Players' feedback (`Feedback` next to it, started by `LiveAuto`); D30 needs no module change |
 
 ## What the agents set up
 
@@ -78,7 +90,8 @@ nothing Roblox already measures, one line next to the code it measures, and a me
 
 ## Seeing the results
 
-Events are only sent from published servers. The **Live** section of the Stats page shows today's funnels,
-events and currencies within seconds; Roblox's **Funnels**, **Game events** and **Economy** sections fill in after
-the first day of play. In Studio, playtest and read
-the `[RoVibe stats]` lines in the Output to check the calls. Agents read the results with `live_summary` (today, or the last days); Roblox's own analytics of these events are on the Creator Hub.
+Events are only sent from published servers. The Stats page shows today's funnels, events and currencies within
+seconds, and each one opens its chart over 24 hours to 90 days ([STATS.md](STATS.md)). Roblox's own view of these
+events (Funnels, Game events, Economy) is on the Creator Hub, after the first day of play. In Studio, playtest and
+read the `[RoVibe stats]` lines in the Output to check the calls. Agents read the results with `live_summary`
+(today, or `days` for the last days).

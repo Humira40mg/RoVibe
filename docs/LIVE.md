@@ -43,13 +43,20 @@ and open it in the evening to see the whole day.
    numbers are seconds old. Queue items expire after an hour: the record has them anyway.
 5. Before RoVibe has read a game once, and after two weeks without RoVibe, the module records nothing.
 
+Players' feedback travels the same way: `Feedback.submit` adds an event to the batch (`fb`), like the rewards a
+reply may give (`fr`) and the receipt of a reply (`fd`). Replies go the other way, in the data store entry
+`fb-<userId>` of `RoVibeLive`, which the player's server reads when they join and every minute while they play
+([FEEDBACK.md](FEEDBACK.md)). The record only lists `h-…` entries, so replies are never read as stats nor deleted
+with finished hours.
+
 Batches carry the server id and a number: a batch read twice (from the queue and from the record) is stored
 once. In Studio nothing is sent; batches are printed to the Output.
 
 **Costs for the game**: one data store update per server a minute (the budget is 60 + 10 × players per minute
 per server); while RoVibe is open, one MemoryStore write per server every 10 s and a sorted map read every 20 s
 (the experience's MemoryStore budget is 1000 + 120 × players requests per minute). The record only holds the
-hours RoVibe has not read yet. Nothing runs on the client.
+hours RoVibe has not read yet. Once the game calls `Feedback.onReply`, each server also reads one small entry per
+player online a minute (the read budget is 60 + 10 × players per minute per server). Nothing runs on the client.
 
 **Player ids**: sessions are stored with the Roblox user id (that is how retention works), in RoVibe's database
 on your computer only.
@@ -101,7 +108,7 @@ keep_days = 180         # minute counts and events kept; sessions and players ar
   players who played before count as new on their first session after it, so D1/D7 and new players settle
   after a week, D30 after a month.
 - A server that stops without saying (a crash) closes its open sessions at its last batch.
-- The module's `VERSION` is in every batch: the Stats page says when the published game runs an older Live
+- The module's `VERSION` (2 since players' feedback) is in every batch: the Stats page says when the published game runs an older Live
   module than its code folder holds (RoVibe updates the code folder by itself, [STATS.md](STATS.md)).
 - The game's servers may run an older version for a while after a publish: until they restart (Creator
   Dashboard › Shut down servers, or migrate to the latest update), those servers do not send live data.

@@ -480,8 +480,13 @@ impl StatsPage {
             let ctx = self.ctx.borrow();
             rovibe_core::instrument::update_live_all(&ctx.db, &ctx.config)
         };
-        if !done.is_empty() {
-            let names: Vec<String> = done.iter().map(|u| u.game.clone()).collect();
+        // A refreshed skill alone is not worth a toast.
+        let modules: Vec<_> = done
+            .iter()
+            .filter(|u| u.from.is_none_or(|f| f < u.to))
+            .collect();
+        if !modules.is_empty() {
+            let names: Vec<String> = modules.iter().map(|u| u.game.clone()).collect();
             (self.toast)(&tr!(
                 "Live module updated to v{version} in {games}: it runs in the game from its next upload or publish",
                 version = rovibe_core::instrument::template_live_version(),
