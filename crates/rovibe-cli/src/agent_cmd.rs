@@ -51,6 +51,9 @@ pub enum AgentCmd {
         /// that reads its handover note. Without it, a task given to an employee becomes a new mission.
         #[arg(long, requires = "employee")]
         mission: Option<String>,
+        /// A conversation with the employee, not a mission: the task is just the first message.
+        #[arg(long, requires = "employee", conflicts_with = "mission")]
+        chat: bool,
         /// Open the session in this terminal right away.
         #[arg(long)]
         attach: bool,
@@ -86,6 +89,13 @@ pub enum AgentCmd {
     /// Delete every agent of the old list, from before the team (the window does it once, after the
     /// update that brought the team). Claude Code keeps their transcripts.
     RetireOld,
+    /// Give an agent a message: at once when it is idle, done or waiting, otherwise when its current
+    /// turn ends (`agent flush`, run by the window and the Discord bot).
+    Send { agent: String, text: String },
+    /// Deliver the messages waiting for agents that are free now.
+    Flush,
+    /// The conversation of an agent's session (what you wrote and what it answered).
+    Chat { agent: String },
     /// Remove an agent from RoVibe only (Claude Code keeps its session and conversation).
     Forget {
         agent: String,
@@ -198,6 +208,7 @@ pub fn agent_cmd(c: AgentCmd, json: bool) -> anyhow::Result<()> {
             cwd,
             employee,
             mission,
+            chat,
             attach,
         } => {
             let g = games::get(&ctx.db, &game)?;
@@ -218,6 +229,7 @@ pub fn agent_cmd(c: AgentCmd, json: bool) -> anyhow::Result<()> {
                     resume: None,
                     employee,
                     mission,
+                    chat,
                 },
                 &rovibe_exe(),
             )?;
@@ -362,6 +374,47 @@ pub fn agent_cmd(c: AgentCmd, json: bool) -> anyhow::Result<()> {
             }
             Ok(())
         }
+        AgentCmd::Send { agent, text } => {
+            let a = agents::resolve(&ctx.db, &agent)?;
+            let said = rovibe_core::orchestrator::send(
+                &ctx.db,
+                &ctx.config,
+                &ctx.paths,
+                &a,
+                &text,
+                &rovibe_exe(),
+            )?;
+            if json {
+                return print_json(&json!({ "agent": a.id, "result": said }));
+            }
+            println!("{said}");
+            Ok(())
+        }
+        AgentCmd::Flush => {
+            let notes =
+                rovibe_core::orchestrator::flush(&ctx.db, &ctx.config, &ctx.paths, &rovibe_exe())?;
+            if json {
+                return print_json(&json!({ "delivered": notes }));
+            }
+            for n in notes {
+                println!("{n}");
+            }
+            Ok(())
+        }
+        AgentCmd::Chat { agent } => {
+            let a = agents::resolve(&ctx.db, &agent)?;
+            let msgs = agents::transcript_path(&ctx.paths, a.id)
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map(|t| agents::chat_messages(&t))
+                .unwrap_or_default();
+            if json {
+                return print_json(&msgs);
+            }
+            for m in msgs {
+                println!("## {}\n{}\n", m.role, m.text);
+            }
+            Ok(())
+        }
         AgentCmd::RetireOld => {
             let (n, notes) = agents::retire_legacy(&ctx.db, &ctx.paths)?;
             if json {
@@ -496,6 +549,16 @@ fn hook(agent: Option<i64>) -> anyhow::Result<()> {
         {
             println!("{out}");
         }
+    }
+    // Sub-agents at work: the office's interns.
+    if let Some(a) = &who {
+        if let Err(e) = rovibe_core::interns::on_hook(&ctx.paths, a.id, &v) {
+            eprintln!("rovibe: interns: {e:#}");
+        }
+    }
+    // The chat window reads the session's transcript.
+    if let (Some(a), Some(t)) = (&who, v["transcript_path"].as_str()) {
+        agents::save_transcript_path(&ctx.paths, a.id, t);
     }
     // The orchestrator reads the whole answer, not only its first line.
     if let (Some(e), Some(text)) = (&effect, v["last_assistant_message"].as_str()) {
