@@ -63,6 +63,14 @@ pub struct TeamPage {
     inbox: adw::PreferencesGroup,
     inbox_rows: RefCell<Vec<gtk::Widget>>,
     content: gtk::Box,
+    /// Office, list, or the employees' screens (their CLIs, live).
+    views: gtk::Stack,
+    as_office: gtk::ToggleButton,
+    as_screens: gtk::ToggleButton,
+    subtitle: gtk::Label,
+    /// The game whose team is shown (the one selected in the sidebar).
+    game: RefCell<Option<String>>,
+    on_view: RefCell<Option<Rc<dyn Fn()>>>,
     data: RefCell<Snapshot>,
     /// What the last build showed, to rebuild only on a change.
     shown: RefCell<String>,
@@ -183,27 +191,41 @@ impl TeamPage {
             .vexpand(true)
             .child(&clamp)
             .build();
-        // Header: the two views and the hiring button.
+        // Header: whose team, the three views and the hiring button.
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        head.set_margin_top(12);
-        head.set_margin_start(18);
-        head.set_margin_end(18);
-        let title = gtk::Label::new(Some(tr!("Your team")));
-        title.add_css_class("title-2");
+        head.set_margin_top(14);
+        head.set_margin_start(20);
+        head.set_margin_end(20);
+        let title = gtk::Label::new(Some(tr!("The team")));
+        title.add_css_class("title-1");
         title.set_xalign(0.0);
-        title.set_hexpand(true);
         head.append(&title);
+        let subtitle = gtk::Label::new(None);
+        subtitle.add_css_class("rv-subtitle");
+        subtitle.set_xalign(0.0);
+        subtitle.set_hexpand(true);
+        subtitle.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        subtitle.set_valign(gtk::Align::Center);
+        head.append(&subtitle);
         let as_office = gtk::ToggleButton::with_label(tr!("Office"));
         let as_list = gtk::ToggleButton::with_label(tr!("List"));
+        let as_screens = gtk::ToggleButton::with_label(tr!("Screens"));
+        as_screens.set_tooltip_text(Some(tr!(
+            "Their screens: the CLIs open in this window (click a computer in the office)"
+        )));
         as_list.set_group(Some(&as_office));
+        as_screens.set_group(Some(&as_office));
         as_office.set_active(true);
         let switch = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        switch.add_css_class("linked");
+        switch.add_css_class("rv-seg");
+        switch.set_valign(gtk::Align::Center);
         switch.append(&as_office);
         switch.append(&as_list);
+        switch.append(&as_screens);
         head.append(&switch);
         let hire = gtk::Button::with_label(tr!("Recruit…"));
         hire.add_css_class("suggested-action");
+        hire.set_valign(gtk::Align::Center);
         head.append(&hire);
         let views = gtk::Stack::new();
         views.set_transition_type(gtk::StackTransitionType::Crossfade);
@@ -233,17 +255,15 @@ impl TeamPage {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.append(&head);
         root.append(&views);
-        {
+        for (b, name) in [
+            (&as_office, "office"),
+            (&as_list, "list"),
+            (&as_screens, "screens"),
+        ] {
             let v = views.clone();
-            as_office.connect_toggled(move |b| {
+            b.connect_toggled(move |b| {
                 if b.is_active() {
-                    v.set_visible_child_name("office");
-                }
-            });
-            let v = views.clone();
-            as_list.connect_toggled(move |b| {
-                if b.is_active() {
-                    v.set_visible_child_name("list");
+                    v.set_visible_child_name(name);
                 }
             });
         }
@@ -255,6 +275,12 @@ impl TeamPage {
             inbox,
             inbox_rows: RefCell::default(),
             content,
+            views: views.clone(),
+            as_office,
+            as_screens,
+            subtitle,
+            game: RefCell::default(),
+            on_view: RefCell::default(),
             data: RefCell::default(),
             shown: RefCell::default(),
             expanded: RefCell::default(),
@@ -270,6 +296,17 @@ impl TeamPage {
                 }
             });
         }
+        {
+            let p = Rc::downgrade(&page);
+            views.connect_visible_child_name_notify(move |_| {
+                if let Some(p) = p.upgrade() {
+                    let f = p.on_view.borrow().clone();
+                    if let Some(f) = f {
+                        f();
+                    }
+                }
+            });
+        }
         let weak = Rc::downgrade(&page);
         page.root.connect_map(move |_| {
             if let Some(p) = weak.upgrade() {
@@ -278,6 +315,67 @@ impl TeamPage {
             }
         });
         page
+    }
+
+    /// Puts the screens (the window's terminals) in the third view, and their tools (tiles) in the
+    /// header, before the hiring button.
+    pub fn set_screens(&self, w: &gtk::Widget, tools: &gtk::Widget) {
+        self.views.add_named(w, Some("screens"));
+        tools.set_valign(gtk::Align::Center);
+        if let Some(head) = self.as_office.parent().and_then(|s| s.parent()) {
+            if let Some(hire) = head.last_child() {
+                tools.insert_before(&head, Some(&hire));
+            }
+        }
+    }
+
+    /// Shows the screens view.
+    pub fn show_screens(&self) {
+        self.as_screens.set_active(true);
+    }
+
+    /// Whether the screens view is the one shown.
+    pub fn screens_shown(&self) -> bool {
+        self.views.visible_child_name().as_deref() == Some("screens")
+    }
+
+    /// Called when the view changes (office, list, screens).
+    pub fn connect_view_changed(&self, f: Rc<dyn Fn()>) {
+        *self.on_view.borrow_mut() = Some(f);
+    }
+
+    /// Shows the team of this game.
+    pub fn set_game(self: &Rc<Self>, slug: Option<&str>) {
+        let slug = slug.map(str::to_string);
+        if *self.game.borrow() == slug {
+            return;
+        }
+        *self.game.borrow_mut() = slug;
+        if self.root.is_mapped() {
+            self.reload(true);
+        }
+    }
+
+    /// The hiring dialog, for the window's "+ Recruit" button.
+    pub fn recruit(self: &Rc<Self>) {
+        self.hire_dialog();
+    }
+
+    /// Opens the messaging window of an employee (as a click on them in the office).
+    pub fn talk_to(self: &Rc<Self>, slug: &str) {
+        if self.data.borrow().index(slug).is_none() {
+            self.reload(true);
+        }
+        self.as_office.set_active(true);
+        self.on_hit(Hit::Person(slug.to_string()));
+    }
+
+    /// Opens an employee's profile (as a click on their name plate).
+    pub fn show_profile(self: &Rc<Self>, slug: &str) {
+        if self.data.borrow().index(slug).is_none() {
+            self.reload(true);
+        }
+        self.on_hit(Hit::Plate(slug.to_string()));
     }
 
     /// While the page is shown, follow the sessions and the team's files.
@@ -313,9 +411,24 @@ impl TeamPage {
                     .and_then(|e| team::list(e, false).ok())
                     .unwrap_or_default(),
                 rovibe_core::agents::list(&c.db, false, None).unwrap_or_default(),
-                games::list(&c.db, env.as_ref().map(|e| e.name.as_str())).unwrap_or_default(),
+                games::list_active(&c.db, env.as_ref().map(|e| e.name.as_str()))
+                    .unwrap_or_default(),
             )
         };
+        // The selected game's team: the people who work on it (no game listed: on every game).
+        let game = self.game.borrow().clone();
+        let people: Vec<Employee> = people
+            .into_iter()
+            .filter(|e| team::works_on(&e.profile, game.as_deref()))
+            .collect();
+        let game_name = game
+            .as_ref()
+            .and_then(|s| games.iter().find(|g| &g.slug == s))
+            .map(|g| g.name.clone());
+        self.subtitle.set_text(&match &game_name {
+            Some(g) => tr!("{game} · {n} employee(s)", game = g, n = people.len()),
+            None => tr!("{n} employee(s)", n = people.len()),
+        });
         let missions: Vec<Vec<Mission>> = people
             .iter()
             .map(|e| {
@@ -338,7 +451,7 @@ impl TeamPage {
             .map(|a| rovibe_core::interns::list(&self.ctx.borrow().paths, a.id).len())
             .collect();
         let sig = format!(
-            "{:?}|{interns:?}|{:?}|{:?}|{:?}|{:?}",
+            "{game:?}|{:?}|{interns:?}|{:?}|{:?}|{:?}|{:?}",
             env.as_ref().map(|e| &e.name),
             people,
             missions,
@@ -1140,6 +1253,7 @@ impl TeamPage {
             return;
         };
         let busy = live_session(&d.agents, &e.profile.slug).is_some();
+        let all_games = d.games.clone();
         drop(d);
         let p = &e.profile;
         let row = |title: &str, sub: &str| -> gtk::Widget {
@@ -1169,6 +1283,7 @@ impl TeamPage {
         if !p.traits.is_empty() {
             rows.insert(2, row(tr!("Character"), &p.traits.join(", ")));
         }
+        rows.insert(1, self.games_row(&env, p, &all_games));
         if let Some(h) = &p.hired {
             rows.push(row(tr!("Hired"), h));
         }
@@ -1225,6 +1340,109 @@ impl TeamPage {
         }
         let d = self.list_dialog(&p.name, rows, "", Some(fire.upcast()));
         *holder.borrow_mut() = Some(d);
+    }
+
+    /// The games they work on, and the button to lend them to another game (or take them back).
+    fn games_row(
+        self: &Rc<Self>,
+        env: &Environment,
+        p: &team::Profile,
+        all: &[games::Game],
+    ) -> gtk::Widget {
+        let names = |list: &[String]| -> String {
+            if list.is_empty() {
+                return tr!("every game").to_string();
+            }
+            list.iter()
+                .map(|s| {
+                    all.iter()
+                        .find(|g| &g.slug == s)
+                        .map(|g| g.name.clone())
+                        .unwrap_or_else(|| s.clone())
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let row = adw::ActionRow::builder()
+            .title(tr!("Team of"))
+            .subtitle(glib::markup_escape_text(&names(&p.games)).as_str())
+            .build();
+        let pick = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        pick.set_margin_top(8);
+        pick.set_margin_bottom(8);
+        pick.set_margin_start(8);
+        pick.set_margin_end(8);
+        let hint = gtk::Label::new(Some(tr!(
+            "The games whose team they are in. None ticked: every game."
+        )));
+        hint.set_wrap(true);
+        hint.set_max_width_chars(32);
+        hint.set_xalign(0.0);
+        hint.add_css_class("dim-label");
+        pick.append(&hint);
+        let chosen: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(p.games.clone()));
+        for g in all {
+            let c = gtk::CheckButton::with_label(&g.name);
+            c.set_active(p.games.contains(&g.slug));
+            let (me, chosen, slug, emp, env, row, all) = (
+                self.clone(),
+                chosen.clone(),
+                g.slug.clone(),
+                p.slug.clone(),
+                env.name.clone(),
+                row.clone(),
+                all.to_vec(),
+            );
+            c.connect_toggled(move |c| {
+                {
+                    let mut v = chosen.borrow_mut();
+                    v.retain(|s| s != &slug);
+                    if c.is_active() {
+                        v.push(slug.clone());
+                    }
+                }
+                let list = chosen.borrow().clone();
+                let label = if list.is_empty() {
+                    tr!("every game").to_string()
+                } else {
+                    list.iter()
+                        .map(|s| {
+                            all.iter()
+                                .find(|g| &g.slug == s)
+                                .map(|g| g.name.clone())
+                                .unwrap_or_else(|| s.clone())
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                row.set_subtitle(&glib::markup_escape_text(&label));
+                let me = me.clone();
+                run_rovibe(
+                    vec![
+                        "team".into(),
+                        "edit".into(),
+                        emp.clone(),
+                        format!("--games={}", list.join(",")),
+                        "--env".into(),
+                        env.clone(),
+                    ],
+                    move |r| match r {
+                        Ok(_) => me.reload(true),
+                        Err(e) => (me.act.toast)(&e),
+                    },
+                );
+            });
+            pick.append(&c);
+        }
+        let pop = gtk::Popover::builder().child(&pick).build();
+        let lend = gtk::MenuButton::builder()
+            .label(tr!("Lend…"))
+            .popover(&pop)
+            .valign(gtk::Align::Center)
+            .tooltip_text(tr!("Lend them to another game, or take them back"))
+            .build();
+        row.add_suffix(&lend);
+        row.upcast()
     }
 
     fn start(self: &Rc<Self>, req: AgentRequest) {
@@ -1364,6 +1582,10 @@ impl TeamPage {
                 "--env".into(),
                 env.name.clone(),
             ];
+            // They join the team of the game shown (lent to others from their profile).
+            if let Some(g) = me.game.borrow().clone() {
+                args.extend(["--game".into(), g]);
+            }
             let s = specialty.text().trim().to_string();
             if !s.is_empty() {
                 args.extend(["--specialty".into(), s]);

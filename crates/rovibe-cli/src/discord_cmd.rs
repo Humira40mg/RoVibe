@@ -721,7 +721,7 @@ fn choices(ctx: &Ctx, what: &str, typed: &str) -> Vec<(String, String)> {
     let typed = typed.to_lowercase();
     let hit = |s: &str| typed.is_empty() || s.to_lowercase().contains(&typed);
     match what {
-        "game" => rovibe_core::games::list(&ctx.db, None)
+        "game" => rovibe_core::games::list_active(&ctx.db, None)
             .unwrap_or_default()
             .into_iter()
             .filter(|g| hit(&g.slug) || hit(&g.name))
@@ -748,7 +748,7 @@ fn choices(ctx: &Ctx, what: &str, typed: &str) -> Vec<(String, String)> {
 }
 
 fn games_text(ctx: &Ctx) -> String {
-    let list = rovibe_core::games::list(&ctx.db, None).unwrap_or_default();
+    let list = rovibe_core::games::list_active(&ctx.db, None).unwrap_or_default();
     if list.is_empty() {
         return "No game yet: add one in RoVibe.".into();
     }

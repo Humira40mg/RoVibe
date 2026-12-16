@@ -33,6 +33,12 @@ enum SideRow {
     Agent(i64),
     /// A game's "Archived" fold (its slug).
     Archived(String),
+    /// An employee of the game's team (game slug, employee slug).
+    Member(String, String),
+    /// The "Archived games" fold at the bottom.
+    GamesFold,
+    /// An archived game (in the open fold).
+    ArchivedGame(String),
 }
 
 pub struct App {
@@ -52,6 +58,10 @@ pub struct App {
     rebuilding_sidebar: Cell<bool>,
     /// A game's menu is open: rebuilding the sidebar now would close it (done when it closes).
     side_menu_open: Cell<bool>,
+    /// The game whose team the sidebar lists (the selected one).
+    shown_team: RefCell<Option<String>>,
+    /// The "Archived games" fold is open.
+    games_fold_open: Cell<bool>,
     side_stale: Cell<bool>,
     /// Games whose "Archived" fold is open (closed by default).
     archive_open: RefCell<HashSet<String>>,
@@ -66,6 +76,8 @@ pub struct App {
     assets: Rc<AssetsPage>,
     memory: Rc<MemoryPage>,
     team: Rc<TeamPage>,
+    /// Actions that only make sense on the screens (tiles, layouts).
+    tile_actions: RefCell<Vec<gio::SimpleAction>>,
     _library: Rc<LibraryPage>,
     stats: Rc<StatsPage>,
     mcp: Rc<McpPage>,
@@ -84,8 +96,7 @@ pub struct App {
     _db_monitors: Vec<gio::FileMonitor>,
 }
 
-const PAGES: [(&str, &str, &str); 9] = [
-    ("agents", tr_noop!("Agents"), "utilities-terminal-symbolic"),
+const PAGES: [(&str, &str, &str); 8] = [
     ("team", tr_noop!("Team"), "system-users-symbolic"),
     (
         "library",
@@ -137,12 +148,11 @@ impl App {
 
         // Header: environment picker, page switcher, menu.
         let stack = adw::ViewStack::new();
-        let switcher = adw::ViewSwitcher::builder()
-            .stack(&stack)
-            .policy(adw::ViewSwitcherPolicy::Wide)
-            .build();
+        // The pages as pill tabs (filled below, once the pages exist).
+        let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        tabs.add_css_class("rv-tabs");
         let header = adw::HeaderBar::new();
-        header.set_title_widget(Some(&switcher));
+        header.set_title_widget(Some(&tabs));
         let env_model = gtk::StringList::new(&[]);
         let env_drop = gtk::DropDown::builder()
             .model(&env_model)
@@ -196,17 +206,15 @@ impl App {
         tile_group.add_css_class("linked");
         tile_group.append(&tile_button);
         tile_group.append(&layout_button);
-        header.pack_end(&tile_group);
 
         // Agents page: terminals, or a hint when there is none.
         let terminals = Terminals::new();
         let agents_stack = gtk::Stack::new();
         agents_stack.add_named(
             &placeholder(
-                tr!("No session open"),
-                tr!("Ctrl+Shift+A starts an agent (Claude Code in the background) on the selected game.\n\
-                 Click an agent in the sidebar to open its session; closing the tab leaves it running.\n\
-                 Ctrl+Shift+T opens a shell in the game's folder."),
+                tr!("No screen open"),
+                tr!("Click an employee's computer in the office to see their CLI here, live; closing \
+                 the tab leaves them working.\nCtrl+Shift+T opens a shell in the game's folder."),
                 "utilities-terminal-symbolic",
             ),
             Some("empty"),
@@ -267,6 +275,8 @@ impl App {
                 },
             )
         };
+        // The employees' screens (the terminals) live in the Team page.
+        team.set_screens(agents_stack.upcast_ref(), tile_group.upcast_ref());
         let cell = app_cell.clone();
         let library = LibraryPage::new(
             ctx.clone(),
@@ -333,9 +343,8 @@ impl App {
             }));
         }
         for (i, (name, title, icon)) in PAGES.iter().enumerate() {
-            let child: gtk::Widget = if i == 0 {
-                agents_stack.clone().upcast()
-            } else if *name == "studio" {
+            let _ = i;
+            let child: gtk::Widget = if *name == "studio" {
                 studio.root.clone()
             } else if *name == "assets" {
                 assets.root.clone()
@@ -354,6 +363,37 @@ impl App {
             };
             stack.add_titled_with_icon(&child, Some(name), rovibe_core::i18n::tr(title), icon);
         }
+        {
+            let mut first: Option<gtk::ToggleButton> = None;
+            let mut buttons = vec![];
+            for (name, title, _) in PAGES.iter() {
+                let b = gtk::ToggleButton::with_label(rovibe_core::i18n::tr(title));
+                b.add_css_class("rv-tab");
+                if let Some(f) = &first {
+                    b.set_group(Some(f));
+                } else {
+                    first = Some(b.clone());
+                }
+                let st = stack.clone();
+                b.connect_toggled(move |b| {
+                    if b.is_active() {
+                        st.set_visible_child_name(name);
+                    }
+                });
+                tabs.append(&b);
+                buttons.push((*name, b));
+            }
+            let sync = move |st: &adw::ViewStack| {
+                let cur = st.visible_child_name();
+                for (n, b) in &buttons {
+                    if cur.as_deref() == Some(*n) && !b.is_active() {
+                        b.set_active(true);
+                    }
+                }
+            };
+            sync(&stack);
+            stack.connect_visible_child_name_notify(move |st| sync(st));
+        }
 
         // Sidebar.
         let sidebar = gtk::ListBox::new();
@@ -368,49 +408,26 @@ impl App {
         side_buttons.set_margin_start(6);
         side_buttons.set_margin_end(6);
         side_buttons.set_margin_bottom(6);
-        for (label, action, tip) in [
-            (
-                tr!("+ Game"),
-                "app.add-game",
-                tr!(
-                    "Add a game: new, already on Roblox, a place file or your folders (Ctrl+Shift+N)"
-                ),
-            ),
-            (
-                tr!("+ Agent"),
-                "app.new-agent",
-                tr!(
-                    "Start an agent on the selected game (Ctrl+Shift+A). Arrow: with a task, or Agent settings"
-                ),
-            ),
-            (tr!("+ Shell"), "app.new-terminal", "Ctrl+Shift+T"),
-        ] {
-            if action == "app.new-agent" {
-                let menu = gio::Menu::new();
-                menu.append(
-                    Some(tr!("New agent with a task…")),
-                    Some("app.new-agent-form"),
-                );
-                menu.append(Some(tr!("Agent settings…")), Some("app.agent-settings"));
-                let b = adw::SplitButton::builder()
-                    .label(label)
-                    .action_name(action)
-                    .menu_model(&menu)
-                    .tooltip_text(tip)
-                    .hexpand(true)
-                    .build();
-                b.add_css_class("flat");
-                side_buttons.append(&b);
-                continue;
-            }
-            let b = gtk::Button::with_label(label);
-            b.set_action_name(Some(action));
-            b.set_tooltip_text(Some(tip));
-            b.add_css_class("flat");
-            b.set_hexpand(true);
-            side_buttons.append(&b);
-        }
+        side_buttons.add_css_class("rv-side-buttons");
+        let add_game = gtk::Button::with_label(tr!("+ Game"));
+        add_game.set_action_name(Some("app.add-game"));
+        add_game.set_tooltip_text(Some(tr!(
+            "Add a game: new, already on Roblox, a place file or your folders (Ctrl+Shift+N)"
+        )));
+        add_game.set_hexpand(true);
+        side_buttons.append(&add_game);
+        let recruit = gtk::Button::with_label(tr!("+ Recruit"));
+        recruit.set_action_name(Some("app.recruit"));
+        recruit.set_tooltip_text(Some(tr!("Hire someone into the selected game's team")));
+        recruit.add_css_class("suggested-action");
+        recruit.set_hexpand(true);
+        side_buttons.append(&recruit);
         let side = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        side.add_css_class("rv-side");
+        let side_label = gtk::Label::new(Some(&tr!("Games").to_uppercase()));
+        side_label.set_xalign(0.0);
+        side_label.add_css_class("rv-side-label");
+        side.append(&side_label);
         side.append(&side_scroll);
         side.append(&side_buttons);
         side.set_width_request(220);
@@ -460,6 +477,7 @@ impl App {
 
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
+        view.add_top_bar(&crate::theme::stripes());
         view.set_content(Some(&toasts));
         view.add_bottom_bar(&status);
 
@@ -516,6 +534,9 @@ impl App {
             syncing_env: Cell::new(false),
             rebuilding_sidebar: Cell::new(false),
             side_menu_open: Cell::new(false),
+            shown_team: RefCell::default(),
+            // Screenshots: ROVIBE_GAMES_FOLD=1 opens the archived games.
+            games_fold_open: Cell::new(std::env::var_os("ROVIBE_GAMES_FOLD").is_some()),
             side_stale: Cell::new(false),
             archive_open: RefCell::default(),
             selected_game: RefCell::default(),
@@ -529,6 +550,7 @@ impl App {
             assets,
             memory,
             team,
+            tile_actions: RefCell::default(),
             _library: library,
             stats,
             mcp,
@@ -596,6 +618,8 @@ impl App {
         if let Ok(p) = std::env::var("ROVIBE_PAGE") {
             if PAGES.iter().any(|(n, _, _)| *n == p) {
                 a.stack.set_visible_child_name(&p);
+            } else if p == "agents" || p == "screens" {
+                a.show_screens();
             }
         }
         if std::env::var("ROVIBE_MCP_TAB").as_deref() == Ok("claude") {
@@ -605,6 +629,20 @@ impl App {
         if let Ok(f) = std::env::var("ROVIBE_MCP_ADD") {
             a.stack.set_visible_child_name("mcp");
             a.mcp.add_dialog(a.window.upcast_ref(), f.into());
+        }
+        // Screenshots: an employee's profile (ROVIBE_TEAM_PROFILE) or messaging window (ROVIBE_TEAM_CHAT).
+        for (var, chat) in [("ROVIBE_TEAM_PROFILE", false), ("ROVIBE_TEAM_CHAT", true)] {
+            if let Ok(slug) = std::env::var(var) {
+                let me = a.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
+                    me.stack.set_visible_child_name("team");
+                    if chat {
+                        me.team.talk_to(&slug);
+                    } else {
+                        me.team.show_profile(&slug);
+                    }
+                });
+            }
         }
         if let Ok(n) = std::env::var("ROVIBE_MEMORY_NOTE") {
             a.memory.open_note(&n);
@@ -709,15 +747,20 @@ impl App {
             }));
         });
         self.tile_button.set_sensitive(false);
-        // The tiles button belongs to the Agents page.
+        // The tiles button belongs to the screens (Team page, third view).
         let me = Rc::downgrade(self);
-        self.stack.connect_visible_child_name_notify(move |st| {
+        self.stack.connect_visible_child_name_notify(move |_| {
             if let Some(me) = me.upgrade() {
-                if let Some(group) = me.tile_button.parent() {
-                    group.set_visible(st.visible_child_name().as_deref() == Some("agents"));
-                }
+                me.screens_changed();
             }
         });
+        let me = Rc::downgrade(self);
+        self.team.connect_view_changed(Rc::new(move || {
+            if let Some(me) = me.upgrade() {
+                me.screens_changed();
+            }
+        }));
+        self.screens_changed();
 
         // Selecting a game row (mouse or keyboard) makes it the target of new terminals.
         let me = self.clone();
@@ -726,10 +769,22 @@ impl App {
             if me.rebuilding_sidebar.get() {
                 return;
             }
-            if let Some(SideRow::Game(s)) = me.side_rows.borrow().get(row.index() as usize) {
-                if !s.is_empty() {
+            let picked = match me.side_rows.borrow().get(row.index() as usize) {
+                Some(SideRow::Game(s)) if !s.is_empty() => Some(s.clone()),
+                _ => None,
+            };
+            if let Some(s) = picked {
+                let s = &s;
+                {
+                    let changed = me.selected_game.borrow().as_deref() != Some(s.as_str());
                     *me.selected_game.borrow_mut() = Some(s.clone());
+                    // Only the selected game shows its team: rebuild (not from inside the signal).
+                    if changed && me.shown_team.borrow().as_deref() != Some(s.as_str()) {
+                        let me = me.clone();
+                        glib::idle_add_local_once(move || me.refresh_sidebar());
+                    }
                     me.memory.set_game(Some(s));
+                    me.team.set_game(Some(s));
                     me.stats.set_game(Some(s));
                 }
             }
@@ -742,11 +797,14 @@ impl App {
                 SideRow::Terminal(t) => SideRow::Terminal(t.clone()),
                 SideRow::Agent(id) => SideRow::Agent(*id),
                 SideRow::Archived(s) => SideRow::Archived(s.clone()),
+                SideRow::Member(g, e) => SideRow::Member(g.clone(), e.clone()),
+                SideRow::GamesFold => SideRow::GamesFold,
+                SideRow::ArchivedGame(s) => SideRow::ArchivedGame(s.clone()),
             });
             match kind {
                 Some(SideRow::Game(slug)) => *me.selected_game.borrow_mut() = Some(slug),
                 Some(SideRow::Terminal(t)) => {
-                    me.stack.set_visible_child_name("agents");
+                    me.show_screens();
                     me.terminals.select_terminal(&t);
                 }
                 Some(SideRow::Agent(id)) => me.open_agent(id),
@@ -761,7 +819,18 @@ impl App {
                     let me = me.clone();
                     glib::idle_add_local_once(move || me.refresh_sidebar());
                 }
-                None => {}
+                Some(SideRow::Member(game, slug)) => {
+                    *me.selected_game.borrow_mut() = Some(game.clone());
+                    me.team.set_game(Some(&game));
+                    me.stack.set_visible_child_name("team");
+                    me.team.talk_to(&slug);
+                }
+                Some(SideRow::GamesFold) => {
+                    me.games_fold_open.set(!me.games_fold_open.get());
+                    let me = me.clone();
+                    glib::idle_add_local_once(move || me.refresh_sidebar());
+                }
+                Some(SideRow::ArchivedGame(_)) | None => {}
             }
         });
 
@@ -884,16 +953,8 @@ impl App {
         app.add_action(&equal);
         app.set_accels_for_action("app.tile-equal", &["<Ctrl><Shift>e"]);
         tile_actions.push(equal);
-        let on = self.stack.visible_child_name().as_deref() == Some("agents");
-        for a in &tile_actions {
-            a.set_enabled(on);
-        }
-        self.stack.connect_visible_child_name_notify(move |st| {
-            let on = st.visible_child_name().as_deref() == Some("agents");
-            for a in &tile_actions {
-                a.set_enabled(on);
-            }
-        });
+        *self.tile_actions.borrow_mut() = tile_actions;
+        self.screens_changed();
         self.action(app, "copy", &["<Ctrl><Shift>c"], |a| a.terminals.copy());
         self.action(app, "paste", &["<Ctrl><Shift>v"], |a| a.terminals.paste());
         self.action(
@@ -948,7 +1009,7 @@ impl App {
             };
             a.set_state(&layout.to_variant());
             me.terminals.set_layout(&layout);
-            me.stack.set_visible_child_name("agents");
+            me.show_screens();
             if !me.tile_button.is_active() && me.terminals.count() >= 2 {
                 me.tile_button.set_active(true);
             }
@@ -966,10 +1027,14 @@ impl App {
         });
         app.add_action(&a);
         self.action(app, "tile", &["<Ctrl><Shift>g"], |a| {
-            a.stack.set_visible_child_name("agents");
+            a.show_screens();
             a.tile_button.set_active(!a.tile_button.is_active());
         });
         self.action(app, "new-agent", &["<Ctrl><Shift>a"], |a| a.new_agent());
+        self.action(app, "recruit", &[], |a| {
+            a.stack.set_visible_child_name("team");
+            a.team.recruit();
+        });
         self.action(app, "new-agent-form", &[], |a| a.new_agent_form());
         self.action(app, "agent-settings", &[], |a| a.agent_settings());
         self.action(app, "settings", &["<Ctrl>comma"], |a| a.settings());
@@ -999,7 +1064,7 @@ impl App {
         let me = self.clone();
         a.connect_activate(move |_, p| {
             if let Some(i) = p.and_then(|v| v.get::<i32>()) {
-                me.stack.set_visible_child_name("agents");
+                me.show_screens();
                 me.terminals.select(i as usize);
             }
         });
@@ -1018,11 +1083,13 @@ impl App {
         let me = self.clone();
         a.connect_activate(move |_, p| {
             if let Some(name) = p.and_then(|v| v.get::<String>()) {
-                me.stack.set_visible_child_name(&name);
-                if name == "agents" {
+                if name == "agents" || name == "screens" {
+                    me.show_screens();
                     if let Some(t) = me.terminals.current() {
                         t.grab_focus();
                     }
+                } else {
+                    me.stack.set_visible_child_name(&name);
                 }
             }
         });
@@ -1053,6 +1120,8 @@ impl App {
             ("game-open", App::open_game_folder),
             ("agent-on-game", App::agent_on_game),
             ("game-remove", App::remove_game),
+            ("game-archive", App::archive_game),
+            ("game-unarchive", App::unarchive_game),
             ("game-publish", App::publish_game),
         ] {
             let a = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
@@ -1134,6 +1203,79 @@ impl App {
                 me.toast(&m);
                 me.refresh();
             }),
+        );
+    }
+
+    /// Archive a game (asks first: its running agents are stopped).
+    fn archive_game(self: &Rc<Self>, slug: String) {
+        let g = games::get(&self.ctx.borrow().db, &slug);
+        let Ok(g) = g else { return };
+        let running = rovibe_core::agents::list(&self.ctx.borrow().db, false, Some(g.id))
+            .unwrap_or_default()
+            .iter()
+            .filter(|a| a.is_active())
+            .count();
+        let mut body = tr!(
+            "{name} leaves the list of games. Its folders, memory and team are kept: \
+             \"Archived games\", at the bottom of the list, brings it back as it was.",
+            name = g.name.as_str()
+        );
+        if running > 0 {
+            body.push_str("\n\n");
+            body.push_str(&tr!(
+                "{n} session(s) still running on it will be stopped (their conversations are kept).",
+                n = running
+            ));
+        }
+        let d = adw::AlertDialog::new(
+            Some(&tr!("Archive {name}?", name = g.name.as_str())),
+            Some(&body),
+        );
+        d.add_response("cancel", tr!("Cancel"));
+        d.add_response("archive", tr!("Archive"));
+        d.set_response_appearance("archive", adw::ResponseAppearance::Suggested);
+        d.set_default_response(Some("archive"));
+        let me = self.clone();
+        d.connect_response(None, move |_, r| {
+            if r != "archive" {
+                return;
+            }
+            let (me, slug) = (me.clone(), slug.clone());
+            run_rovibe(
+                vec!["game".into(), "archive".into(), slug.clone()],
+                move |r| match r {
+                    Ok(v) => {
+                        if me.selected_game.borrow().as_deref() == Some(slug.as_str()) {
+                            *me.selected_game.borrow_mut() = None;
+                        }
+                        me.toast(&tr!(
+                            "{name} archived",
+                            name = v["game"]["name"].as_str().unwrap_or(&slug)
+                        ));
+                        me.refresh();
+                    }
+                    Err(e) => me.toast(&e),
+                },
+            );
+        });
+        d.present(Some(&self.window));
+    }
+
+    fn unarchive_game(self: &Rc<Self>, slug: String) {
+        let me = self.clone();
+        run_rovibe(
+            vec!["game".into(), "unarchive".into(), slug.clone()],
+            move |r| match r {
+                Ok(v) => {
+                    *me.selected_game.borrow_mut() = Some(slug.clone());
+                    me.toast(&tr!(
+                        "{name} is back, with its team",
+                        name = v["name"].as_str().unwrap_or(&slug)
+                    ));
+                    me.refresh();
+                }
+                Err(e) => me.toast(&e),
+            },
         );
     }
 
@@ -1231,7 +1373,7 @@ impl App {
             );
         }
         let env = ctx.config.default_environment().map(|e| e.name.clone());
-        if let Ok(list) = games::list(&ctx.db, env.as_deref()) {
+        if let Ok(list) = games::list_active(&ctx.db, env.as_deref()) {
             for g in list {
                 c.push(
                     Command::new(
@@ -1435,7 +1577,17 @@ impl App {
         let mut rows = vec![];
         let ctx = self.ctx.borrow();
         let env = ctx.config.default_environment().map(|e| e.name.clone());
-        let list = games::list(&ctx.db, env.as_deref()).unwrap_or_default();
+        let (list, archived_games): (Vec<games::Game>, Vec<games::Game>) =
+            games::list(&ctx.db, env.as_deref())
+                .unwrap_or_default()
+                .into_iter()
+                .partition(|g| !g.is_archived());
+        // Each game's team (team.rs): people who list it, or no game at all.
+        let people = ctx
+            .config
+            .default_environment()
+            .and_then(|e| rovibe_core::team::list(e, false).ok())
+            .unwrap_or_default();
         let tabs = self.terminals.tabs();
         // Every game's colour (tabs may show games of other environments).
         self.terminals.set_game_colors(
@@ -1490,13 +1642,34 @@ impl App {
             }
             rows.push(SideRow::Game(String::new()));
         }
+        // The selected game (else the first) lists its team; the others say how many they are.
+        let team_of = self
+            .selected_game
+            .borrow()
+            .clone()
+            .filter(|s| list.iter().any(|g| &g.slug == s))
+            .or_else(|| list.first().map(|g| g.slug.clone()));
+        *self.shown_team.borrow_mut() = team_of.clone();
         for g in &list {
+            let members: Vec<_> = people
+                .iter()
+                .filter(|e| rovibe_core::team::works_on(&e.profile, Some(&g.slug)))
+                .collect();
+            let expanded = team_of.as_deref() == Some(g.slug.as_str());
             let b = gtk::Box::new(gtk::Orientation::Vertical, 0);
             let name = gtk::Label::new(Some(&g.name));
             name.set_xalign(0.0);
             name.add_css_class("rv-game");
             b.append(&name);
-            let sub = gtk::Label::new(Some(&g.slug));
+            let sub = gtk::Label::new(Some(&if expanded || members.is_empty() {
+                g.slug.clone()
+            } else {
+                tr!(
+                    "{slug} · {n} employee(s)",
+                    slug = g.slug.as_str(),
+                    n = members.len()
+                )
+            }));
             sub.set_xalign(0.0);
             sub.add_css_class("rv-slug");
             b.append(&sub);
@@ -1514,6 +1687,7 @@ impl App {
                 (tr!("Open its folder"), "game-open"),
                 (tr!("Publish to players…"), "game-publish"),
                 (tr!("New shell in its folder"), "terminal-in-game"),
+                (tr!("Archive this game…"), "game-archive"),
                 (tr!("Remove from RoVibe…"), "game-remove"),
             ] {
                 let item = gio::MenuItem::new(Some(label), None);
@@ -1551,7 +1725,16 @@ impl App {
             row.add_controller(right);
             self.sidebar.append(&row);
             rows.push(SideRow::Game(g.slug.clone()));
-            for a in agents.iter().filter(|a| a.game_id == Some(g.id)) {
+            if expanded {
+                for e in &members {
+                    rows.push(self.member_row(g, e, &agents));
+                }
+            }
+            // Sessions that are not an employee's (the Discord orchestrator, the Stats analysis…).
+            for a in agents
+                .iter()
+                .filter(|a| a.game_id == Some(g.id) && a.employee.is_none())
+            {
                 rows.push(self.agent_row(a));
             }
             for t in tabs
@@ -1563,7 +1746,7 @@ impl App {
             // Last under the game: the "Archived" fold, closed by default.
             let arch: Vec<_> = archived
                 .iter()
-                .filter(|a| a.game_id == Some(g.id))
+                .filter(|a| a.game_id == Some(g.id) && a.employee.is_none())
                 .collect();
             if !arch.is_empty() {
                 let open = self.archive_open.borrow().contains(&g.slug);
@@ -1598,6 +1781,32 @@ impl App {
                 rows.push(self.terminal_row(t));
             }
         }
+        // At the bottom: the archived games, folded.
+        if !archived_games.is_empty() {
+            let open = self.games_fold_open.get();
+            let b = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            b.add_css_class("rv-games-fold");
+            b.set_margin_top(10);
+            let arrow = gtk::Image::from_icon_name(if open {
+                "pan-down-symbolic"
+            } else {
+                "pan-end-symbolic"
+            });
+            let l = gtk::Label::new(Some(&tr!("Archived games ({n})", n = archived_games.len())));
+            l.set_xalign(0.0);
+            b.append(&arrow);
+            b.append(&l);
+            b.set_tooltip_text(Some(tr!(
+                "Games you put away: their folders, memory and team are kept. Bring one back from its menu."
+            )));
+            self.sidebar.append(&b);
+            rows.push(SideRow::GamesFold);
+            if open {
+                for g in &archived_games {
+                    rows.push(self.archived_game_row(g));
+                }
+            }
+        }
         // Keep the selected game highlighted (or select the first game).
         let selected = self.selected_game.borrow().clone();
         let pos = rows
@@ -1616,6 +1825,81 @@ impl App {
                 .select_row(self.sidebar.row_at_index(i as i32).as_ref());
         }
         self.schedule_agent_sync();
+    }
+
+    /// An employee under their game: their state, a click opens the messaging window.
+    fn member_row(
+        self: &Rc<Self>,
+        g: &games::Game,
+        e: &rovibe_core::team::Employee,
+        agents: &[rovibe_core::agents::Agent],
+    ) -> SideRow {
+        let p = &e.profile;
+        let live = agents
+            .iter()
+            .filter(|a| a.employee.as_deref() == Some(p.slug.as_str()) && a.is_active())
+            .max_by_key(|a| a.id);
+        let (class, state) = match live {
+            Some(a) if a.state == "waiting" || a.state == "blocked" => {
+                ("waiting", tr!("waits for you"))
+            }
+            Some(_) => ("working", tr!("at work")),
+            None if e.unread_reports > 0 => ("done", tr!("finished")),
+            None => ("stopped", tr!("on a break")),
+        };
+        let b = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        b.add_css_class("rv-agent");
+        b.add_css_class("rv-member");
+        let dot = gtk::Label::new(Some("●"));
+        dot.add_css_class(&format!("rv-dot-{class}"));
+        let name = gtk::Label::new(Some(&p.name));
+        name.set_xalign(0.0);
+        name.set_hexpand(true);
+        name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let st = gtk::Label::new(Some(state));
+        st.add_css_class("rv-member-state");
+        b.append(&dot);
+        b.append(&name);
+        b.append(&st);
+        let mut tip = tr!(
+            "{name} · {cli}\nClick to talk to them (their screen: in the office)",
+            name = p.name.as_str(),
+            cli = p.cli.as_str()
+        );
+        if let Some(m) = live.and_then(|a| a.waiting_for.as_ref().or(a.last_message.as_ref())) {
+            tip.push_str(&format!("\n{m}"));
+        }
+        b.set_tooltip_text(Some(&tip));
+        self.sidebar.append(&b);
+        if let Some(row) = b.parent().and_downcast::<gtk::ListBoxRow>() {
+            row.set_selectable(false);
+            row.add_css_class("rv-member-row");
+        }
+        SideRow::Member(g.slug.clone(), p.slug.clone())
+    }
+
+    /// An archived game in the open fold: dimmed, with "Bring back" in its menu.
+    fn archived_game_row(self: &Rc<Self>, g: &games::Game) -> SideRow {
+        let b = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        b.add_css_class("rv-archived");
+        let name = gtk::Label::new(Some(&g.name));
+        name.set_xalign(0.0);
+        name.set_hexpand(true);
+        name.add_css_class("rv-game");
+        b.append(&name);
+        let back = gtk::Button::with_label(tr!("Bring back"));
+        back.add_css_class("flat");
+        back.set_valign(gtk::Align::Center);
+        back.set_tooltip_text(Some(tr!("Back in the list, with its team")));
+        back.set_action_name(Some("app.game-unarchive"));
+        back.set_action_target_value(Some(&g.slug.to_variant()));
+        b.append(&back);
+        self.sidebar.append(&b);
+        if let Some(row) = b.parent().and_downcast::<gtk::ListBoxRow>() {
+            row.set_selectable(false);
+            row.set_activatable(false);
+        }
+        SideRow::ArchivedGame(g.slug.clone())
     }
 
     fn agent_row(self: &Rc<Self>, a: &rovibe_core::agents::Agent) -> SideRow {
@@ -1870,7 +2154,7 @@ impl App {
         let (quick, game) = {
             let c = self.ctx.borrow();
             let env = c.config.default_environment().map(|e| e.name.clone());
-            let list = games::list(&c.db, env.as_deref()).unwrap_or_default();
+            let list = games::list_active(&c.db, env.as_deref()).unwrap_or_default();
             let selected = self
                 .selected_game
                 .borrow()
@@ -2057,7 +2341,7 @@ impl App {
 
     /// Shows an agent's session in a tab (`rovibe agent attach`), or selects its tab.
     fn open_agent(self: &Rc<Self>, id: i64) {
-        self.stack.set_visible_child_name("agents");
+        self.show_screens();
         if let Some(t) = self.terminals.of_agent(id) {
             self.terminals.select_terminal(&t);
             return;
@@ -2085,6 +2369,27 @@ impl App {
         self.terminals
             .open(&a.name, &cwd, Some(argv), a.game.clone(), Some(id));
         self.refresh_sidebar();
+    }
+
+    /// The employees' screens: the Team page's third view.
+    fn show_screens(&self) {
+        self.stack.set_visible_child_name("team");
+        self.team.show_screens();
+    }
+
+    fn screens_shown(&self) -> bool {
+        self.stack.visible_child_name().as_deref() == Some("team") && self.team.screens_shown()
+    }
+
+    /// The tiles button and actions follow the screens.
+    fn screens_changed(&self) {
+        let on = self.screens_shown();
+        if let Some(group) = self.tile_button.parent() {
+            group.set_visible(on);
+        }
+        for a in self.tile_actions.borrow().iter() {
+            a.set_enabled(on);
+        }
     }
 
     fn stop_agent(self: &Rc<Self>, id: i64) {
@@ -2594,7 +2899,7 @@ impl App {
                 ),
             }
         };
-        self.stack.set_visible_child_name("agents");
+        self.show_screens();
         self.terminals.open(&title, &cwd, None, game, None);
     }
 }

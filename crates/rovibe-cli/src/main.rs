@@ -271,6 +271,15 @@ enum GameCmd {
         game: String,
         language: String,
     },
+    /// Archive a game: hidden from the window's list, its running agents stopped. Its folders, memory,
+    /// team and conversations are kept; `unarchive` brings it back as it was.
+    Archive {
+        game: String,
+    },
+    /// Bring an archived game back.
+    Unarchive {
+        game: String,
+    },
     /// Remove a game from the registry (its files are not touched).
     Rm {
         game: String,
@@ -762,13 +771,14 @@ fn game_cmd(c: GameCmd, json: bool) -> anyhow::Result<()> {
             }
             for g in &list {
                 println!(
-                    "{:<24} {:<28} {:<10} {}",
+                    "{:<24} {:<28} {:<10} {}{}",
                     g.slug,
                     g.name,
                     g.environment,
                     g.universe_id
                         .map(|u| format!("universe {u}"))
-                        .unwrap_or_default()
+                        .unwrap_or_default(),
+                    if g.is_archived() { "  (archived)" } else { "" }
                 );
             }
             Ok(())
@@ -1066,6 +1076,33 @@ fn game_cmd(c: GameCmd, json: bool) -> anyhow::Result<()> {
             for f in changed {
                 println!("  updated {}", display_path(&f));
             }
+            Ok(())
+        }
+        GameCmd::Archive { game } => {
+            let g = games::get(&ctx.db, &game)?;
+            let mut stopped = vec![];
+            for a in rovibe_core::agents::list(&ctx.db, true, Some(g.id))? {
+                if a.is_active() {
+                    rovibe_core::agents::stop(&ctx.db, &a)?;
+                    stopped.push(a.name);
+                }
+            }
+            let g = games::set_archived(&ctx.db, &g.slug, true)?;
+            if json {
+                return print_json(&serde_json::json!({ "game": g, "stopped": stopped }));
+            }
+            println!("archived {} ({})", g.slug, g.name);
+            if !stopped.is_empty() {
+                println!("stopped: {}", stopped.join(", "));
+            }
+            Ok(())
+        }
+        GameCmd::Unarchive { game } => {
+            let g = games::set_archived(&ctx.db, &game, false)?;
+            if json {
+                return print_json(&g);
+            }
+            println!("{} ({}) is back", g.slug, g.name);
             Ok(())
         }
         GameCmd::Rm { game, yes } => {

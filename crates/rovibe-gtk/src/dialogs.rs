@@ -243,7 +243,7 @@ pub fn new_agent(
     let (slugs, names): (Vec<String>, Vec<String>) = {
         let c = ctx.borrow();
         let env = c.config.default_environment().map(|e| e.name.clone());
-        games::list(&c.db, env.as_deref())
+        games::list_active(&c.db, env.as_deref())
             .unwrap_or_default()
             .into_iter()
             .map(|g| (g.slug, g.name))

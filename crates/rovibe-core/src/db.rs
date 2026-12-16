@@ -560,6 +560,10 @@ CREATE TABLE asset_tool (
   last_at INTEGER
 );
 "#,
+    // 23 — archived games (games.rs): hidden from the window's list, their team and memory kept.
+    r#"
+ALTER TABLE game ADD COLUMN archived_at INTEGER;
+"#,
 ];
 
 /// Opens the database, sets the connection pragmas and runs pending migrations.

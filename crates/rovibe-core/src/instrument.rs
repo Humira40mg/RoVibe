@@ -316,7 +316,7 @@ pub fn update_live_all(
     cfg: &Config,
 ) -> (Vec<LiveUpdate>, Vec<(String, String)>) {
     let (mut done, mut failed) = (vec![], vec![]);
-    for g in crate::games::list(conn, None).unwrap_or_default() {
+    for g in crate::games::list_active(conn, None).unwrap_or_default() {
         match update_live(cfg, &g) {
             Ok(Some(u)) => {
                 let _ = crate::journal::log(

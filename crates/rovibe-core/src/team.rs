@@ -487,6 +487,15 @@ fn check_right_of(
 }
 
 /// The team, by hiring date; with `former`, those who left too.
+/// Whether this employee belongs to the game's team: they list it, or list no game (hired before
+/// teams were per game: they work on every game until given one). No game: everyone.
+pub fn works_on(p: &Profile, game: Option<&str>) -> bool {
+    match game {
+        None => true,
+        Some(g) => p.games.is_empty() || p.games.iter().any(|x| x == g),
+    }
+}
+
 pub fn list(env: &Environment, former: bool) -> anyhow::Result<Vec<Employee>> {
     let mut out = vec![];
     let mut scan = |root: PathBuf, is_former: bool| {
@@ -1926,6 +1935,16 @@ pub fn mtime_s(p: &Path) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_team_per_game() {
+        let mut p = Profile::default();
+        assert!(works_on(&p, Some("boat")), "no game listed: every game");
+        p.games = vec!["boat".into()];
+        assert!(works_on(&p, Some("boat")));
+        assert!(!works_on(&p, Some("obby")));
+        assert!(works_on(&p, None));
+    }
+
     use super::*;
     use crate::config::Environment;
 

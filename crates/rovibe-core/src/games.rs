@@ -31,6 +31,8 @@ pub struct Game {
     pub color: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// When it was archived (`archive`): hidden from the window's list until brought back.
+    pub archived_at: Option<i64>,
 }
 
 /// What `game add` accepts. Only `name` is required when the config has a default environment.
@@ -96,7 +98,7 @@ pub fn parse_color(s: &str) -> anyhow::Result<String> {
 }
 
 const COLS: &str = "id, slug, name, environment, folder_name, folders, repo_path, universe_id, place_id, \
-                    world_path, notes, created_at, updated_at, language, color";
+                    world_path, notes, created_at, updated_at, language, color, archived_at";
 
 fn from_row(r: &Row) -> rusqlite::Result<Game> {
     let folders: Option<String> = r.get(5)?;
@@ -118,6 +120,7 @@ fn from_row(r: &Row) -> rusqlite::Result<Game> {
         updated_at: r.get(12)?,
         language: r.get(13)?,
         color: r.get(14)?,
+        archived_at: r.get(15)?,
     })
 }
 
@@ -230,6 +233,15 @@ pub fn list(conn: &Connection, environment: Option<&str>) -> anyhow::Result<Vec<
     Ok(out)
 }
 
+/// The games not archived: what the window lists and what background work (live stats, modules)
+/// looks after.
+pub fn list_active(conn: &Connection, environment: Option<&str>) -> anyhow::Result<Vec<Game>> {
+    Ok(list(conn, environment)?
+        .into_iter()
+        .filter(|g| !g.is_archived())
+        .collect())
+}
+
 /// Finds a game by slug, numeric id or exact name (case-insensitive).
 pub fn find(conn: &Connection, key: &str) -> anyhow::Result<Option<Game>> {
     let sql = format!(
@@ -331,6 +343,33 @@ pub fn set_language(conn: &Connection, key: &str, language: &str) -> anyhow::Res
     get(conn, &g.slug)
 }
 
+impl Game {
+    pub fn is_archived(&self) -> bool {
+        self.archived_at.is_some()
+    }
+}
+
+/// Archives a game (`on`) or brings it back. Nothing is deleted: folders, memory, team and agents'
+/// conversations stay; the window lists it under "Archived games".
+pub fn set_archived(conn: &Connection, key: &str, on: bool) -> anyhow::Result<Game> {
+    let g = get(conn, key)?;
+    if g.is_archived() == on {
+        return Ok(g);
+    }
+    conn.execute(
+        "UPDATE game SET archived_at = ?2 WHERE id = ?1",
+        params![g.id, on.then(now)],
+    )?;
+    crate::journal::log(
+        conn,
+        "user",
+        None,
+        if on { "game.archive" } else { "game.unarchive" },
+        &serde_json::json!({ "slug": g.slug }),
+    )?;
+    get(conn, &g.slug)
+}
+
 pub fn remove(conn: &Connection, key: &str) -> anyhow::Result<Game> {
     let g = get(conn, key)?;
     conn.execute("DELETE FROM game WHERE id = ?1", params![g.id])?;
@@ -410,6 +449,33 @@ mod tests {
         cfg.add_environment(Environment::new("roblox", dir.path().to_str().unwrap()))
             .unwrap();
         (crate::db::open_in_memory().unwrap(), cfg, dir)
+    }
+
+    #[test]
+    fn archived_games_leave_the_list_and_come_back() {
+        let (c, cfg, _d) = setup();
+        for name in ["Boat", "Obby"] {
+            add(
+                &c,
+                &cfg,
+                NewGame {
+                    name: name.into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        let g = set_archived(&c, "obby", true).unwrap();
+        assert!(g.is_archived());
+        let active: Vec<_> = list_active(&c, None)
+            .unwrap()
+            .into_iter()
+            .map(|g| g.slug)
+            .collect();
+        assert_eq!(active, vec!["boat"]);
+        assert_eq!(list(&c, None).unwrap().len(), 2, "archived, not removed");
+        assert!(!set_archived(&c, "obby", false).unwrap().is_archived());
+        assert_eq!(list_active(&c, None).unwrap().len(), 2);
     }
 
     #[test]
