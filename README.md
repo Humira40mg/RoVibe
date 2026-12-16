@@ -14,8 +14,8 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
   recipes, with previews, in-app playback and full-text search. Generation tools check the library first,
   so agents reuse what you already have instead of regenerating it.
 - **Game memory** — an Obsidian-compatible Markdown vault of each game's systems, script modules (with their
-  `require` graph), decisions and lessons, written by you and by agents. Agents search it before building
-  something and are briefed from it when they start.
+  `require` graph), decisions and lessons, written by you and by agents. Agents search it (by words, and by
+  meaning with a local model) before building something and are briefed from it when they start.
 - **Context documents** — give a game its game design document, story, art direction or references when you
   add it (or later from its menu): its agents get the list when they start and read what their task needs.
 - **Game design interview** — no game design document yet? Answer guided questions (typed or dictated) with an AI
@@ -110,6 +110,11 @@ On Arch Linux, a package can be built instead (`rovibe-git`, the latest commit o
 ```bash
 cd packaging/arch && makepkg -si    # installs /usr/bin/rovibe, /usr/bin/rovibe-app, the launcher and the icon
 ```
+
+Optional, for searching the memory by meaning: [Ollama](https://ollama.com/download) with Google's EmbeddingGemma
+model (runs locally on the CPU, about 600 MB). Once Ollama is running, `rovibe memory semantic --setup` downloads
+the model and indexes the memory; without it, memory search works by words alone
+([`docs/MEMORY.md`](docs/MEMORY.md#search-by-meaning)). Git is used to version the memory vault.
 
 Either way RoVibe appears in application launchers (Rofi `drun`, desktop menus) as **RoVibe**.
 
