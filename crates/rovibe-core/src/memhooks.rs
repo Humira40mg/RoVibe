@@ -4,9 +4,10 @@
 //! - `UserPromptSubmit`: the notes that match the message come with it (memory::recall);
 //! - `Stop`: the agent's last answer becomes its session report (the pile on the desk), and the
 //!   session goes into the word-for-word archive (at most every few minutes);
-//! - `PreCompact`: the session is archived before Claude shortens it, and the summary is told what to
-//!   keep;
-//! - `SessionEnd`: last archive, and an employee's coffee break starts when it is due.
+//! - `PreCompact`: the session is archived before Claude shortens it, the summary is told what to
+//!   keep, and a session on a mission leaves its handover note (RELAIS.md, read again with the
+//!   briefing once the conversation is shortened);
+//! - `SessionEnd`: last archive and handover note, and an employee's coffee break starts when it is due.
 //!
 //! A failure here never stops the agent: errors are printed to stderr (Claude Code logs them).
 
@@ -88,6 +89,27 @@ fn archive(
     }
 }
 
+/// The handover note of a session on a mission (`missions/<id>/RELAIS.md`), from its transcript.
+fn relay(cfg: &Config, env: &Environment, a: &Agent, input: &Value, why: &str) {
+    let (Some(slug), Some(id), Some(t)) = (
+        employee(env, a),
+        a.mission.as_deref(),
+        input["transcript_path"].as_str(),
+    ) else {
+        return;
+    };
+    let Ok(jsonl) = std::fs::read_to_string(t) else {
+        return;
+    };
+    let previous = team::read_relay(env, slug, id).ok().flatten();
+    let Some(text) = team::relay_from_transcript(&jsonl, previous.as_deref(), why) else {
+        return;
+    };
+    if let Err(e) = team::write_relay(env, slug, id, &text, cfg.memory.git) {
+        eprintln!("rovibe: handover note not written: {e:#}");
+    }
+}
+
 /// The report of the session: the task and the agent's last answer.
 fn report(env: &Environment, a: &Agent, input: &Value) {
     let Some(text) = input["last_assistant_message"]
@@ -163,6 +185,7 @@ pub fn on_hook(
         }
         "PreCompact" => {
             archive(conn, cfg, env, a, input, 0);
+            relay(cfg, env, a, input, "before the conversation was shortened");
             Some(COMPACT_KEEP.to_string())
         }
         "Stop" => {
@@ -172,6 +195,7 @@ pub fn on_hook(
         }
         "SessionEnd" => {
             archive(conn, cfg, env, a, input, 0);
+            relay(cfg, env, a, input, "when the previous session ended");
             if let Some(slug) = employee(env, a) {
                 if let Ok(e) = team::current(env, slug) {
                     if crate::coffee::due(cfg, env, &e, now()) {

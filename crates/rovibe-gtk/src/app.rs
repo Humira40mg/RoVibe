@@ -22,6 +22,7 @@ use crate::memory_page::MemoryPage;
 use crate::palette::{Command, Palette};
 use crate::stats_page::StatsPage;
 use crate::studio_page::{StudioAction, StudioPage, run_rovibe};
+use crate::team_page::{TeamActions, TeamPage};
 use crate::terminals::Terminals;
 use rovibe_core::locks::Resource;
 
@@ -63,6 +64,7 @@ pub struct App {
     studio: StudioPage,
     assets: Rc<AssetsPage>,
     memory: Rc<MemoryPage>,
+    team: Rc<TeamPage>,
     stats: Rc<StatsPage>,
     mcp: Rc<McpPage>,
     blender: Rc<BlenderPage>,
@@ -80,8 +82,9 @@ pub struct App {
     _db_monitors: Vec<gio::FileMonitor>,
 }
 
-const PAGES: [(&str, &str, &str); 7] = [
+const PAGES: [(&str, &str, &str); 8] = [
     ("agents", tr_noop!("Agents"), "utilities-terminal-symbolic"),
+    ("team", tr_noop!("Team"), "system-users-symbolic"),
     ("assets", tr_noop!("Assets"), "folder-pictures-symbolic"),
     ("memory", tr_noop!("Memory"), "x-office-document-symbolic"),
     ("stats", tr_noop!("Stats"), "x-office-spreadsheet-symbolic"),
@@ -228,6 +231,29 @@ impl App {
                 }
             }),
         );
+        let team = {
+            let (t, s, o) = (app_cell.clone(), app_cell.clone(), app_cell.clone());
+            TeamPage::new(
+                ctx.clone(),
+                TeamActions {
+                    toast: Rc::new(move |m: &str| {
+                        if let Some(app) = t.borrow().upgrade() {
+                            app.toast(m);
+                        }
+                    }),
+                    start: Rc::new(move |req, done| {
+                        if let Some(app) = s.borrow().upgrade() {
+                            app.start_agent(req, done);
+                        }
+                    }),
+                    open_agent: Rc::new(move |id| {
+                        if let Some(app) = o.borrow().upgrade() {
+                            app.open_agent(id);
+                        }
+                    }),
+                },
+            )
+        };
         let cell = app_cell.clone();
         let ask_cell = app_cell.clone();
         let stats = StatsPage::new(
@@ -245,6 +271,8 @@ impl App {
                         name: Some("Stats analysis".into()),
                         model: None,
                         permission_mode: None,
+                        employee: None,
+                        mission: None,
                     };
                     app.start_agent(req, Rc::new(|_| {}));
                 }
@@ -286,6 +314,8 @@ impl App {
                 assets.root.clone()
             } else if *name == "memory" {
                 memory.root.clone()
+            } else if *name == "team" {
+                team.root.clone()
             } else if *name == "stats" {
                 stats.root.clone()
             } else if *name == "blender" {
@@ -469,6 +499,7 @@ impl App {
             studio,
             assets,
             memory,
+            team,
             stats,
             mcp,
             blender,
@@ -494,6 +525,7 @@ impl App {
         }
         a.wire(app);
         a.refresh();
+        a.retire_old_agents();
         // Measurement hook (scripts/measure.sh without xdotool): open N terminals at start.
         // A count, or game slugs (comma-separated): one shell each.
         if let Ok(v) = std::env::var("ROVIBE_OPEN_TERMINALS") {
@@ -1813,6 +1845,8 @@ impl App {
             name: None,
             model: None,
             permission_mode: None,
+            employee: None,
+            mission: None,
         };
         self.start_agent(req, Rc::new(|_| {}));
     }
@@ -1874,6 +1908,33 @@ impl App {
             Err(e) => me.toast(&e.to_string()),
         });
         self.toasts.add_toast(t);
+    }
+
+    /// Once, after the update that brought the team: the agents of the old one-agent-per-task list
+    /// go (the user chose it; Claude Code keeps their transcripts), and the Team page opens to hire.
+    fn retire_old_agents(self: &Rc<Self>) {
+        let n = rovibe_core::agents::legacy(&self.ctx.borrow().db)
+            .map(|v| v.len())
+            .unwrap_or(0);
+        if n == 0 {
+            return;
+        }
+        let me = self.clone();
+        run_rovibe(vec!["agent".into(), "retire-old".into()], move |r| {
+            match r {
+                Ok(v) => {
+                    let n = v["deleted"].as_u64().unwrap_or(0);
+                    me.toast(&tr!(
+                        "The team replaces the agent list: {n} old agent(s) removed. Recruit your first employee on the Team page.",
+                        n
+                    ));
+                }
+                Err(e) => me.toast(&e),
+            }
+            me.refresh_sidebar();
+            me.stack.set_visible_child_name("team");
+            me.team.reload(true);
+        });
     }
 
     fn new_agent_form(self: &Rc<Self>) {

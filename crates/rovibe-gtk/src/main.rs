@@ -24,6 +24,7 @@ mod ptt;
 mod publish;
 mod stats_page;
 mod studio_page;
+mod team_page;
 mod terminals;
 
 use adw::prelude::*;

@@ -1117,6 +1117,149 @@ pub fn read_relay(env: &Environment, slug: &str, id: &str) -> anyhow::Result<Opt
         .map(|t| split_note(&t).1.trim().to_string()))
 }
 
+/// One mission of a current employee.
+pub fn mission(env: &Environment, slug: &str, id: &str) -> anyhow::Result<Mission> {
+    mission_at(&mission_dir(env, slug, id)?)
+}
+
+/// The first message of a fresh session that goes on with a mission (the mission and its handover
+/// note come in the briefing).
+pub fn continue_prompt(title: &str) -> String {
+    format!(
+        "Go on with your mission « {} »: it is in your briefing with its handover note (RELAIS.md). Say in one \
+         sentence where it stands, then continue.",
+        one_line(title)
+    )
+}
+
+/// Longest handover note put in a briefing.
+const RELAY_BRIEF_MAX: usize = 6000;
+
+/// The mission part of a session's briefing: what to do and, when a session already worked on it, its
+/// handover note.
+pub fn mission_briefing(env: &Environment, slug: &str, id: &str) -> Option<String> {
+    let d = mission_dir(env, slug, id).ok()?;
+    let m = mission_at(&d).ok()?;
+    let mut out = format!(
+        "## Your mission: {} ({})\n\n{}\n",
+        m.title,
+        d.join("MISSION.md").display(),
+        m.instruction
+    );
+    if let Some(w) = &m.done_when {
+        out.push_str(&format!("\nDone when: {w}\n"));
+    }
+    out.push_str(
+        "\nThis session works on this mission only. When it is done, say so plainly in your last answer: the \
+         user closes it.\n",
+    );
+    if let Some(r) = std::fs::read_to_string(d.join("RELAIS.md"))
+        .ok()
+        .map(|t| split_note(&t).1.trim().to_string())
+        .filter(|t| !t.is_empty())
+    {
+        out.push_str(&format!(
+            "\n## Handover note ({})\n\nAn earlier session on this mission (or this one, before its conversation was \
+             shortened) left this. Go on from there instead of starting over; check what it says before you rely \
+             on it.\n\n{}\n",
+            d.join("RELAIS.md").display(),
+            trim_to(&r, RELAY_BRIEF_MAX)
+        ));
+    }
+    Some(out)
+}
+
+/// The handover note RoVibe writes from a session's transcript (JSON lines) before its conversation is
+/// shortened or when it ends: where it stood, what the user said lately, the files changed. `previous`:
+/// the note it replaces, kept short at the end.
+pub fn relay_from_transcript(jsonl: &str, previous: Option<&str>, why: &str) -> Option<String> {
+    let mut user: Vec<String> = vec![];
+    let mut last_answer: Option<String> = None;
+    let mut files: Vec<String> = vec![];
+    for line in jsonl.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if v["isMeta"].as_bool() == Some(true)
+            || v["isSidechain"].as_bool() == Some(true)
+            || v["isCompactSummary"].as_bool() == Some(true)
+        {
+            continue;
+        }
+        let role = v["type"].as_str().unwrap_or_default();
+        let mut texts: Vec<String> = vec![];
+        match &v["message"]["content"] {
+            Value::String(s) => texts.push(s.clone()),
+            Value::Array(items) => {
+                for it in items {
+                    match it["type"].as_str() {
+                        Some("text") => texts.extend(it["text"].as_str().map(str::to_string)),
+                        Some("tool_use") if role == "assistant" => {
+                            let name = it["name"].as_str().unwrap_or_default();
+                            if ["Edit", "Write", "MultiEdit", "NotebookEdit"].contains(&name) {
+                                let i = &it["input"];
+                                if let Some(f) =
+                                    i["file_path"].as_str().or(i["notebook_path"].as_str())
+                                {
+                                    if !files.iter().any(|x| x == f) {
+                                        files.push(f.to_string());
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        let text = texts.join("\n").trim().to_string();
+        if text.is_empty() || text.starts_with('<') {
+            continue;
+        }
+        match role {
+            "user" => user.push(text),
+            "assistant" => last_answer = Some(text),
+            _ => {}
+        }
+    }
+    if user.is_empty() && last_answer.is_none() && files.is_empty() {
+        return None;
+    }
+    let mut out = format!("Written by RoVibe {why}.\n");
+    if let Some(a) = &last_answer {
+        out.push_str(&format!(
+            "\n## Where it stood (the last answer)\n\n{}\n",
+            trim_to(a, 2500)
+        ));
+    }
+    if !user.is_empty() {
+        out.push_str("\n## What the user said lately (oldest first)\n\n");
+        let from = user.len().saturating_sub(6);
+        for u in &user[from..] {
+            out.push_str(&format!("- {}\n", trim_to(&one_line(u), 500)));
+        }
+    }
+    if !files.is_empty() {
+        out.push_str("\n## Files changed\n\n");
+        for f in files.iter().take(40) {
+            out.push_str(&format!("- {f}\n"));
+        }
+        if files.len() > 40 {
+            out.push_str(&format!("- …and {} more\n", files.len() - 40));
+        }
+    }
+    if let Some(p) = previous.map(str::trim).filter(|p| !p.is_empty()) {
+        // Only the previous note's own part, not the one it kept in turn.
+        let own = p.split("\n## Before that").next().unwrap_or(p);
+        out.push_str(&format!(
+            "\n## Before that (the previous handover note)\n\n{}\n",
+            trim_to(own.trim(), 1500)
+        ));
+    }
+    Some(out)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Archives: each session word for word (the conversation's text and the tools used, not the tools'
 // output), so a detail no note kept can still be found (memory_recall). Claude Code deletes its own

@@ -1,4 +1,4 @@
-# Other agent CLIs (Codex, OpenCode, your own)
+# Other agent CLIs (Codex, OpenCode, Antigravity, your own)
 
 RoVibe is built around Claude Code, but an agent can run another coding CLI. Pick it once in **Agent settings…** (the
 arrow next to *+ Agent*, or menu › Agent settings…) by typing its command in *Command*, for example
@@ -6,7 +6,7 @@ arrow next to *+ Agent*, or menu › Agent settings…) by typing its command in
 
 ```toml
 [agents]
-cli = "codex"                 # claude (default) · codex · opencode · a profile below
+cli = "codex"                 # claude (default) · codex · opencode · agy · a profile below
 cli_args = ["--model", "gpt-5"]
 ```
 
@@ -30,6 +30,7 @@ Approvals: Codex and OpenCode ask (or not) according to their own settings. Sinc
 |---|---|---|---|
 | `codex` | `codex [args] "<message>"` | last argument | `-c mcp_servers.<name>.command=…`, `.args=…`, `.env={…}` |
 | `opencode` | `opencode [args] --prompt "<message>"` | `--prompt` | `OPENCODE_CONFIG_CONTENT={"mcp":{"servers":{…}}}` (local servers, `environment`) |
+| `agy` (Antigravity CLI) | `agy [args] -i "<message>"` (runs the message, then stays interactive) | `-i` | none on the command line: add RoVibe's server once with `agy mcp add` (command `rovibe mcp`) |
 
 They follow each CLI's documentation as of December 2026. If a version of the CLI changes how it takes them, override
 the profile (below) or set `mcp = "none"` and add RoVibe's server (`rovibe mcp`) in the CLI's own config.
@@ -45,5 +46,5 @@ mcp = "none"                  # codex · opencode · none
 model_flag = "--model"        # optional
 ```
 
-A profile named `codex` or `opencode` replaces the built-in one. Each agent's command line (without its environment)
+A profile named `codex`, `opencode` or `agy` replaces the built-in one. Each agent's command line (without its environment)
 is written to `<state dir>/agents/<id>/launch.json`.
