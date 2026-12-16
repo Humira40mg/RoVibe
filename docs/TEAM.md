@@ -68,6 +68,27 @@ office, wearing their colour, with the sub-agent's task as a tooltip, and leaves
 `SubagentStart`, `SubagentStop`; a session end sends every intern home). Its result goes to its boss, so it writes no
 report. Other CLIs give no such signal: their sub-agents stay invisible.
 
+## A team per game
+
+The game selected in the sidebar shows its team: under the game, its employees and what they are doing (at work,
+waits for you, finished, on a break; a click opens the messaging window), and the Team page shows the same people in
+the office. Someone hired there joins that game's team (`rovibe team hire … --game <slug>`). Their profile's
+**Lend…** button puts them on other games' teams too, or takes them back (`rovibe team edit <slug> --games a,b`).
+An employee who lists no game (hired before teams were per game) is on every team until given one.
+
+## Screens
+
+The Team page has three views: **Office**, **List** and **Screens**. Screens holds the terminals: an employee's CLI
+(click their computer), other sessions and shells, as tabs or side by side (Ctrl+Shift+G). There is no separate
+Agents page any more.
+
+## Archived games
+
+A game's menu › **Archive this game…** takes it out of the list (`rovibe game archive <slug>`): its running sessions
+are stopped (their conversations are kept), live stats and the Stats module leave it alone, and nothing else changes:
+folders, memory, team and history stay. "Archived games", folded at the bottom of the sidebar, lists them; **Bring
+back** (`rovibe game unarchive <slug>`) puts the game back with its team as it was.
+
 ## The old agent list
 
 The update that brought the team marks every agent of the old list (agents without an employee). When the window

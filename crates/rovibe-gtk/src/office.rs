@@ -193,8 +193,13 @@ fn fill_rounded(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64, c: Rgb) {
 }
 
 fn font(cr: &Context, size: f64, bold: bool) {
+    // Signs and names in the title font, small print in the text font (theme.rs ships both).
     cr.select_font_face(
-        "Serif",
+        if bold {
+            crate::theme::TITLE_FONT
+        } else {
+            crate::theme::TEXT_FONT
+        },
         FontSlant::Normal,
         if bold {
             FontWeight::Bold

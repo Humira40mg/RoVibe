@@ -115,7 +115,7 @@ impl OrchestratorServer {
         };
         let queued = orchestrator::queued(&ctx.db).map_err(err)?;
         let list = agents::list(&ctx.db, a.archived.unwrap_or(false), gid).map_err(err)?;
-        let games: Vec<_> = games::list(&ctx.db, None)
+        let games: Vec<_> = games::list_active(&ctx.db, None)
             .map_err(err)?
             .into_iter()
             .filter(|g| gid.is_none_or(|id| id == g.id))

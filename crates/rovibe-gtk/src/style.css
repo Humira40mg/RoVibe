@@ -1,14 +1,96 @@
+/* Rétro 70 (theme.rs sets the colours and fonts): dark wood, cream cards, orange actions,
+   mustard highlights, Fraunces titles, round "pill" buttons. */
+window, dialog, popover { font-family: Nunito, sans-serif; }
+window.background { background-color: #3a2416;
+  background-image: repeating-linear-gradient(90deg, transparent 0px, transparent 16px, rgba(0,0,0,0.16) 16px, rgba(0,0,0,0.16) 18px); }
+.title-1, .title-2, .title-3, .title-4, .heading, statuspage .title,
+preferencesgroup > box > box > label.title, .rv-title { font-family: Fraunces, serif; }
+.title-1, .rv-title { font-weight: 900; color: #f2b33d; }
+.title-2 { font-weight: 900; }
+statuspage .title { color: #f2b33d; font-weight: 900; }
+statuspage image { color: #d8b98a; opacity: 0.6; }
+/* Header: dark ink, pill tabs, then three stripes (theme::stripes). */
+headerbar { min-height: 54px; padding: 4px 8px; box-shadow: none; }
+.rv-stripe-1, .rv-stripe-2, .rv-stripe-3 { min-height: 4px; }
+.rv-stripe-1 { background: #e8622c; }
+.rv-stripe-2 { background: #f2b33d; }
+.rv-stripe-3 { background: #c8341c; }
+.rv-tabs togglebutton.rv-tab, .rv-tabs button.rv-tab { border-radius: 999px; padding: 3px 14px; background: none;
+  color: #d8b98a; box-shadow: none; font-family: Fraunces, serif; font-weight: 700; font-size: 15px; }
+.rv-tabs .rv-tab:hover { background: alpha(#f2b33d, 0.14); color: #f3e3c3; }
+.rv-tabs .rv-tab:checked { background: #f2b33d; color: #2a1a10; font-weight: 900; }
+headerbar dropdown > button { border-radius: 999px; background: #5a3520; color: #f3e3c3; font-weight: 800; padding: 2px 12px; }
+/* Buttons: pills. Plain ones in brown, actions in orange with a darker lip. */
+button { border-radius: 999px; font-weight: 800; }
+button:not(.flat):not(.toggle):not(.circular):not(.image-button):not(.suggested-action):not(.destructive-action) {
+  background: #5a3520; color: #f3e3c3; }
+button:not(.flat):not(.toggle):not(.circular):not(.image-button):not(.suggested-action):not(.destructive-action):hover {
+  background: #6b3e22; }
+button.suggested-action { background: #e8622c; color: #fff4d6; box-shadow: inset 0 -3px 0 #c8341c; }
+button.suggested-action:hover { background: #f07038; }
+button.destructive-action { background: #c8341c; color: #fff4d6; box-shadow: inset 0 -3px 0 #8e1f10; }
+button.toggle:checked { background: #f3e3c3; color: #3a2416; }
+splitbutton > button, splitbutton > menubutton > button { border-radius: 999px; }
+.linked > button, .linked > togglebutton { border-radius: 0; }
+.linked > :first-child { border-top-left-radius: 999px; border-bottom-left-radius: 999px; }
+.linked > :last-child { border-top-right-radius: 999px; border-bottom-right-radius: 999px; }
+/* Cards and lists: cream, round, with ink text; brown buttons inside them turn ink. */
+.card, list.boxed-list { border-radius: 18px; }
+list.boxed-list > row:first-child { border-top-left-radius: 18px; border-top-right-radius: 18px; }
+list.boxed-list > row:last-child { border-bottom-left-radius: 18px; border-bottom-right-radius: 18px; }
+.card button:not(.flat):not(.suggested-action):not(.destructive-action):not(.toggle),
+list.boxed-list button:not(.flat):not(.suggested-action):not(.destructive-action):not(.toggle) {
+  background: #3a2416; color: #f3e3c3; }
+.card .dim-label, list.boxed-list .dim-label, list.boxed-list .subtitle { opacity: 0.7; }
+list.boxed-list entry, list.boxed-list spinbutton, .card entry { background: alpha(#3a2416, 0.08); color: #3a2416; }
+preferencesgroup > box > box > label.title { font-weight: 900; font-size: 17px; color: #f2b33d; }
+preferencesgroup > box > box > label.description { color: #d8b98a; }
+entry, spinbutton, textview { border-radius: 12px; }
+switch:checked { background: #e8622c; }
+/* Tabs of the terminals and toasts. */
+tabbar .box { background: #2a1a10; }
+tabbar tab:selected { background: #5a3520; }
+toast { background: #f3e3c3; color: #3a2416; border-radius: 999px; font-weight: 700; }
+/* Segmented switches (Office / List / Screens). */
+.rv-seg { background: #5a3520; border-radius: 999px; padding: 3px; }
+.rv-seg > togglebutton, .rv-seg > button { background: none; color: #f3e3c3; border-radius: 999px; padding: 4px 14px;
+  box-shadow: none; }
+.rv-seg > togglebutton:checked, .rv-seg > button:checked { background: #f3e3c3; color: #3a2416; }
+.rv-subtitle { font-weight: 700; color: #d8b98a; }
+/* The coloured cards of the mockup: mustard and teal. */
+.rv-card-mustard { background: #e8a23a; color: #2a1a10; border-radius: 22px; padding: 14px 16px; }
+.rv-card-teal { background: #2f7f7a; color: #f3e3c3; border-radius: 22px; padding: 14px 16px; }
+.rv-card-cream { background: #f3e3c3; color: #3a2416; border-radius: 22px; padding: 14px 16px; }
+.rv-chip { border-radius: 999px; padding: 1px 10px; font-weight: 800; font-size: smaller; background: #3a2416; color: #f3e3c3; }
+.rv-chip-orange { background: #e8622c; color: #fff4d6; }
+.rv-chip-red { background: #c8341c; color: #fff4d6; }
+
+/* Sidebar: the games on ink; the selected game is a cream card. */
+.rv-side { background: #2a1a10; }
+.rv-side-label { font-family: Fraunces, serif; font-weight: 900; font-size: 12px; letter-spacing: 3px; color: #e8a23a;
+  margin: 14px 18px 6px; }
+.rv-sidebar { background: transparent; }
+.rv-sidebar row { margin: 0 8px; border-radius: 14px; color: #d8b98a; }
+.rv-sidebar row:hover { background: alpha(#f3e3c3, 0.06); }
+.rv-sidebar row:selected { background: #f3e3c3; color: #3a2416; }
+.rv-sidebar row:selected .rv-gbar { background: transparent; }
+.rv-sidebar row.rv-member-row { min-height: 0; padding: 3px 12px 3px 20px; }
+.rv-sidebar .rv-member { font-weight: 700; padding: 0; }
+.rv-sidebar .rv-member-state { font-size: smaller; font-weight: 600; opacity: 0.7; }
+.rv-sidebar .rv-games-fold { font-size: smaller; opacity: 0.7; }
+.rv-side-buttons button { padding: 6px 10px; }
+
 .rv-sidebar row { padding: 6px 10px; }
-.rv-sidebar .rv-game { font-weight: bold; }
+.rv-sidebar .rv-game { font-family: Fraunces, serif; font-weight: 900; font-size: 16px; }
 .rv-sidebar .rv-agent { padding-left: 22px; }
 .rv-sidebar .rv-slug { font-size: smaller; opacity: 0.6; }
-.rv-statusbar { padding: 3px 10px; font-size: smaller; border-top: 1px solid alpha(currentColor, 0.15); }
+.rv-statusbar { padding: 4px 12px; font-size: smaller; background: #2a1a10; color: #d8b98a; }
 .rv-statusbar label { margin-right: 18px; }
-.rv-dot-working { color: #57e389; }
-.rv-dot-waiting { color: #f8e45c; }
-.rv-dot-done { color: #99c1f1; }
+.rv-dot-working { color: #9bc53d; }
+.rv-dot-waiting { color: #e8622c; }
+.rv-dot-done { color: #f2b33d; }
 .rv-dot-failed { color: #ff7b63; }
-.rv-dot-blocked { color: #f8e45c; }
+.rv-dot-blocked { color: #e8622c; }
 .rv-dot-stopped { color: alpha(currentColor, 0.35); }
 .rv-sidebar .rv-agent-sub { font-size: smaller; opacity: 0.65; }
 .rv-sidebar .rv-agent-more { min-width: 20px; min-height: 20px; padding: 0; opacity: 0; }
@@ -83,3 +165,5 @@ paned.rv-tile-split > separator:hover { background: alpha(currentColor, 0.18); }
 .rv-bubble-them { background: #f3e3c3; color: #2a1a10; border-bottom-left-radius: 4px; }
 .rv-bubble-me { background: #e8622c; color: #fff8ec; border-bottom-right-radius: 4px; }
 .rv-bubble .dim-label { opacity: 0.7; }
+.rv-sidebar .rv-archived .rv-game { font-size: 14px; opacity: 0.65; }
+headerbar .title, windowtitle .title { font-family: Fraunces, serif; font-weight: 900; font-size: 16px; }

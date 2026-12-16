@@ -685,7 +685,7 @@ pub fn poll_games(
     let client = Client::new(&key);
     let all;
     let list = if games.is_empty() {
-        all = crate::games::list(conn, None)?;
+        all = crate::games::list_active(conn, None)?;
         &all
     } else {
         games

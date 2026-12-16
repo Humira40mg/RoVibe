@@ -29,6 +29,7 @@ mod stats_page;
 mod studio_page;
 mod team_page;
 mod terminals;
+mod theme;
 
 use adw::prelude::*;
 
@@ -44,20 +45,13 @@ fn main() -> gtk::glib::ExitCode {
         // SAFETY: called before any other thread exists (GTK is not initialised yet).
         unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
     }
+    theme::register_fonts();
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_startup(|_| {
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
         // The installed icon (hicolor theme) for the window, so window managers and task bars show it.
         gtk::Window::set_default_icon_name(APP_ID);
-        let css = gtk::CssProvider::new();
-        css.load_from_string(include_str!("style.css"));
-        if let Some(display) = gtk::gdk::Display::default() {
-            gtk::style_context_add_provider_for_display(
-                &display,
-                &css,
-                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-            );
-        }
+        theme::install();
     });
     // A second `rovibe-app` only raises the existing window (GApplication uniqueness).
     app.connect_activate(|app| {
