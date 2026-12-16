@@ -9,6 +9,7 @@ close their tab or RoVibe itself; they stop when the machine reboots (`rovibe ag
 ```bash
 rovibe agent start --game boat-race --task "Add a shop that sells boat skins"
 rovibe agent start --game boat-race --task "Fix the lap counter" --name laps --model sonnet --permission-mode acceptEdits
+rovibe agent start --employee lea --game boat-race --task "Shop v2"   # as an employee (MEMORY.md#employees)
 rovibe agent list                 # synced with `claude agents` first
 rovibe agent attach laps          # open its session here (← or Ctrl+Z leaves it running)
 rovibe agent stop laps            # stop it; the conversation is kept, `attach` resumes it

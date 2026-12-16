@@ -158,7 +158,7 @@ from another game is the point. Notes are referred to by title or by path (`boat
 
 ### `memory_search`
 
-`{ query?, game?, kind?, limit? }` (limit 10 by default, 50 at most). Without words: the latest notes. Index notes
+`{ query?, game?, kind?, limit?, include_outdated? }` (limit 10 by default, 50 at most). Without words: the latest notes. Index notes
 only come up when `kind` is `index`.
 
 ```json
@@ -182,7 +182,20 @@ at most 60 nodes.
 (`ROVIBE_GAME`); `_shared` writes a note for every game. An existing note of the same game with that title is
 updated (`append` adds the text at the end); the previous version is kept in the vault's `.rovibe-history/`. The
 author (`agent:<name>`) and date are recorded in the front matter. Returns `{ path, file, created, previous }`.
-There is no delete tool: removing notes is a user action.
+`replaces` (a note's title or path) records a fact that changed: the old note is kept, marked outdated, and
+leaves searches; the answer then has `replaced`. There is no delete tool: removing notes is a user action.
+
+### `memory_recall`
+
+`{ query, employee?, game?, limit? }` (8 passages by default): searches past sessions word for word (the
+archives). An employee's agent searches its own archives and `_commun/` unless `employee` names another.
+
+### `carnet_add`, `carnet_edit`, `carnet_remove`, `carnet_vote`
+
+Employees only (`ROVIBE_EMPLOYEE`): the agent's playbook, one bullet at a time. `carnet_add { text, source? }`
+(one short rule, 400 characters at most, duplicates ignored; marked `proposed` when the profile says
+`learning: ask`), `carnet_edit { id, text }`, `carnet_remove { id }`, `carnet_vote { id, useful }`. Each returns the
+bullet, the number of bullets and `over_limit` (merge some). See [MEMORY.md](MEMORY.md#employees).
 
 `assets_get` also lists the memory notes that use the asset (`memory_notes`).
 

@@ -673,6 +673,25 @@ pub struct MemorySettings {
     pub briefing_chars: usize,
     /// Map the game's script modules into the vault after `game import-place`.
     pub scan_on_import: bool,
+    /// Version the vault with git (one commit per change, so every change can be undone). Needs `git`.
+    pub git: bool,
+    /// Add the notes that match each message sent to an agent (Claude Code's `UserPromptSubmit`).
+    pub recall: bool,
+    /// Most notes added to one message.
+    pub recall_max: usize,
+    /// Keep each agent session word for word in the vault (`archives/`), searchable with `memory recall`.
+    pub archives: bool,
+    /// Coffee break: a small model reads an employee's latest sessions in the background and updates
+    /// their playbook (CARNET.md) and the game notes.
+    pub coffee: bool,
+    /// Model of the coffee break (`claude --model`).
+    pub coffee_model: String,
+    /// A coffee break is due after this many new sessions…
+    pub coffee_after_sessions: usize,
+    /// …and at least this many hours after the last one.
+    pub coffee_min_hours: u64,
+    /// Bullets a playbook should hold at most; the weekly tidy condenses it below.
+    pub carnet_max: usize,
 }
 
 impl Default for MemorySettings {
@@ -681,6 +700,15 @@ impl Default for MemorySettings {
             briefing: true,
             briefing_chars: 3000,
             scan_on_import: true,
+            git: true,
+            recall: true,
+            recall_max: 5,
+            archives: true,
+            coffee: true,
+            coffee_model: "haiku".into(),
+            coffee_after_sessions: 3,
+            coffee_min_hours: 12,
+            carnet_max: 60,
         }
     }
 }

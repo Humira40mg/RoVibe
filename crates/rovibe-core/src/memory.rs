@@ -19,7 +19,7 @@ use crate::config::{Config, Environment};
 use crate::util::now;
 
 /// Kinds of notes. `index` notes are maintained by RoVibe (game index, module list).
-pub const KINDS: [&str; 8] = [
+pub const KINDS: [&str; 14] = [
     "system",
     "module",
     "asset-set",
@@ -28,7 +28,18 @@ pub const KINDS: [&str; 8] = [
     "update",
     "index",
     "note",
+    // An employee's files (team.rs) and the user's preferences.
+    "profile",
+    "playbook",
+    "report",
+    "mission",
+    "relay",
+    "preference",
 ];
+
+/// `status` of a note that a newer one replaced (`memory_write` with `replaces`): kept for history,
+/// left out of searches, briefings and recalls.
+pub const OUTDATED: &str = "outdated";
 
 /// Folder of notes that belong to no game.
 pub const SHARED: &str = "_shared";
@@ -438,10 +449,12 @@ impl SyncReport {
     }
 }
 
+/// A note's game: its `game` property, else its top folder (folders starting with `_` belong to no
+/// game: `_shared`, the team's `_equipe`, the user's `_toi`).
 fn game_of(path: &str, fm: &FrontMatter) -> Option<String> {
     fm.scalar("game").or_else(|| {
         let top = path.split_once('/')?.0;
-        (top != SHARED).then(|| top.to_string())
+        (!top.starts_with('_')).then(|| top.to_string())
     })
 }
 
@@ -487,17 +500,18 @@ pub fn sync(conn: &Connection, env: &Environment) -> anyhow::Result<SyncReport> 
         let generated = fm.scalar("generated").is_some();
         let id: i64 = tx.query_row(
             "INSERT INTO memory_note (environment, path, title, game, kind, tags, files, assets, body, \
-             updated, author, generated, mtime, size) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) \
+             updated, author, generated, mtime, size, status) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15) \
              ON CONFLICT (environment, path) DO UPDATE SET title=excluded.title, game=excluded.game, \
              kind=excluded.kind, tags=excluded.tags, files=excluded.files, assets=excluded.assets, \
              body=excluded.body, updated=excluded.updated, author=excluded.author, \
-             generated=excluded.generated, mtime=excluded.mtime, size=excluded.size RETURNING id",
+             generated=excluded.generated, mtime=excluded.mtime, size=excluded.size, status=excluded.status RETURNING id",
             params![
                 env.name,
                 rel,
                 title,
                 game_of(rel, &fm),
-                fm.scalar("kind"),
+                // Claude Code's own memory files (an employee's auto memory) say `type`.
+                fm.scalar("kind").or_else(|| fm.scalar("type")),
                 tags,
                 serde_json::to_string(&files_v)?,
                 serde_json::to_string(&assets_v)?,
@@ -506,7 +520,8 @@ pub fn sync(conn: &Connection, env: &Environment) -> anyhow::Result<SyncReport> 
                 fm.scalar("by"),
                 generated,
                 mt,
-                size
+                size,
+                fm.scalar("status")
             ],
             |r| r.get(0),
         )?;
@@ -741,6 +756,8 @@ pub struct Query {
     pub game: Option<String>,
     pub kind: Option<String>,
     pub limit: usize,
+    /// Also notes a newer one replaced.
+    pub include_outdated: bool,
 }
 
 /// One line of a note's text for result lists: no HTML comments (RoVibe's block markers), no
@@ -809,7 +826,14 @@ pub fn search(conn: &Connection, env: &Environment, q: &Query) -> anyhow::Result
         .map(|t| format!("\"{}\"*", t.replace('"', "")))
         .collect::<Vec<_>>()
         .join(" OR ");
-    let base = "n.environment = ?1 AND (?2 IS NULL OR n.game = ?2) AND (?3 IS NULL OR n.kind = ?3)";
+    let base = format!(
+        "n.environment = ?1 AND (?2 IS NULL OR n.game = ?2) AND (?3 IS NULL OR n.kind = ?3){}",
+        if q.include_outdated {
+            ""
+        } else {
+            " AND coalesce(n.status, '') <> 'outdated'"
+        }
+    );
     let sql = if terms.is_empty() {
         format!(
             "SELECT n.path, n.title, n.game, n.kind, n.updated, n.tags, substr(n.body, 1, 600) \
@@ -819,7 +843,7 @@ pub fn search(conn: &Connection, env: &Environment, q: &Query) -> anyhow::Result
         format!(
             "SELECT n.path, n.title, n.game, n.kind, n.updated, n.tags, \
              snippet(memory_fts, 2, '«', '»', '…', 14) FROM memory_fts JOIN memory_note n ON n.id = memory_fts.rowid \
-             WHERE memory_fts MATCH ?4 AND {base} AND (?3 IS NOT NULL OR coalesce(n.kind, '') <> 'index') ORDER BY bm25(memory_fts, 10.0, 4.0, 1.0) LIMIT ?5"
+             WHERE memory_fts MATCH ?4 AND {base} AND (?3 IS NOT NULL OR coalesce(n.kind, '') NOT IN ('index', 'profile', 'playbook')) ORDER BY bm25(memory_fts, 10.0, 4.0, 1.0) LIMIT ?5"
         )
     };
     let mut st = conn.prepare(&sql)?;
@@ -1009,6 +1033,9 @@ pub struct WriteNote {
     pub assets: Option<Vec<i64>>,
     /// `user` or `agent:<name>`.
     pub author: String,
+    /// A note this one replaces (title or path): it is marked `status: outdated` with
+    /// `superseded_by`, kept, and no longer comes up in searches, briefings or recalls.
+    pub replaces: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -1018,6 +1045,9 @@ pub struct Written {
     pub created: bool,
     /// Copy of the previous version, when there was one.
     pub previous: Option<PathBuf>,
+    /// The note it replaced, now outdated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<String>,
 }
 
 pub fn today() -> String {
@@ -1105,6 +1135,23 @@ pub fn write(
     fm.set("updated", FmValue::Scalar(today()));
     fm.set("by", FmValue::Scalar(w.author.clone()));
     fm.remove("generated");
+    // The old note must exist and be another one before anything is written.
+    let replaced = match &w.replaces {
+        Some(key) => {
+            let id = find(conn, &env.name, key)?
+                .with_context(|| format!("no note « {key} » to replace"))?;
+            let p: String =
+                conn.query_row("SELECT path FROM memory_note WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })?;
+            anyhow::ensure!(p != rel, "a note cannot replace itself");
+            fm.set("replaces", FmValue::Scalar(p.clone()));
+            fm.set("valid_from", FmValue::Scalar(today()));
+            fm.remove("status");
+            Some(p)
+        }
+        None => None,
+    };
     let body = if w.append && !old_body.trim().is_empty() {
         format!("{}\n\n{}\n", old_body.trim_end(), w.body.trim())
     } else {
@@ -1118,18 +1165,53 @@ pub fn write(
         std::fs::create_dir_all(p)?;
     }
     crate::util::write_atomic(&file, join_note(&fm, &body).as_bytes())?;
+    if let Some(old) = &replaced {
+        mark_outdated(&root, old, &rel)?;
+    }
     if let Some(g) = fm.scalar("game") {
         if crate::games::find(conn, &g)?.is_some() {
             refresh_game_index(conn, cfg, env, &g)?;
         }
     }
     sync(conn, env)?;
+    let verb = if created { "New note" } else { "Note updated" };
+    let mut msg = format!("{verb}: {rel} ({})", w.author);
+    if let Some(old) = &replaced {
+        msg.push_str(&format!(", replaces {old}"));
+    }
+    crate::vaultgit::commit_if(cfg.memory.git, &root, &msg);
     Ok(Written {
         path: rel,
         file,
         created,
         previous,
+        replaced,
     })
+}
+
+/// Marks the note at `rel` as replaced by `by`: `status: outdated`, `superseded_by`, `valid_until`.
+fn mark_outdated(root: &Path, rel: &str, by: &str) -> anyhow::Result<()> {
+    let file = root.join(format!("{rel}.md"));
+    let text = std::fs::read_to_string(&file).with_context(|| format!("reading {rel}"))?;
+    let (mut fm, body) = split_note(&text);
+    fm.set("status", FmValue::Scalar(OUTDATED.into()));
+    fm.set("superseded_by", FmValue::Scalar(by.into()));
+    fm.set("valid_until", FmValue::Scalar(today()));
+    crate::util::write_atomic(&file, join_note(&fm, &body).as_bytes())?;
+    Ok(())
+}
+
+/// Counts one use of a note by an agent: `reads` (it opened it) or `recalls` (RoVibe added it to a
+/// message). Unused notes show which memory does not help.
+pub fn count_use(conn: &Connection, env: &str, path: &str, recalled: bool) -> anyhow::Result<()> {
+    let col = if recalled { "recalls" } else { "reads" };
+    conn.execute(
+        &format!(
+            "UPDATE memory_note SET {col} = {col} + 1, last_used = ?3 WHERE environment = ?1 AND path = ?2"
+        ),
+        params![env, path, now()],
+    )?;
+    Ok(())
 }
 
 /// Moves a note to `.rovibe-history/` (a user action; agents cannot remove notes).
@@ -1145,6 +1227,7 @@ pub fn remove(conn: &Connection, env: &Environment, key: &str) -> anyhow::Result
     let kept = keep_history(&root, &rel, &text)?;
     std::fs::remove_file(&file)?;
     sync(conn, env)?;
+    crate::vaultgit::commit_existing(&root, &format!("Note removed: {rel}"));
     Ok(kept)
 }
 
@@ -1309,7 +1392,8 @@ pub fn briefing(
     }
     let mut st = conn.prepare(
         "SELECT path, kind, substr(body, 1, 400), updated FROM memory_note WHERE environment = ?1 \
-         AND kind IN ('decision', 'lesson') AND (game = ?2 OR game IS NULL OR path LIKE '_shared/%') \
+         AND kind IN ('decision', 'lesson') AND coalesce(status, '') <> 'outdated' \
+         AND (game = ?2 OR (game IS NULL AND path LIKE '_shared/%')) \
          ORDER BY coalesce(updated, '') DESC, mtime DESC LIMIT 6",
     )?;
     let rows: Vec<(String, String, String, Option<String>)> = st
@@ -1342,6 +1426,118 @@ pub fn briefing(
 }
 
 /// `obsidian://open?vault=<vault folder name>&file=<note path>`.
+/// Kinds a recall leaves out: lists of links, and what the briefing already gives (an employee's
+/// profile and playbook, the user's preferences).
+const NOT_RECALLED: [&str; 4] = ["index", "profile", "playbook", "preference"];
+
+/// Notes that may help with a message sent to an agent: full-text matches that hold at least half of
+/// the message's words (two at least when it has two), the agent's game first. Other employees' own
+/// notes are left out; their reports are not (what a colleague did is worth knowing).
+pub fn recall(
+    conn: &Connection,
+    env: &Environment,
+    text: &str,
+    game: Option<&str>,
+    employee: Option<&str>,
+    max: usize,
+) -> anyhow::Result<Vec<Hit>> {
+    let terms = crate::assets::query_terms(text);
+    if terms.is_empty() || max == 0 {
+        return Ok(vec![]);
+    }
+    sync(conn, env)?;
+    let m = terms
+        .iter()
+        .map(|t| format!("\"{}\"*", t.replace('"', "")))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    let own = employee.map(|e| format!("{}/{e}/%", crate::team::TEAM));
+    let team = format!("{}/%", crate::team::TEAM);
+    let reports = format!("{}/%/rapports/%", crate::team::TEAM);
+    let mut st = conn.prepare(&format!(
+        "SELECT n.path, n.title, n.game, n.kind, n.updated, n.tags, \
+         snippet(memory_fts, 2, '«', '»', '…', 14), n.body FROM memory_fts JOIN memory_note n ON n.id = memory_fts.rowid \
+         WHERE memory_fts MATCH ?2 AND n.environment = ?1 AND coalesce(n.status, '') <> 'outdated' \
+           AND coalesce(n.kind, '') NOT IN ({}) \
+           AND (n.path NOT LIKE ?3 OR n.path LIKE ?4 OR n.path LIKE ?5) \
+         ORDER BY bm25(memory_fts, 10.0, 4.0, 1.0) LIMIT 30",
+        NOT_RECALLED.map(|k| format!("'{k}'")).join(", ")
+    ))?;
+    let rows = st.query_map(
+        params![env.name, m, team, reports, own.as_deref().unwrap_or("")],
+        |r| {
+            Ok((
+                Hit {
+                    note: note_ref(r)?,
+                    updated: r.get(4)?,
+                    tags: r
+                        .get::<_, Option<String>>(5)?
+                        .unwrap_or_default()
+                        .split_whitespace()
+                        .map(String::from)
+                        .collect(),
+                    snippet: preview(&r.get::<_, Option<String>>(6)?.unwrap_or_default()),
+                },
+                r.get::<_, String>(7)?,
+            ))
+        },
+    )?;
+    let need = terms.len().div_ceil(2).max(terms.len().min(2));
+    let mut found: Vec<(usize, usize, Hit)> = vec![];
+    for (rank, row) in rows.enumerate() {
+        let (hit, body) = row?;
+        let words: BTreeSet<String> = crate::util::words(&format!(
+            "{} {} {}",
+            hit.note.title,
+            hit.tags.join(" "),
+            body
+        ))
+        .into_iter()
+        .collect();
+        let matched = terms
+            .iter()
+            .filter(|t| words.iter().any(|w| w.starts_with(t.as_str())))
+            .count();
+        if matched >= need {
+            let other_game =
+                game.is_some() && hit.note.game.is_some() && hit.note.game.as_deref() != game;
+            found.push((usize::from(other_game), rank, hit));
+        }
+    }
+    found.sort_by_key(|(g, rank, _)| (*g, *rank));
+    Ok(found.into_iter().take(max).map(|(_, _, h)| h).collect())
+}
+
+/// The recall as context for the agent, or `None` when nothing matched.
+pub fn recall_context(hits: &[Hit]) -> Option<String> {
+    if hits.is_empty() {
+        return None;
+    }
+    let mut out = String::from(
+        "RoVibe memory notes that may help with this message (read one with memory_read when it matters; \
+         ignore them otherwise):\n",
+    );
+    for h in hits {
+        let mut what = vec![];
+        if let Some(k) = &h.note.kind {
+            what.push(k.clone());
+        }
+        if let Some(g) = &h.note.game {
+            what.push(g.clone());
+        }
+        if let Some(u) = &h.updated {
+            what.push(u.clone());
+        }
+        out.push_str(&format!(
+            "- {} ({}): {}\n",
+            link_to(&h.note.path),
+            what.join(", "),
+            h.snippet
+        ));
+    }
+    Some(out)
+}
+
 pub fn obsidian_uri(env: &Environment, path: &str) -> String {
     let name = vault(env)
         .file_name()

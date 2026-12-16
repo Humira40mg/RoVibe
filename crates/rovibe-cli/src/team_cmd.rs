@@ -1,0 +1,640 @@
+//! `rovibe team …`: the employees (team.rs) and their coffee breaks (coffee.rs).
+
+use clap::Subcommand;
+use rovibe_core::config::Environment;
+use rovibe_core::team::{self, Hire, NewMission, ProfileUpdate};
+use rovibe_core::util::display_path;
+use rovibe_core::{Ctx, coffee, journal, memory};
+use serde_json::json;
+
+use crate::print_json;
+
+fn rovibe_exe() -> std::path::PathBuf {
+    std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("rovibe"))
+}
+
+#[derive(Subcommand)]
+pub enum TeamCmd {
+    /// Hire an employee: an agent that lasts, learns your ways and reports to you.
+    Hire {
+        /// Their name.
+        name: String,
+        /// What you expect from them, in your words (they read it at every session).
+        #[arg(long)]
+        expect: String,
+        /// Agent CLI: claude (default), codex, opencode, or a profile of [agents.clis].
+        #[arg(long, default_value = "claude")]
+        cli: String,
+        #[arg(long)]
+        model: Option<String>,
+        /// What they focus on (default: everything).
+        #[arg(long)]
+        specialty: Option<String>,
+        /// A character trait (repeat for several).
+        #[arg(long = "trait")]
+        traits: Vec<String>,
+        /// A game they work on (repeat; default: every game).
+        #[arg(long = "game")]
+        games: Vec<String>,
+        /// An extra right (repeat): publish_saved, cloud.
+        #[arg(long = "right")]
+        rights: Vec<String>,
+        /// auto (lessons go into their playbook at once) or ask (they wait for your yes).
+        #[arg(long, default_value = "auto")]
+        learning: String,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// The team (with --all, those who left too).
+    List {
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// One employee: profile, playbook, reports, missions.
+    Show {
+        employee: String,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Change a profile.
+    Edit {
+        employee: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        expect: Option<String>,
+        #[arg(long)]
+        cli: Option<String>,
+        /// Empty to clear.
+        #[arg(long)]
+        model: Option<String>,
+        /// Empty to clear (does everything).
+        #[arg(long)]
+        specialty: Option<String>,
+        /// Comma-separated; empty to clear.
+        #[arg(long, value_delimiter = ',')]
+        traits: Option<Vec<String>>,
+        #[arg(long, value_delimiter = ',')]
+        games: Option<Vec<String>>,
+        #[arg(long, value_delimiter = ',')]
+        rights: Option<Vec<String>>,
+        #[arg(long)]
+        learning: Option<String>,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// An employee leaves (their folder moves to _equipe/.anciens; nothing is deleted).
+    Fire {
+        employee: String,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// A former employee comes back, with everything they learned.
+    Rehire {
+        employee: String,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// The playbook (CARNET.md): show it, or add, fix, remove, accept a lesson.
+    Carnet {
+        employee: String,
+        /// Add a lesson.
+        #[arg(long, conflicts_with_all = ["edit", "remove", "accept"])]
+        add: Option<String>,
+        /// Fix a lesson (its id, e.g. c3) with --text.
+        #[arg(long, requires = "text")]
+        edit: Option<String>,
+        #[arg(long)]
+        text: Option<String>,
+        /// Remove a lesson (its id).
+        #[arg(long)]
+        remove: Option<String>,
+        /// Accept a proposed lesson (learning: ask).
+        #[arg(long)]
+        accept: Option<String>,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Session reports, newest first (`_commun`: agents without an employee). With a file, print it and
+    /// mark it read.
+    Reports {
+        employee: String,
+        file: Option<String>,
+        #[arg(long)]
+        unread: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Missions: list them, or give a new one.
+    Missions {
+        employee: String,
+        /// A new mission: what to do.
+        #[arg(long)]
+        new: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        game: Option<String>,
+        /// When it is done.
+        #[arg(long)]
+        done_when: Option<String>,
+        /// Set a mission's state: <id>=open|done|dropped.
+        #[arg(long)]
+        set: Option<String>,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Coffee break: a small model reads the employee's latest sessions and updates their playbook and
+    /// the game memory. Without an employee: everyone (with --due, only those it is due for).
+    PauseCafe {
+        employee: Option<String>,
+        /// Only when due ([memory] coffee_after_sessions, coffee_min_hours).
+        #[arg(long)]
+        due: bool,
+        /// Show the command and the instructions, run nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print nothing (started by RoVibe at the end of a session).
+        #[arg(long)]
+        quiet: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Your preferences page (every employee reads it): where it is.
+    Preferences {
+        #[arg(long)]
+        env: Option<String>,
+    },
+}
+
+fn env_of<'a>(ctx: &'a Ctx, env: Option<&str>) -> anyhow::Result<&'a Environment> {
+    memory::environment(&ctx.config, env)
+}
+
+fn lang(ctx: &Ctx) -> String {
+    ctx.config.ui.language.clone()
+}
+
+fn print_change(c: &team::PlaybookChange, json: bool) -> anyhow::Result<()> {
+    if json {
+        return print_json(c);
+    }
+    println!(
+        "{} {}{}  ({} lesson(s){})",
+        c.bullet.id,
+        c.bullet.text,
+        if c.bullet.proposed {
+            "  [waits for your yes]"
+        } else {
+            ""
+        },
+        c.count,
+        if c.over_limit {
+            ", over the limit: the weekly tidy condenses it"
+        } else {
+            ""
+        }
+    );
+    Ok(())
+}
+
+pub fn team_cmd(c: TeamCmd, json: bool) -> anyhow::Result<()> {
+    let ctx = Ctx::open()?;
+    let git = ctx.config.memory.git;
+    let max = ctx.config.memory.carnet_max;
+    match c {
+        TeamCmd::Hire {
+            name,
+            expect,
+            cli,
+            model,
+            specialty,
+            traits,
+            games,
+            rights,
+            learning,
+            env,
+        } => {
+            let e = env_of(&ctx, env.as_deref())?;
+            for g in &games {
+                rovibe_core::games::get(&ctx.db, g)?;
+            }
+            let emp = team::hire(
+                e,
+                &Hire {
+                    name,
+                    cli,
+                    model,
+                    specialty,
+                    traits,
+                    games,
+                    rights,
+                    learning: Some(learning),
+                    expectation: expect,
+                    ..Hire::default()
+                },
+                &lang(&ctx),
+                git,
+            )?;
+            journal::log(
+                &ctx.db,
+                "user",
+                None,
+                "team.hire",
+                &json!({ "employee": emp.profile.slug }),
+            )?;
+            if json {
+                return print_json(&emp);
+            }
+            println!(
+                "{} hired ({}): start them with `rovibe agent start --game <game> --employee {}`",
+                emp.profile.name,
+                display_path(&emp.dir),
+                emp.profile.slug
+            );
+            Ok(())
+        }
+        TeamCmd::List { all, env } => {
+            let l = team::list(env_of(&ctx, env.as_deref())?, all)?;
+            if json {
+                return print_json(&l);
+            }
+            if l.is_empty() {
+                println!("nobody yet: `rovibe team hire <name> --expect \"…\"`");
+            }
+            for e in l {
+                println!(
+                    "{:<14} {:<16} {:<8} {} lesson(s), {} unread report(s){}",
+                    e.profile.slug,
+                    e.profile.name,
+                    e.profile.cli,
+                    e.playbook,
+                    e.unread_reports,
+                    if e.former { "  (left)" } else { "" }
+                );
+            }
+            Ok(())
+        }
+        TeamCmd::Show { employee, env } => {
+            let e = env_of(&ctx, env.as_deref())?;
+            let emp = team::get(e, &employee)?;
+            let bullets = team::playbook(e, &employee).unwrap_or_default();
+            let reports = team::reports(e, &employee)?;
+            let missions = team::missions(e, &employee)?;
+            if json {
+                return print_json(&json!({
+                    "employee": emp, "playbook": bullets, "reports": reports, "missions": missions,
+                    "coffee": coffee::state(&emp.dir),
+                }));
+            }
+            let p = &emp.profile;
+            println!(
+                "{} ({}){}",
+                p.name,
+                p.slug,
+                if emp.former { ", left the team" } else { "" }
+            );
+            println!("  folder     {}", display_path(&emp.dir));
+            println!(
+                "  cli        {}{}",
+                p.cli,
+                p.model
+                    .as_ref()
+                    .map(|m| format!(" ({m})"))
+                    .unwrap_or_default()
+            );
+            println!(
+                "  specialty  {}",
+                p.specialty.as_deref().unwrap_or("everything")
+            );
+            if !p.traits.is_empty() {
+                println!("  character  {}", p.traits.join(", "));
+            }
+            println!(
+                "  games      {}",
+                if p.games.is_empty() {
+                    "all".into()
+                } else {
+                    p.games.join(", ")
+                }
+            );
+            println!("  learning   {}", p.learning);
+            println!("  expects    {}", p.expectation);
+            println!("\nPlaybook:");
+            for b in &bullets {
+                println!(
+                    "  {:<4} {}{}  (+{} -{})",
+                    b.id,
+                    b.text,
+                    if b.proposed {
+                        "  [waits for your yes]"
+                    } else {
+                        ""
+                    },
+                    b.useful,
+                    b.harmful
+                );
+            }
+            println!(
+                "\nReports: {} ({} unread)",
+                reports.len(),
+                emp.unread_reports
+            );
+            for r in reports.iter().take(5) {
+                println!(
+                    "  {} {}{}",
+                    r.file,
+                    r.title,
+                    if r.read { "" } else { "  •" }
+                );
+            }
+            if !missions.is_empty() {
+                println!("\nMissions:");
+                for m in missions.iter().take(5) {
+                    println!("  {} [{}] {}", m.id, m.state, m.title);
+                }
+            }
+            Ok(())
+        }
+        TeamCmd::Edit {
+            employee,
+            name,
+            expect,
+            cli,
+            model,
+            specialty,
+            traits,
+            games,
+            rights,
+            learning,
+            env,
+        } => {
+            let clean = |v: Option<Vec<String>>| {
+                v.map(|v| {
+                    v.into_iter()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+            };
+            let emp = team::update_profile(
+                env_of(&ctx, env.as_deref())?,
+                &employee,
+                &ProfileUpdate {
+                    name,
+                    cli,
+                    model,
+                    specialty,
+                    traits: clean(traits),
+                    games: clean(games),
+                    rights: clean(rights),
+                    learning,
+                    expectation: expect,
+                },
+                git,
+            )?;
+            if json {
+                return print_json(&emp);
+            }
+            println!("{} updated", emp.profile.name);
+            Ok(())
+        }
+        TeamCmd::Fire { employee, env } => {
+            let emp = team::fire(env_of(&ctx, env.as_deref())?, &employee, git)?;
+            journal::log(
+                &ctx.db,
+                "user",
+                None,
+                "team.fire",
+                &json!({ "employee": employee }),
+            )?;
+            if json {
+                return print_json(&emp);
+            }
+            println!(
+                "{} left the team (kept in {})",
+                emp.profile.name,
+                display_path(&emp.dir)
+            );
+            Ok(())
+        }
+        TeamCmd::Rehire { employee, env } => {
+            let emp = team::rehire(env_of(&ctx, env.as_deref())?, &employee, git)?;
+            if json {
+                return print_json(&emp);
+            }
+            println!("{} is back", emp.profile.name);
+            Ok(())
+        }
+        TeamCmd::Carnet {
+            employee,
+            add,
+            edit,
+            text,
+            remove,
+            accept,
+            env,
+        } => {
+            let e = env_of(&ctx, env.as_deref())?;
+            let change = if let Some(t) = add {
+                Some(team::playbook_add(e, &employee, &t, "user", git, max)?)
+            } else if let Some(id) = edit {
+                Some(team::playbook_edit(
+                    e,
+                    &employee,
+                    &id,
+                    text.as_deref().unwrap_or_default(),
+                    git,
+                    max,
+                )?)
+            } else if let Some(id) = remove {
+                Some(team::playbook_remove(e, &employee, &id, git, max)?)
+            } else if let Some(id) = accept {
+                Some(team::playbook_accept(e, &employee, &id, git, max)?)
+            } else {
+                None
+            };
+            match change {
+                Some(c) => print_change(&c, json),
+                None => {
+                    let b = team::playbook(e, &employee)?;
+                    if json {
+                        return print_json(&b);
+                    }
+                    for x in b {
+                        println!(
+                            "{:<4} {}{}",
+                            x.id,
+                            x.text,
+                            if x.proposed {
+                                "  [waits for your yes]"
+                            } else {
+                                ""
+                            }
+                        );
+                    }
+                    Ok(())
+                }
+            }
+        }
+        TeamCmd::Reports {
+            employee,
+            file,
+            unread,
+            env,
+        } => {
+            let e = env_of(&ctx, env.as_deref())?;
+            if let Some(f) = file {
+                let d = if employee == team::COMMON {
+                    team::dir(e, team::COMMON)
+                } else {
+                    team::get(e, &employee)?.dir
+                };
+                let text = std::fs::read_to_string(d.join("rapports").join(&f))?;
+                team::mark_report_read(e, &employee, &f, true)?;
+                if json {
+                    return print_json(&json!({ "file": f, "text": text }));
+                }
+                println!("{text}");
+                return Ok(());
+            }
+            let l: Vec<_> = team::reports(e, &employee)?
+                .into_iter()
+                .filter(|r| !unread || !r.read)
+                .collect();
+            if json {
+                return print_json(&l);
+            }
+            for r in l {
+                println!("{}  {}{}", r.file, r.title, if r.read { "" } else { "  •" });
+            }
+            Ok(())
+        }
+        TeamCmd::Missions {
+            employee,
+            new,
+            title,
+            game,
+            done_when,
+            set,
+            env,
+        } => {
+            let e = env_of(&ctx, env.as_deref())?;
+            if let Some(instruction) = new {
+                let game = match game {
+                    Some(g) => Some(rovibe_core::games::get(&ctx.db, &g)?.slug),
+                    None => None,
+                };
+                let m = team::create_mission(
+                    e,
+                    &employee,
+                    &NewMission {
+                        title: title.unwrap_or_default(),
+                        game,
+                        instruction,
+                        done_when,
+                    },
+                    git,
+                )?;
+                if json {
+                    return print_json(&m);
+                }
+                println!("mission {}", m.id);
+                return Ok(());
+            }
+            if let Some(s) = set {
+                let (id, state) = s
+                    .split_once('=')
+                    .ok_or_else(|| anyhow::anyhow!("--set <id>=open|done|dropped"))?;
+                let m = team::set_mission_state(e, &employee, id, state, git)?;
+                if json {
+                    return print_json(&m);
+                }
+                println!("{} is {}", m.id, m.state);
+                return Ok(());
+            }
+            let l = team::missions(e, &employee)?;
+            if json {
+                return print_json(&l);
+            }
+            for m in l {
+                println!("{} [{}] {}", m.id, m.state, m.title);
+            }
+            Ok(())
+        }
+        TeamCmd::PauseCafe {
+            employee,
+            due,
+            dry_run,
+            quiet,
+            env,
+        } => {
+            let e = env_of(&ctx, env.as_deref())?.clone();
+            let who: Vec<team::Employee> = match &employee {
+                Some(s) => vec![team::current(&e, s)?],
+                None => team::list(&e, false)?,
+            };
+            let now = rovibe_core::util::now();
+            let mut done = vec![];
+            for emp in who {
+                if due && !coffee::due(&ctx.config, &e, &emp, now) {
+                    continue;
+                }
+                if dry_run {
+                    let p = coffee::plan(&ctx.config, &ctx.paths, &e, &emp, &rovibe_exe(), now)?;
+                    if json {
+                        done.push(json!(p));
+                    } else {
+                        println!(
+                            "{} ({} sessions{}):",
+                            emp.profile.name,
+                            p.sessions.len(),
+                            if p.tidy { ", weekly tidy" } else { "" }
+                        );
+                        println!("  {} {}", p.program, p.args[2..].join(" "));
+                        println!("\n{}\n", p.args[1]);
+                    }
+                    continue;
+                }
+                match coffee::run(
+                    &ctx.config,
+                    &ctx.paths,
+                    &e,
+                    &emp.profile.slug,
+                    &rovibe_exe(),
+                ) {
+                    Ok(o) => {
+                        if !quiet && !json {
+                            println!("{}: {}\n", emp.profile.name, o.summary);
+                        }
+                        done.push(json!(o));
+                    }
+                    Err(err) if employee.is_none() => {
+                        if !quiet {
+                            eprintln!("{}: {err:#}", emp.profile.name);
+                        }
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+            if json && !quiet {
+                return print_json(&done);
+            }
+            if done.is_empty() && !quiet && !json {
+                println!("no coffee break due");
+            }
+            Ok(())
+        }
+        TeamCmd::Preferences { env } => {
+            let e = env_of(&ctx, env.as_deref())?;
+            let f = team::ensure_preferences(e, &lang(&ctx))?;
+            if json {
+                return print_json(&json!({ "file": f }));
+            }
+            println!("{}", display_path(&f));
+            Ok(())
+        }
+    }
+}

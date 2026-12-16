@@ -43,6 +43,10 @@ pub enum AgentCmd {
         /// Start in this folder instead of the game's code folder.
         #[arg(long)]
         cwd: Option<PathBuf>,
+        /// Work as this employee of the team (`rovibe team list`): their CLI, model, name, playbook
+        /// and memory, unless other options say otherwise.
+        #[arg(long)]
+        employee: Option<String>,
         /// Open the session in this terminal right away.
         #[arg(long)]
         attach: bool,
@@ -185,6 +189,7 @@ pub fn agent_cmd(c: AgentCmd, json: bool) -> anyhow::Result<()> {
             backend,
             cli,
             cwd,
+            employee,
             attach,
         } => {
             let g = games::get(&ctx.db, &game)?;
@@ -203,6 +208,7 @@ pub fn agent_cmd(c: AgentCmd, json: bool) -> anyhow::Result<()> {
                     cli,
                     cwd,
                     resume: None,
+                    employee,
                 },
                 &rovibe_exe(),
             )?;
@@ -459,6 +465,18 @@ fn hook(agent: Option<i64>) -> anyhow::Result<()> {
         return Ok(());
     }
     let effect = agents::apply_hook(&ctx.db, &v, agent, now())?;
+    // The memory's part (memhooks.rs): notes for the message, reports, archives, coffee breaks.
+    let who = match &effect {
+        Some(e) => Some(e.agent.clone()),
+        None => agents::hook_agent(&ctx.db, &v, agent).ok().flatten(),
+    };
+    if let Some(a) = &who {
+        if let Some(out) =
+            rovibe_core::memhooks::on_hook(&ctx.db, &ctx.config, a, &v, &rovibe_exe())
+        {
+            println!("{out}");
+        }
+    }
     // The orchestrator reads the whole answer, not only its first line.
     if let (Some(e), Some(text)) = (&effect, v["last_assistant_message"].as_str()) {
         if v["hook_event_name"] == "Stop" {
@@ -496,6 +514,30 @@ fn session_briefing(ctx: &Ctx, input: &serde_json::Value, id: Option<i64>, agent
     let Some(game) = game else { return };
     let mut parts: Vec<String> = vec![];
     // A broken vault must never stop the session from starting.
+    // The team part first: who the employee is, their playbook, the user's preferences (Claude Code
+    // loads their MEMORY.md itself, as its auto memory).
+    if ctx.config.memory.briefing {
+        let employee = match agent {
+            Some(a) => a.employee.clone(),
+            None => id
+                .and_then(|id| agents::get(&ctx.db, id).ok())
+                .and_then(|a| a.employee),
+        };
+        if let Some(b) = games::get(&ctx.db, &game)
+            .ok()
+            .and_then(|g| ctx.config.environment(&g.environment).cloned())
+            .and_then(|env| {
+                rovibe_core::team::briefing(
+                    &env,
+                    employee.as_deref(),
+                    false,
+                    ctx.config.memory.briefing_chars,
+                )
+            })
+        {
+            parts.push(b.trim_end().to_string());
+        }
+    }
     if ctx.config.memory.briefing {
         if let Ok(Some(b)) = rovibe_core::memory::briefing(
             &ctx.db,

@@ -49,6 +49,7 @@ async fn overview_queue_and_stop() -> anyhow::Result<()> {
             backend: "claude-bg".into(),
             model: None,
             session_id: Some("s-1".into()),
+            employee: None,
         },
         1,
     )?;

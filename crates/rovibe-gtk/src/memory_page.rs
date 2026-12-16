@@ -436,6 +436,7 @@ impl MemoryPage {
                     game: self.selected_game(),
                     kind: self.kind_filter(),
                     limit: 300,
+                    include_outdated: false,
                 },
             )
         };
