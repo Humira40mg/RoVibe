@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -284,7 +284,7 @@ pub fn hire(env: &Environment, h: &Hire, lang: &str, git: bool) -> anyhow::Resul
         specialty: opt(h.specialty.clone()),
         traits: h.traits.clone(),
         games: h.games.clone(),
-        rights: h.rights.clone(),
+        rights: clean_rights(&h.rights)?,
         learning,
         hired: Some(today()),
         expectation: h.expectation.trim().to_string(),
@@ -346,6 +346,138 @@ pub fn current(env: &Environment, slug: &str) -> anyhow::Result<Employee> {
     Ok(e)
 }
 
+// ---------------------------------------------------------------------------------------------
+// Rights: what an employee may do beyond reading, building and remembering. A right lets them use
+// its RoVibe tools without asking; without it, `studio` and `assets` tools still ask the user (as for
+// any agent) while `publish` and `cloud` are refused.
+
+/// Each right, and the RoVibe tools (`mcp__rovibe__…`) it covers.
+pub const RIGHTS: [(&str, &[&str]); 4] = [
+    (
+        "studio",
+        &[
+            "lock_acquire",
+            "lock_renew",
+            "lock_release",
+            "studio_switch",
+        ],
+    ),
+    (
+        "assets",
+        &[
+            "assets_register",
+            "assets_link_to_game",
+            "assets_mark_uploaded",
+            "assets_override",
+        ],
+    ),
+    ("publish", &["publish_saved"]),
+    (
+        "cloud",
+        &[
+            "cloud_luau_run",
+            "cloud_events_list",
+            "cloud_event_save",
+            "cloud_event_delete",
+            "cloud_thumbnails_list",
+            "cloud_thumbnail_add",
+            "cloud_thumbnails_set",
+            "cloud_icon_set",
+        ],
+    ),
+];
+
+/// Rights refused (not just asked for) to an employee who does not have them.
+pub const GUARDED_RIGHTS: [&str; 2] = ["publish", "cloud"];
+
+/// A right by its name (`publish_saved` is `publish`).
+pub fn right_name(r: &str) -> Option<&'static str> {
+    let r = r.trim().to_lowercase();
+    let r = if r == "publish_saved" {
+        "publish".to_string()
+    } else {
+        r
+    };
+    RIGHTS.iter().map(|(n, _)| *n).find(|n| *n == r)
+}
+
+fn clean_rights(rights: &[String]) -> anyhow::Result<Vec<String>> {
+    let mut out: Vec<String> = vec![];
+    for r in rights.iter().filter(|r| !r.trim().is_empty()) {
+        let n = right_name(r).with_context(|| {
+            format!(
+                "unknown right « {r} »: {}",
+                RIGHTS
+                    .iter()
+                    .map(|(n, _)| *n)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })?;
+        if !out.iter().any(|o| o == n) {
+            out.push(n.to_string());
+        }
+    }
+    Ok(out)
+}
+
+impl Profile {
+    pub fn has_right(&self, right: &str) -> bool {
+        self.rights.iter().any(|r| right_name(r) == Some(right))
+    }
+
+    /// Claude Code permission rules for this employee: RoVibe tools allowed without asking, and
+    /// those refused.
+    pub fn permission_rules(&self) -> (Vec<String>, Vec<String>) {
+        let (mut allow, mut deny) = (vec![], vec![]);
+        for (name, tools) in RIGHTS {
+            let rules = tools.iter().map(|t| format!("mcp__rovibe__{t}"));
+            if self.has_right(name) {
+                allow.extend(rules);
+            } else if GUARDED_RIGHTS.contains(&name) {
+                deny.extend(rules);
+            }
+        }
+        (allow, deny)
+    }
+}
+
+/// For the MCP server: refuses a guarded right to the employee of this session (`ROVIBE_EMPLOYEE`)
+/// when they do not have it. Agents that are not employees are not concerned.
+pub fn check_right(cfg: &crate::config::Config, right: &str) -> Result<(), String> {
+    check_right_of(
+        cfg,
+        std::env::var("ROVIBE_EMPLOYEE")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .as_deref(),
+        right,
+    )
+}
+
+fn check_right_of(
+    cfg: &crate::config::Config,
+    employee: Option<&str>,
+    right: &str,
+) -> Result<(), String> {
+    let Some(slug) = employee else {
+        return Ok(());
+    };
+    let e = cfg
+        .environments
+        .iter()
+        .find_map(|env| get(env, slug).ok())
+        .ok_or_else(|| format!("employee « {slug} » not found"))?;
+    if e.former || !e.profile.has_right(right) {
+        return Err(format!(
+            "{} does not have the « {right} » right: ask the user (they give it in the employee's profile, \
+             or with `rovibe team edit {slug} --right {right}`)",
+            e.profile.name
+        ));
+    }
+    Ok(())
+}
+
 /// The team, by hiring date; with `former`, those who left too.
 pub fn list(env: &Environment, former: bool) -> anyhow::Result<Vec<Employee>> {
     let mut out = vec![];
@@ -405,7 +537,7 @@ pub fn update_profile(
         p.games = g.clone();
     }
     if let Some(r) = &u.rights {
-        p.rights = r.clone();
+        p.rights = clean_rights(r)?;
     }
     if let Some(l) = &u.learning {
         anyhow::ensure!(
@@ -1497,7 +1629,82 @@ pub fn recall_archives(
     game: Option<&str>,
     limit: usize,
 ) -> anyhow::Result<Vec<ArchiveHit>> {
+    recall_archives_with(conn, env, query, employee, game, limit, &[])
+}
+
+/// [`recall_archives`], mixed with the passages closest in meaning (`near`, from
+/// [`crate::semantic::nearest`] over `"archive"`): reciprocal rank fusion, one hit per archive.
+pub fn recall_archives_with(
+    conn: &Connection,
+    env: &Environment,
+    query: &str,
+    employee: Option<&str>,
+    game: Option<&str>,
+    limit: usize,
+    near: &[crate::semantic::Near],
+) -> anyhow::Result<Vec<ArchiveHit>> {
     sync_archives(conn, env)?;
+    let words = archives_by_words(conn, env, query, employee, game, limit)?;
+    if near.is_empty() {
+        return Ok(words);
+    }
+    let mut meaning = vec![];
+    let mut st = conn.prepare(
+        "SELECT path, employee, game, session, body FROM memory_archive \
+         WHERE id = ?1 AND (?2 IS NULL OR employee = ?2) AND (?3 IS NULL OR game = ?3)",
+    )?;
+    for n in near {
+        let row = st
+            .query_row(params![n.ref_id, employee, game], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })
+            .optional()?;
+        let Some((path, employee, game, session, body)) = row else {
+            continue;
+        };
+        let passage = body.get(n.start..n.end.min(body.len())).unwrap_or("");
+        let text = one_line(passage);
+        meaning.push(ArchiveHit {
+            path,
+            employee,
+            game,
+            session,
+            snippet: if text.chars().count() > 400 {
+                text.chars().take(400).collect::<String>() + "…"
+            } else {
+                text
+            },
+        });
+    }
+    let order = crate::semantic::fuse(&[
+        words.iter().map(|h| h.path.clone()).collect(),
+        meaning.iter().map(|h| h.path.clone()).collect(),
+    ]);
+    let mut all: std::collections::HashMap<String, ArchiveHit> = std::collections::HashMap::new();
+    for h in meaning.into_iter().rev().chain(words.into_iter().rev()) {
+        all.insert(h.path.clone(), h);
+    }
+    Ok(order
+        .into_iter()
+        .filter_map(|p| all.remove(&p))
+        .take(limit.clamp(1, 50))
+        .collect())
+}
+
+fn archives_by_words(
+    conn: &Connection,
+    env: &Environment,
+    query: &str,
+    employee: Option<&str>,
+    game: Option<&str>,
+    limit: usize,
+) -> anyhow::Result<Vec<ArchiveHit>> {
     let terms = crate::assets::query_terms(query);
     if terms.is_empty() {
         return Ok(vec![]);
@@ -1686,6 +1893,57 @@ mod tests {
             false,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn rights_allow_ask_or_refuse() {
+        let d = tempfile::tempdir().unwrap();
+        let e = env(d.path());
+        let mut cfg = crate::config::Config::default();
+        cfg.environments.push(e.clone());
+        let l = lea(&e);
+        let (allow, deny) = l.profile.permission_rules();
+        assert!(allow.is_empty());
+        assert!(deny.contains(&"mcp__rovibe__publish_saved".to_string()));
+        assert!(deny.contains(&"mcp__rovibe__cloud_luau_run".to_string()));
+        assert!(
+            !deny.iter().any(|d| d.contains("lock_acquire")),
+            "studio still asks"
+        );
+        assert!(check_right_of(&cfg, Some("lea"), "publish").is_err());
+        assert!(
+            check_right_of(&cfg, None, "publish").is_ok(),
+            "not an employee"
+        );
+        assert!(
+            update_profile(
+                &e,
+                "lea",
+                &ProfileUpdate {
+                    rights: Some(vec!["fly".into()]),
+                    ..Default::default()
+                },
+                false
+            )
+            .is_err()
+        );
+        let l = update_profile(
+            &e,
+            "lea",
+            &ProfileUpdate {
+                rights: Some(vec!["publish_saved".into(), "studio".into()]),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(l.profile.rights, ["publish", "studio"]);
+        let (allow, deny) = l.profile.permission_rules();
+        assert!(allow.contains(&"mcp__rovibe__publish_saved".to_string()));
+        assert!(allow.contains(&"mcp__rovibe__studio_switch".to_string()));
+        assert!(!deny.iter().any(|d| d.contains("publish")));
+        assert!(check_right_of(&cfg, Some("lea"), "publish").is_ok());
+        assert!(check_right_of(&cfg, Some("lea"), "cloud").is_err());
     }
 
     #[test]

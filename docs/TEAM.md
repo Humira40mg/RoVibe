@@ -10,7 +10,8 @@ missions and read their reports. What an employee is made of (profile, playbook,
 profiles: [AGENT_CLIS.md](AGENT_CLIS.md)), an optional specialty (empty: they do everything), a few character
 traits, and one sentence in your words about what you expect from them. They read that sentence at every session
 and never change it. *Learns on their own* off means the lessons they want to add to their playbook wait for your
-yes. Same thing on the command line: `rovibe team hire Lea --expect "…" --cli agy`.
+yes. Same thing on the command line: `rovibe team hire Lea --expect "…" --cli agy`. Rights (`--right studio`,
+`assets`, `publish`, `cloud`) are described in [MEMORY.md](MEMORY.md#employees).
 
 ## Missions
 
