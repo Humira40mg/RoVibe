@@ -406,7 +406,20 @@ CREATE TABLE feedback_rewards (
   t REAL NOT NULL
 );
 "#,
-    // 17 — several holders per lock (`[locks] studio_holders`, `gpu_holders`): one row per holder, keyed
+    // 17 — Live 3, games with several servers or places (a lobby sending players to a match): the place a
+    // stay's player was teleported from (such a stay continues the one before it, live.rs sessions_cte),
+    // and the places of the game its servers list (to tell which ones send no live data).
+    r#"
+ALTER TABLE live_session ADD COLUMN came_from INTEGER;
+CREATE TABLE live_place (
+  game_id INTEGER NOT NULL REFERENCES game(id) ON DELETE CASCADE,
+  place_id INTEGER NOT NULL,
+  name TEXT,
+  listed_t REAL NOT NULL,                -- last batch that listed it
+  PRIMARY KEY (game_id, place_id)
+);
+"#,
+    // 18 — several holders per lock (`[locks] studio_holders`, `gpu_holders`): one row per holder, keyed
     // by its owner process; each Studio session remembers the lock owner that opened it, so every
     // holder has its own Studio place.
     r#"

@@ -8,9 +8,9 @@ stats** are RoVibe's own: each game's servers report what happens, and RoVibe co
 |---|---|
 | Online now, peak today | Sum of the players of every server that reported in the last 75 s; the highest minute today |
 | Players today, new players | Players with a session since local midnight; new = their first session RoVibe knows of is today |
-| Sessions, session length | Sessions started today; average length of those that ended |
+| Sessions, session length | Sessions started today; average length of those that ended. A session goes on across the game's servers and places (below) |
 | Playtime per player | Time played since midnight, divided by the players of the day |
-| Bounce | Share of today's new players whose first session lasted less than 60 s |
+| Bounce | Share of today's new players whose first session lasted less than 60 s, all servers together: a lobby left for a match is not a bounce |
 | D1 so far, D1 | Yesterday's new players who played today; the last full day (the day before's, back yesterday) |
 | D7 so far, D7 | New players of 7 days ago who played today; the last full day |
 | D30 so far, D30 | New players of 30 days ago who played today; the last full day (needs 31 days of data) |
@@ -61,6 +61,22 @@ player online a minute (the read budget is 60 + 10 × players per minute per ser
 **Player ids**: sessions are stored with the Roblox user id (that is how retention works), in RoVibe's database
 on your computer only.
 
+## Lobbies, matches and other places
+
+Many games move players between servers: a lobby where they pick a mode, then a match server (a reserved
+server, or another place of the game), then back. Each server only sees its own stay, so counted alone, every
+20 s lobby stay would be a short session and a new player's lobby stay a bounce. RoVibe joins the stays of a
+player into one session: a stay that starts before the previous one ended, or at most 60 s after it, continues
+it (5 min when the module saw the player arrive by teleport, `GetJoinData().SourcePlaceId`, Live 3). So
+sessions, session length, playtime and bounce count the whole visit. A session counts as over (for its length
+and the bounce) once it ended 60 s ago, as a teleport could still continue it. This applies to the days already
+recorded too, since RoVibe joins the stays when it computes the numbers.
+
+Every place players are sent to must run the Live module: a place without it does not report, so a player sent
+there looks like they quit after the lobby. Since Live 3, servers list the game's places
+(`AssetService:GetGamePlacesAsync`); the Stats page (and the summaries agents read) names the places that never
+sent live data. A place that is not used at all shows there too: it is only a reminder.
+
 ## The key
 
 Live stats use the `live` key (else an older analytics key that has these permissions). Create it on
@@ -108,7 +124,7 @@ keep_days = 180         # minute counts and events kept; sessions and players ar
   players who played before count as new on their first session after it, so D1/D7 and new players settle
   after a week, D30 after a month.
 - A server that stops without saying (a crash) closes its open sessions at its last batch.
-- The module's `VERSION` (2 since players' feedback) is in every batch: the Stats page says when the published game runs an older Live
+- The module's `VERSION` (3 since lobbies and matches) is in every batch: the Stats page says when the published game runs an older Live
   module than its code folder holds (RoVibe updates the code folder by itself, [STATS.md](STATS.md)).
 - The game's servers may run an older version for a while after a publish: until they restart (Creator
   Dashboard › Shut down servers, or migrate to the latest update), those servers do not send live data.

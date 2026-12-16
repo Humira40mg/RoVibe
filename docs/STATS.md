@@ -47,7 +47,7 @@ The game measures itself through the RoVibe Stats module ([INSTRUMENT.md](INSTRU
 events, funnels, economy, progression; agents fill its tables), and RoVibe's own `Live` / `LiveAuto` (sessions
 and players online) and `Feedback` (players' feedback, [FEEDBACK.md](FEEDBACK.md)).
 
-`Live` carries a `VERSION` (2 since players' feedback). When RoVibe ships a newer one, the window replaces `Live`,
+`Live` carries a `VERSION` (3 since lobbies and matches, [LIVE.md](LIVE.md#lobbies-matches-and-other-places)). When RoVibe ships a newer one, the window replaces `Live`,
 `LiveAuto` and `Feedback` in **every game's code folder** when it starts (`stats.update_live_module`, on by
 default) and says so. It also refreshes each game's `rovibe-stats` skill, the agents' guide to the module, whenever
 RoVibe ships a new one. `Stats`, the agents' file, is never touched. The game runs the new module from its next upload or publish. The page tells when the

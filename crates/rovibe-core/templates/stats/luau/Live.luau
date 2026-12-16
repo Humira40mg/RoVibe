@@ -16,6 +16,7 @@
 -- The game's code does not call this module directly: `Stats` (events, funnels, economy, progress),
 -- `Feedback` (players' feedback) and `LiveAuto` (joins, leaves, server shutdown) do.
 
+local AssetService = game:GetService("AssetService")
 local DataStoreService = game:GetService("DataStoreService")
 local HttpService = game:GetService("HttpService")
 local MemoryStoreService = game:GetService("MemoryStoreService")
@@ -24,7 +25,7 @@ local RunService = game:GetService("RunService")
 
 local Live = {}
 
-Live.VERSION = 2
+Live.VERSION = 3
 Live.NAME = "RoVibeLive" -- queue, sorted map and data store name (RoVibe reads these)
 Live.FLUSH_SECONDS = 10 -- a batch per server this often (also the heartbeat for players online)
 Live.IDLE_FLUSH_SECONDS = 60 -- an empty server only says it is alive this often
@@ -36,6 +37,7 @@ Live.CONSUMER_FRESH = 60 -- RoVibe counts as open when it read the queue this re
 Live.CONSUMER_CHECK_SECONDS = 20
 Live.MAX_EVENTS_PER_ITEM = 150 -- keeps a queue item well under MemoryStore's 32 KB
 Live.MAX_BUFFERED = 20000 -- events or unsaved batches beyond this are dropped (and counted)
+Live.PLACES_EVERY = 60 -- the game's places go in one batch out of this many (and in the first one)
 
 local inStudio = RunService:IsStudio()
 local server = if game.JobId ~= "" then game.JobId else "studio"
@@ -65,6 +67,7 @@ local lastSent = 0
 local lastDurable = os.time()
 local mode = "off" -- "off" (RoVibe never read this game, or gone two weeks), "open", "closed"
 local warned: { [string]: boolean } = {}
+local places: { { any } }? = nil -- every place of the game, { placeId, name }: RoVibe tells which send nothing
 
 local function warnOnce(message: string)
 	if not warned[message] then
@@ -77,7 +80,8 @@ local function now(): number
 	return DateTime.now().UnixTimestampMillis / 1000
 end
 
--- One event: { kind, time, userId, ... }. Kinds: s (session start), e (session end, with its start),
+-- One event: { kind, time, userId, ... }. Kinds: s (session start, with the place the player was
+-- teleported from when they came from another server of this game), e (session end, with its start),
 -- c (custom event), o (onboarding step), f (funnel step), $ (economy), p (progression), and from
 -- Feedback: fb (a player's feedback), fr (the rewards replies may give), fd (a reply delivered).
 local function push(event: Event)
@@ -97,13 +101,37 @@ end
 
 local sessions: { [number]: number } = {}
 
+-- The place a player was teleported from, when they came from another server of this game (a lobby
+-- sending them to a match, a match sending them back...): RoVibe then continues their session
+-- instead of counting a new one (and the lobby's short stay is not a bounce).
+local function teleportedFrom(player: Player): number?
+	local ok, data = pcall(function()
+		return player:GetJoinData()
+	end)
+	if not ok or type(data) ~= "table" then
+		return nil
+	end
+	local info = data :: any
+	local place = tonumber(info.SourcePlaceId)
+	local universe = tonumber(info.SourceGameId)
+	if place == nil or place == 0 or (universe ~= nil and universe ~= game.GameId) then
+		return nil
+	end
+	return place
+end
+
 function Live.joined(player: Player)
 	if sessions[player.UserId] then
 		return
 	end
 	local t = math.floor(now() * 10) / 10
 	sessions[player.UserId] = t
-	push({ "s", t, player.UserId })
+	local from = teleportedFrom(player)
+	if from then
+		push({ "s", t, player.UserId, from })
+	else
+		push({ "s", t, player.UserId })
+	end
 end
 
 function Live.left(player: Player)
@@ -137,6 +165,9 @@ local function batches(): { Batch }
 		if dropped > 0 then
 			b.d = dropped
 			dropped = 0
+		end
+		if places and seq % Live.PLACES_EVERY == 1 then
+			b.u = places
 		end
 		table.insert(out, b)
 	until #events == 0
@@ -236,9 +267,36 @@ local function checkConsumer()
 	end
 end
 
+-- The places of this game (a lobby, its match places...). RoVibe compares them with the places whose
+-- servers send batches: a place without this module loses its players' sessions (a player sent from
+-- the lobby to it looks like they quit after the lobby).
+local function listPlaces()
+	local list = {}
+	local ok, err = pcall(function()
+		local pages = AssetService:GetGamePlacesAsync()
+		while true do
+			for _, place in pages:GetCurrentPage() do
+				table.insert(list, { place.PlaceId, place.Name })
+			end
+			if pages.IsFinished or #list >= 200 then
+				break
+			end
+			pages:AdvanceToNextPageAsync()
+		end
+	end)
+	if ok then
+		places = list
+	else
+		warnOnce("places of the game not listed: " .. tostring(err))
+	end
+end
+
 -- Called once by LiveAuto.
 function Live.start()
 	checkConsumer()
+	if not inStudio then
+		task.spawn(listPlaces)
+	end
 	task.spawn(function()
 		local lastCheck = os.clock()
 		while true do

@@ -10,9 +10,9 @@
 // until RoVibe has read this game once, nor once RoVibe has been away two weeks. In Studio, batches are
 // printed instead. See Live.luau for the details; the game's code goes through `stats`, not this file.
 
-import { DataStoreService, HttpService, MemoryStoreService, Players, RunService } from "@rbxts/services";
+import { AssetService, DataStoreService, HttpService, MemoryStoreService, Players, RunService } from "@rbxts/services";
 
-const VERSION = 2;
+const VERSION = 3;
 const NAME = "RoVibeLive"; // queue, sorted map and data store name (RoVibe reads these)
 const FLUSH_SECONDS = 10;
 const IDLE_FLUSH_SECONDS = 60;
@@ -24,6 +24,7 @@ const CONSUMER_FRESH = 60;
 const CONSUMER_CHECK_SECONDS = 20;
 const MAX_EVENTS_PER_ITEM = 150;
 const MAX_BUFFERED = 20000;
+const PLACES_EVERY = 60; // the game's places go in one batch out of this many (and in the first one)
 
 const inStudio = RunService.IsStudio();
 const server = game.JobId !== "" ? game.JobId : "studio";
@@ -47,6 +48,7 @@ let lastDurable = os.time();
 let mode: "off" | "open" | "closed" = "off";
 const warned = new Set<string>();
 const sessions = new Map<number, number>();
+let places: [number, string][] | undefined; // every place of the game: RoVibe tells which send nothing
 
 function warnOnce(message: string) {
 	if (!warned.has(message)) {
@@ -57,7 +59,7 @@ function warnOnce(message: string) {
 
 const now = () => math.floor(DateTime.now().UnixTimestampMillis / 100) / 10;
 
-/** One event: [kind, time, userId, ...]. Kinds: s, e (with its start), c, o, f, $, p, fb, fr, fd (see Live.luau). */
+/** One event: [kind, time, userId, ...]. Kinds: s (with the place a teleported player came from), e (with its start), c, o, f, $, p, fb, fr, fd (see Live.luau). */
 function push(event: unknown[]) {
 	if (mode === "off" && !inStudio) return;
 	if (events.size() >= MAX_BUFFERED) {
@@ -71,11 +73,24 @@ export function record(kind: string, userId: number, ...rest: unknown[]) {
 	push([kind, now(), userId, ...rest]);
 }
 
+/** The place a player was teleported from, when they came from another server of this game (lobby → match):
+ * RoVibe then continues their session instead of counting a new one (and the lobby's short stay is not a bounce). */
+function teleportedFrom(player: Player): number | undefined {
+	const [ok, data] = pcall(() => player.GetJoinData());
+	if (!ok || !typeIs(data, "table")) return undefined;
+	const join = data as { SourcePlaceId?: unknown; SourceGameId?: unknown };
+	const place = typeIs(join.SourcePlaceId, "number") ? join.SourcePlaceId : undefined;
+	const universe = typeIs(join.SourceGameId, "number") ? join.SourceGameId : undefined;
+	if (place === undefined || place === 0 || (universe !== undefined && universe !== game.GameId)) return undefined;
+	return place;
+}
+
 export function joined(player: Player) {
 	if (sessions.has(player.UserId)) return;
 	const t = now();
 	sessions.set(player.UserId, t);
-	push(["s", t, player.UserId]);
+	const from = teleportedFrom(player);
+	push(from !== undefined ? ["s", t, player.UserId, from] : ["s", t, player.UserId]);
 }
 
 export function left(player: Player) {
@@ -97,6 +112,7 @@ function batches(): Batch[] {
 			b.d = dropped;
 			dropped = 0;
 		}
+		if (places !== undefined && seq % PLACES_EVERY === 1) b.u = places;
 		out.push(b);
 	} while (events.size() > 0);
 	return out;
@@ -171,8 +187,25 @@ function checkConsumer() {
 }
 
 /** Called once by live-auto.server. */
+/** The places of this game (a lobby, its match places...): RoVibe compares them with the places whose servers
+ * send batches, as a place without this module loses its players' sessions. */
+function listPlaces() {
+	const list: [number, string][] = [];
+	const [ok, err] = pcall(() => {
+		const pages = AssetService.GetGamePlacesAsync();
+		for (;;) {
+			for (const place of pages.GetCurrentPage()) list.push([place.PlaceId, place.Name]);
+			if (pages.IsFinished || list.size() >= 200) break;
+			pages.AdvanceToNextPageAsync();
+		}
+	});
+	if (ok) places = list;
+	else warnOnce(`places of the game not listed: ${err}`);
+}
+
 export function start() {
 	checkConsumer();
+	if (!inStudio) task.spawn(listPlaces);
 	task.spawn(() => {
 		let lastCheck = os.clock();
 		for (;;) {
