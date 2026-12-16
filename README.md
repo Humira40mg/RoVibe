@@ -111,14 +111,14 @@ On Arch Linux, a package can be built instead (`rovibe-git`, the latest commit o
 cd packaging/arch && makepkg -si    # installs /usr/bin/rovibe, /usr/bin/rovibe-app, the launcher and the icon
 ```
 
+Either way RoVibe appears in application launchers (Rofi `drun`, desktop menus) as **RoVibe**.
+
+`rovibe` (CLI + MCP server) never links a GUI library; `rovibe-app` is the window. `rovibe` alone opens the window.
+
 Optional, for searching the memory by meaning: [Ollama](https://ollama.com/download) with Google's EmbeddingGemma
 model (runs locally on the CPU, about 600 MB). Once Ollama is running, `rovibe memory semantic --setup` downloads
 the model and indexes the memory; without it, memory search works by words alone
 ([`docs/MEMORY.md`](docs/MEMORY.md#search-by-meaning)). Git is used to version the memory vault.
-
-Either way RoVibe appears in application launchers (Rofi `drun`, desktop menus) as **RoVibe**.
-
-`rovibe` (CLI + MCP server) never links a GUI library; `rovibe-app` is the window. `rovibe` alone opens the window.
 
 ## Quick start
 
