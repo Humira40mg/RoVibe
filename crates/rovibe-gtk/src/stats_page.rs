@@ -403,7 +403,7 @@ impl StatsPage {
         let env = self.env();
         let slugs: Vec<String> = env
             .as_deref()
-            .map(|n| games::list(&self.ctx.borrow().db, Some(n)).unwrap_or_default())
+            .map(|n| games::list_active(&self.ctx.borrow().db, Some(n)).unwrap_or_default())
             .unwrap_or_default()
             .into_iter()
             .map(|g| g.slug)
@@ -418,7 +418,7 @@ impl StatsPage {
         let env = self.env();
         let list = env
             .as_deref()
-            .map(|n| games::list(&self.ctx.borrow().db, Some(n)).unwrap_or_default())
+            .map(|n| games::list_active(&self.ctx.borrow().db, Some(n)).unwrap_or_default())
             .unwrap_or_default();
         let slugs: Vec<String> = list.iter().map(|g| g.slug.clone()).collect();
         *self.env_name.borrow_mut() = env;
@@ -513,7 +513,7 @@ impl StatsPage {
             .env_name
             .borrow()
             .as_deref()
-            .map(|n| games::list(&self.ctx.borrow().db, Some(n)).unwrap_or_default())
+            .map(|n| games::list_active(&self.ctx.borrow().db, Some(n)).unwrap_or_default())
             .unwrap_or_default();
         if list.is_empty() {
             self.body.append(
@@ -759,7 +759,7 @@ impl StatsPage {
         {
             return;
         }
-        let has_universe = games::list(&self.ctx.borrow().db, None)
+        let has_universe = games::list_active(&self.ctx.borrow().db, None)
             .map(|l| l.iter().any(|g| g.universe_id.is_some()))
             .unwrap_or(false);
         let has_key = live::key(&self.ctx.borrow().paths).ok().flatten().is_some();

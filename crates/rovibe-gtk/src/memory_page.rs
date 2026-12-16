@@ -319,7 +319,7 @@ impl MemoryPage {
         let name = self.env().map(|e| e.name);
         let slugs: Vec<String> = name
             .as_deref()
-            .map(|n| games::list(&self.ctx.borrow().db, Some(n)).unwrap_or_default())
+            .map(|n| games::list_active(&self.ctx.borrow().db, Some(n)).unwrap_or_default())
             .unwrap_or_default()
             .into_iter()
             .map(|g| g.slug)
@@ -350,7 +350,7 @@ impl MemoryPage {
     }
 
     fn fill_games(&self, env: &str) {
-        let list = games::list(&self.ctx.borrow().db, Some(env)).unwrap_or_default();
+        let list = games::list_active(&self.ctx.borrow().db, Some(env)).unwrap_or_default();
         let slugs: Vec<String> = list.iter().map(|g| g.slug.clone()).collect();
         if *self.game_slugs.borrow() == slugs {
             return;

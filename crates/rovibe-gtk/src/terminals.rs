@@ -551,8 +551,9 @@ impl Terminals {
         term.set_scrollback_lines(10_000);
         term.set_font(Some(&pango::FontDescription::from_string("Monospace 11")));
         term.set_colors(
-            Some(&rgba("#deddda")),
-            Some(&rgba("#1e1e1e")),
+            // Cream on dark wood, like the rest of the window (theme.rs); the 16 colours stay.
+            Some(&rgba("#f3e3c3")),
+            Some(&rgba("#1f150d")),
             &PALETTE.map(rgba).iter().collect::<Vec<_>>(),
         );
         term.set_mouse_autohide(true);
