@@ -21,6 +21,7 @@ pub mod gdd;
 pub mod i18n;
 pub mod instrument;
 pub mod interns;
+pub mod inventory;
 pub mod journal;
 pub mod langsetup;
 pub mod library;

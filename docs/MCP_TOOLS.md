@@ -104,13 +104,15 @@ saved, a playtest running…), nothing is closed and the tool returns an error t
 
 ## Assets
 
-Search before making anything; register what you make; record Roblox ids after uploading (uploading an asset is
-not publishing a game). See [ASSETS.md](ASSETS.md).
+Search before making anything and take what fits (`assets_use`); what your MCP tools make is added for you, then
+describe it (`assets_describe`); record Roblox ids after uploading (uploading an asset is not publishing a game).
+See [ASSETS.md](ASSETS.md); the bundled `asset-reserve` skill teaches agents the routine.
 
 ### `assets_search`
 
 `query?`, `kind?` (`model`, `sfx`, `music`, `voice`, `texture`, `image`, `vfx`, `animation`), `style?`,
-`min_ms?`, `max_ms?`, `game?`, `limit?` (10, max 50).
+`min_ms?`, `max_ms?`, `game?`, `limit?` (10, max 50), `include_rejected?`. Words and meaning: `coverage` is the share
+of the query's words found, `similarity` (when search by meaning is on) the closeness in meaning.
 
 ```json
 { "name": "assets_search", "arguments": { "query": "wooden door creak", "kind": "sfx", "max_ms": 3000 } }
@@ -118,8 +120,17 @@ not publishing a game). See [ASSETS.md](ASSETS.md).
 ```json
 [ { "id": 12, "kind": "sfx", "name": "Door creak", "file": "/home/you/Roblox/_library/sfx/door-creak.wav",
     "previews": ["~/Roblox/_library/.previews/3f/3f…png"], "duration_ms": 1800, "roblox_asset_ids": [1234567890],
-    "games": ["boat-game"], "coverage": 1.0 } ]
+    "style": "cartoon-pirate", "mood": "creepy", "games": ["boat-game"], "reused": 3, "coverage": 1.0,
+    "similarity": 0.83 } ]
 ```
+
+### `assets_use`, `assets_describe`, `assets_styles`
+
+`assets_use { id, game? }`: take an asset instead of making one: links it to the game (default: the agent's), counts
+the reuse, returns its file and Roblox ids. Rejected assets are refused.
+`assets_describe { id, description?, name?, keywords?, style?, mood?, verdict?, variant_of? }`: fill in the card
+(`verdict`: `kept`, `review`, `rejected`; a rejected asset is never offered again). `assets_styles { game? }`: the
+styles in use, most used first. All three are allowed without asking.
 
 ### `assets_get`, `assets_register`, `assets_link_to_game`, `assets_mark_uploaded`
 

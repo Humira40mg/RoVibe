@@ -240,6 +240,7 @@ impl App {
         );
         let team = {
             let (t, s, o) = (app_cell.clone(), app_cell.clone(), app_cell.clone());
+            let a = app_cell.clone();
             TeamPage::new(
                 ctx.clone(),
                 TeamActions {
@@ -256,6 +257,11 @@ impl App {
                     open_agent: Rc::new(move |id| {
                         if let Some(app) = o.borrow().upgrade() {
                             app.open_agent(id);
+                        }
+                    }),
+                    open_assets: Rc::new(move || {
+                        if let Some(app) = a.borrow().upgrade() {
+                            app.stack.set_visible_child_name("assets");
                         }
                     }),
                 },

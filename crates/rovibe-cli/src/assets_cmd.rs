@@ -14,7 +14,8 @@ use crate::{absolute, print_json};
 
 #[derive(Subcommand)]
 pub enum AssetsCmd {
-    /// Search the library (words of the name, description, keywords, style and generation prompt).
+    /// Search the library: words of the name, description, keywords, style, mood and generation prompt,
+    /// and meaning (when search by meaning is on: `rovibe memory semantic`).
     Search {
         /// Words to look for; empty lists the most recent assets.
         query: Vec<String>,
@@ -34,6 +35,15 @@ pub enum AssetsCmd {
         env: Option<String>,
         #[arg(long, default_value_t = 20)]
         limit: usize,
+        /// Also rejected assets.
+        #[arg(long)]
+        rejected: bool,
+        /// Only assets to read again (guessed descriptions, verdict `review`).
+        #[arg(long)]
+        to_review: bool,
+        /// Words only, not meaning.
+        #[arg(long)]
+        words: bool,
     },
     /// Full record of an asset.
     Get { id: i64 },
@@ -121,6 +131,69 @@ pub enum AssetsCmd {
         style: Option<String>,
         #[arg(long)]
         license: Option<String>,
+        /// Feeling of a sound or music (`épique, tendu`).
+        #[arg(long)]
+        mood: Option<String>,
+        /// kept, review or rejected (never offered again); empty clears it.
+        #[arg(long)]
+        verdict: Option<String>,
+        /// The asset this one is a new version of; 0 clears it.
+        #[arg(long)]
+        variant_of: Option<i64>,
+        /// Who wrote the new description: agent, user (default) or auto.
+        #[arg(long)]
+        by: Option<String>,
+        /// Mark a guessed description as read again and right.
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// An agent takes an asset from the library instead of making one: counted, linked to the game.
+    Use {
+        id: i64,
+        #[arg(long)]
+        game: Option<String>,
+    },
+    /// The styles in use, most used first.
+    Styles {
+        #[arg(long)]
+        game: Option<String>,
+    },
+    /// Search the games' folders for asset files the library does not have yet, and index them where
+    /// they are (nothing is copied, moved or deleted).
+    Scan {
+        /// Only these games (every game by default).
+        #[arg(long)]
+        game: Vec<String>,
+        /// Only count what would be added.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Write descriptions for the assets nobody described yet, with a small Claude model looking at
+    /// their previews (`[assets] describe_model`). They are marked as guessed until read again.
+    Describe {
+        /// Show what would be described, and the instructions, without calling the model.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// What runs in the background after agents' sessions: scan, descriptions, vectors for search by meaning.
+    Inventory {
+        #[arg(long)]
+        game: Vec<String>,
+        #[arg(long)]
+        quiet: bool,
+    },
+    /// PostToolUse hook of agents' sessions: adds the files an MCP tool just made to the library and
+    /// asks the agent to describe them.
+    Capture {
+        #[arg(long)]
+        agent: Option<i64>,
+    },
+    /// Generation tools seen making assets (the guard watches them, voices excepted).
+    Tools,
+    /// Reuse against generation over the last days.
+    Stats {
+        #[arg(long, default_value_t = 30)]
+        days: i64,
     },
     /// Forget an asset. Its library copy is deleted only with --delete-file; files indexed in place
     /// are never deleted.
@@ -226,8 +299,11 @@ fn print_asset(a: &assets::Asset) {
     );
     for (k, v) in [
         ("description", &a.description),
+        ("written by", &a.described_by),
         ("keywords", &a.keywords),
         ("style", &a.style),
+        ("mood", &a.mood),
+        ("verdict", &a.verdict),
         ("license", &a.license),
         ("tool", &a.origin_tool),
         ("prompt", &a.origin_prompt),
@@ -248,6 +324,12 @@ fn print_asset(a: &assets::Asset) {
     }
     for p in &a.preview_paths {
         println!("  preview   {p}");
+    }
+    if let Some(v) = a.variant_of {
+        println!("  version of #{v}");
+    }
+    if a.uses > 0 {
+        println!("  reused    {} times", a.uses);
     }
     if !a.games.is_empty() {
         println!("  games     {}", a.games.join(", "));
@@ -310,22 +392,29 @@ pub fn assets_cmd(c: AssetsCmd, json: bool) -> anyhow::Result<()> {
             game,
             env,
             limit,
+            rejected,
+            to_review,
+            words,
         } => {
             let text = query.join(" ");
             let ranked = !assets::query_terms(&text).is_empty();
-            let hits = assets::search(
-                db,
-                &Query {
-                    text,
-                    kind,
-                    style,
-                    min_ms: min_s.map(|s| (s * 1000.0) as i64),
-                    max_ms: max_s.map(|s| (s * 1000.0) as i64),
-                    game,
-                    environment: env,
-                    limit,
-                },
-            )?;
+            let q = Query {
+                text,
+                kind,
+                style,
+                min_ms: min_s.map(|s| (s * 1000.0) as i64),
+                max_ms: max_s.map(|s| (s * 1000.0) as i64),
+                game,
+                environment: env,
+                limit,
+                include_rejected: rejected,
+                to_review,
+            };
+            let hits = if words {
+                assets::search(db, &q)?
+            } else {
+                assets::search_smart(db, cfg, &q)?
+            };
             if json {
                 return print_json(&hits);
             }
@@ -338,10 +427,10 @@ pub fn assets_cmd(c: AssetsCmd, json: bool) -> anyhow::Result<()> {
                     .duration_ms
                     .map(|d| format!(" {:.1}s", d as f64 / 1000.0))
                     .unwrap_or_default();
-                let cov = if ranked {
-                    format!("{:>3.0}%", h.coverage * 100.0)
-                } else {
-                    String::new()
+                let cov = match (ranked, h.similarity) {
+                    (_, Some(s)) if h.coverage < 1e-9 => format!("~{:>2.0}%", s * 100.0),
+                    (true, _) => format!("{:>3.0}%", h.coverage * 100.0),
+                    _ => String::new(),
                 };
                 println!(
                     "#{:<5} {:<9} {:<36}{dur:>7}  {cov:>4}  {}",
@@ -575,6 +664,11 @@ pub fn assets_cmd(c: AssetsCmd, json: bool) -> anyhow::Result<()> {
             keywords,
             style,
             license,
+            mood,
+            verdict,
+            variant_of,
+            by,
+            confirm,
         } => {
             let a = assets::edit(
                 db,
@@ -586,6 +680,10 @@ pub fn assets_cmd(c: AssetsCmd, json: bool) -> anyhow::Result<()> {
                     keywords: opt_clear(keywords),
                     style: opt_clear(style),
                     license: opt_clear(license),
+                    mood: opt_clear(mood),
+                    verdict: opt_clear(verdict),
+                    variant_of: variant_of.map(|v| (v != 0).then_some(v)),
+                    described_by: by.or(confirm.then(|| "user".to_string())),
                 },
                 now(),
             )?;
@@ -593,6 +691,156 @@ pub fn assets_cmd(c: AssetsCmd, json: bool) -> anyhow::Result<()> {
                 return print_json(&a);
             }
             print_asset(&a);
+            Ok(())
+        }
+        AssetsCmd::Use { id, game } => {
+            let game = game.or_else(|| std::env::var("ROVIBE_GAME").ok().filter(|g| !g.is_empty()));
+            let a = assets::use_asset(db, id, game.as_deref(), &actor(), now())?;
+            if json {
+                return print_json(&a);
+            }
+            print_asset(&a);
+            Ok(())
+        }
+        AssetsCmd::Styles { game } => {
+            let s = assets::styles(db, game.as_deref())?;
+            if json {
+                return print_json(
+                    &s.iter()
+                        .map(|(n, c)| json!({"style": n, "assets": c}))
+                        .collect::<Vec<_>>(),
+                );
+            }
+            if s.is_empty() {
+                println!("no style written yet");
+            }
+            for (n, c) in s {
+                println!("{c:>5}  {n}");
+            }
+            Ok(())
+        }
+        AssetsCmd::Scan { game, dry_run } => {
+            let r = assets::scan(db, cfg, &game, dry_run, now())?;
+            if json {
+                return print_json(&r);
+            }
+            println!(
+                "{} games searched, {} asset files, {} {}, {} already known under another path, {} failed, {} Roblox ids recorded",
+                r.games.len(),
+                r.files,
+                r.added.len(),
+                if dry_run { "would be added" } else { "added" },
+                r.known,
+                r.failed.len(),
+                r.uploads_recorded
+            );
+            for (f, e) in &r.failed {
+                println!("  failed  {f}: {e}");
+            }
+            Ok(())
+        }
+        AssetsCmd::Describe { dry_run } => {
+            if dry_run {
+                let todo = rovibe_core::inventory::due(db, now() + 3600, 48)?;
+                let styles = assets::styles(db, None)?;
+                let prompt =
+                    rovibe_core::inventory::prompt(cfg, &todo[..todo.len().min(8)], &styles);
+                if json {
+                    return print_json(
+                        &json!({"due": todo.iter().map(|a| a.id).collect::<Vec<_>>(), "prompt": prompt}),
+                    );
+                }
+                println!("{} assets to describe", todo.len());
+                println!("{prompt}");
+                return Ok(());
+            }
+            let _lock = rovibe_core::inventory::lock(&ctx.paths)?;
+            let r = rovibe_core::inventory::describe_due(db, cfg, &ctx.paths)?;
+            if json {
+                return print_json(&r);
+            }
+            println!(
+                "{} described, {} still waiting",
+                r.described.len(),
+                r.pending
+            );
+            for e in &r.failed {
+                println!("  failed: {e}");
+            }
+            Ok(())
+        }
+        AssetsCmd::Inventory { game, quiet } => {
+            let Ok(_lock) = rovibe_core::inventory::lock(&ctx.paths) else {
+                if !quiet {
+                    println!("an inventory is already running");
+                }
+                return Ok(());
+            };
+            let mut out = json!({});
+            if cfg.assets.scan {
+                out["scan"] = json!(assets::scan(db, cfg, &game, false, now())?);
+            }
+            if cfg.assets.auto_describe {
+                out["describe"] = json!(rovibe_core::inventory::describe_due(db, cfg, &ctx.paths)?);
+            }
+            if cfg.memory.semantic {
+                match rovibe_core::semantic::embed_assets(
+                    db,
+                    cfg,
+                    std::time::Duration::from_secs(300),
+                ) {
+                    Ok((done, left)) => out["vectors"] = json!({"done": done, "pending": left}),
+                    Err(e) => out["vectors"] = json!({"error": format!("{e:#}")}),
+                }
+            }
+            if !quiet {
+                print_json(&out)?;
+            }
+            Ok(())
+        }
+        AssetsCmd::Capture { agent } => {
+            let mut input = String::new();
+            std::io::stdin().read_to_string(&mut input)?;
+            let v: serde_json::Value =
+                serde_json::from_str(&input).context("hook input is not JSON")?;
+            let a = agent.and_then(|id| rovibe_core::agents::get(db, id).ok());
+            let who = a.as_ref().map(|a| a.label()).unwrap_or_else(actor);
+            let game = a.as_ref().and_then(|a| a.game.clone());
+            let c = assets::capture(db, cfg, &v, game.as_deref(), &who, now())?;
+            if let Some(msg) = assets::captured_message(&c) {
+                print_json(&json!({ "hookSpecificOutput": {
+                    "hookEventName": "PostToolUse",
+                    "additionalContext": msg,
+                } }))?;
+            }
+            Ok(())
+        }
+        AssetsCmd::Tools => {
+            let t = assets::learned_tools(db)?;
+            if json {
+                return print_json(
+                    &t.iter()
+                        .map(|(n, k, m)| json!({"tool": n, "kind": k, "made": m}))
+                        .collect::<Vec<_>>(),
+                );
+            }
+            if t.is_empty() {
+                println!("no generation tool seen yet");
+            }
+            for (n, k, m) in t {
+                println!(
+                    "{m:>5}  {k:<9} {n}{}",
+                    if k == "voice" { "  (not guarded)" } else { "" }
+                );
+            }
+            Ok(())
+        }
+        AssetsCmd::Stats { days } => {
+            let (reused, made) = assets::reuse_counts(db, now() - days * 86400)?;
+            if json {
+                return print_json(&json!({"days": days, "reused": reused, "new": made}));
+            }
+            println!("last {days} days: {reused} taken from the library, {made} new");
             Ok(())
         }
         AssetsCmd::Rm { id, delete_file } => {

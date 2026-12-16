@@ -626,6 +626,20 @@ pub struct AssetSettings {
     /// Direct MCP tools (not behind the gateway) checked by the `PreToolUse` hook `rovibe assets guard`,
     /// matched on the end of the tool name.
     pub guarded_tools: Vec<GuardedTool>,
+    /// Closeness in meaning (cosine, 0 to 1) from which an existing asset is offered instead of generating,
+    /// when search by meaning is on (`[memory] semantic`). Words alone use `min_coverage`.
+    pub min_similarity: f64,
+    /// Files an agent's MCP tools make (a path in the call or its answer, written in the last minutes)
+    /// are added to the library where they are, with the tool and the prompt (`rovibe assets capture`).
+    pub capture: bool,
+    /// The guard also watches the tools seen making assets (voices excepted: each line is new).
+    pub learn_tools: bool,
+    /// After agents' sessions, the games' folders are searched for asset files the library does not have.
+    pub scan: bool,
+    /// Assets nobody described get a description, tags, style and mood from a background Claude run.
+    pub auto_describe: bool,
+    /// Model of that run.
+    pub describe_model: String,
 }
 
 /// A direct generation tool watched by `rovibe assets guard`.
@@ -654,6 +668,12 @@ impl Default for AssetSettings {
             candidates: 5,
             override_min: 10,
             blender: "blender".into(),
+            min_similarity: 0.62,
+            capture: true,
+            learn_tools: true,
+            scan: true,
+            auto_describe: true,
+            describe_model: "haiku".into(),
             guarded_tools: vec![
                 g("generate_3d", "model", &["prompt"], &["job", "image"]),
                 g("generate_mesh", "model", &["textPrompt"], &[]),

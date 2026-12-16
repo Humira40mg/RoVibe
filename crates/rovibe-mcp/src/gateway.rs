@@ -1279,6 +1279,8 @@ impl Gw {
                 origin_tool: Some(exposed.to_string()),
                 origin_prompt: (!prompt.is_empty()).then(|| prompt.clone()),
                 origin_seed: seed.clone(),
+                // The prompt the agent wrote stands for a description.
+                described_by: (!prompt.is_empty()).then(|| "agent".to_string()),
                 recipe: Some(json!({
                     "tool": exposed, "arguments": args, "forced": force, "justification": justification,
                 })),

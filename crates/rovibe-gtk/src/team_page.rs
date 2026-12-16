@@ -13,7 +13,7 @@ use rovibe_core::games;
 use rovibe_core::team::{self, Employee, Mission};
 
 use crate::dialogs::{AgentRequest, Shared, StartDone};
-use crate::office::{Doing, Hit, Office, Person};
+use crate::office::{Doing, Hit, Office, Person, Reserve};
 use crate::studio_page::run_rovibe;
 
 /// Reports listed under an employee.
@@ -24,6 +24,8 @@ pub struct TeamActions {
     pub toast: Rc<dyn Fn(&str)>,
     pub start: Rc<dyn Fn(AgentRequest, StartDone)>,
     pub open_agent: Rc<dyn Fn(i64)>,
+    /// The reserve's shelf: the Assets page.
+    pub open_assets: Rc<dyn Fn()>,
 }
 
 /// What the page read last, for the office's clicks.
@@ -347,6 +349,30 @@ impl TeamPage {
                 .map(|a| (a.id, &a.state, &a.mission, &a.waiting_for))
                 .collect::<Vec<_>>()
         );
+        // The reserve's shelf (cheap counts: the office redraws only when they change).
+        {
+            let c = self.ctx.borrow();
+            let to_review = rovibe_core::assets::search(
+                &c.db,
+                &rovibe_core::assets::Query {
+                    to_review: true,
+                    limit: 100,
+                    ..Default::default()
+                },
+            )
+            .map(|h| h.len() as i64)
+            .unwrap_or(0);
+            self.office.set_reserve(Reserve {
+                assets: rovibe_core::assets::count(&c.db).unwrap_or(0),
+                reused: rovibe_core::assets::reuse_counts(
+                    &c.db,
+                    rovibe_core::util::now() - 30 * 86400,
+                )
+                .map(|r| r.0)
+                .unwrap_or(0),
+                to_review,
+            });
+        }
         if !force && *self.shown.borrow() == sig {
             return;
         }
@@ -797,6 +823,7 @@ impl TeamPage {
         let slug = match &h {
             Hit::Recruit => return self.hire_dialog(),
             Hit::Floor(_) => return,
+            Hit::Reserve => return (self.act.open_assets)(),
             Hit::Person(s) | Hit::Screen(s) | Hit::Reports(s) | Hit::Board(s) | Hit::Plate(s) => {
                 s.clone()
             }

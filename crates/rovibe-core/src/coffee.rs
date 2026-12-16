@@ -69,7 +69,7 @@ pub fn due(cfg: &Config, env: &Environment, e: &Employee, at: i64) -> bool {
         && pending(env, e).len() >= cfg.memory.coffee_after_sessions.max(1)
 }
 
-fn language_name(code: &str) -> &'static str {
+pub(crate) fn language_name(code: &str) -> &'static str {
     crate::i18n::LANGUAGES
         .iter()
         .find(|l| l.code == crate::i18n::normalize(code).unwrap_or("en"))

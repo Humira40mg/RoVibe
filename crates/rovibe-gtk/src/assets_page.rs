@@ -1,7 +1,8 @@
-//! "Assets" page (plan §6.3): search with kind filter, a gallery (`GridView`, recycled cells) whose
-//! thumbnails are decoded on demand into an LRU cache bounded in bytes, and a detail pane with the big
-//! preview, sound playback, metadata, Roblox ids, editing and "forget". Imports run the `rovibe`
-//! command in the background.
+//! "Assets" page, the reserve (plan §6.3): search by words at once, then by meaning in the background,
+//! with kind and "to read again" filters, a gallery (`GridView`, recycled cells) whose thumbnails are
+//! decoded on demand into an LRU cache bounded in bytes, and a detail pane with the big preview, sound
+//! playback, metadata, Roblox ids, the card (description, style, mood, verdict) and "forget". Imports
+//! and the scan of the games' folders run the `rovibe` command in the background.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -117,6 +118,15 @@ fn subtitle(a: &Asset) -> String {
     if !a.uploads.is_empty() {
         parts.push(tr!("on Roblox").into());
     }
+    if a.described_by.as_deref() == Some("auto") {
+        parts.push(tr!("guessed").into());
+    }
+    if a.verdict.as_deref() == Some("rejected") {
+        parts.push(tr!("rejected").into());
+    }
+    if a.uses > 0 {
+        parts.push(tr!("reused {n}×", n = a.uses));
+    }
     parts.join(" · ")
 }
 
@@ -155,7 +165,10 @@ pub struct AssetsPage {
     toast: Rc<dyn Fn(&str)>,
     search: gtk::SearchEntry,
     kind: gtk::DropDown,
+    review: gtk::ToggleButton,
     count: gtk::Label,
+    /// The search the meaning results being computed belong to (newer searches win).
+    asked: std::cell::Cell<u64>,
     store: gio::ListStore,
     selection: gtk::SingleSelection,
     detail: gtk::Box,
@@ -184,6 +197,15 @@ impl AssetsPage {
         import_folder.set_tooltip_text(Some(tr!(
             "Index every asset of a folder where it is (nothing is copied), with its asset_ids.json"
         )));
+        let review = gtk::ToggleButton::with_label(tr!("To read again"));
+        review.set_tooltip_text(Some(tr!(
+            "Descriptions guessed by the inventory, and assets marked for another look"
+        )));
+        let scan = gtk::Button::with_label(tr!("Inventory"));
+        scan.set_tooltip_text(Some(tr!(
+            "Search the games' folders for assets the library does not have yet, then describe the new ones \
+             (this also runs by itself after agents' sessions)"
+        )));
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         bar.set_margin_top(8);
         bar.set_margin_bottom(8);
@@ -192,7 +214,9 @@ impl AssetsPage {
         for w in [
             search.upcast_ref::<gtk::Widget>(),
             kind.upcast_ref(),
+            review.upcast_ref(),
             count.upcast_ref(),
+            scan.upcast_ref(),
             import_files.upcast_ref(),
             import_folder.upcast_ref(),
         ] {
@@ -313,7 +337,9 @@ impl AssetsPage {
             toast,
             search,
             kind,
+            review,
             count,
+            asked: std::cell::Cell::new(0),
             store,
             selection,
             detail,
@@ -334,6 +360,10 @@ impl AssetsPage {
         let p = page.clone();
         page.kind.connect_selected_notify(move |_| p.reload());
         let p = page.clone();
+        page.review.connect_toggled(move |_| p.reload());
+        let p = page.clone();
+        scan.connect_clicked(move |_| p.inventory());
+        let p = page.clone();
         page.selection
             .connect_selection_changed(move |_, _, _| p.show_selected());
         let p = page.clone();
@@ -353,27 +383,62 @@ impl AssetsPage {
         (i > 0).then(|| ASSET_KINDS[i - 1].0.to_string())
     }
 
-    /// Runs the search again (on typing, filter change, database change).
-    pub fn reload(&self) {
+    fn query(&self) -> Query {
+        Query {
+            text: self.search.text().to_string(),
+            kind: self.kind_filter(),
+            limit: 500,
+            to_review: self.review.is_active(),
+            include_rejected: self.review.is_active(),
+            ..Default::default()
+        }
+    }
+
+    /// Runs the search again (on typing, filter change, database change): words at once, then the
+    /// meaning (the embedding server may take seconds the first time) without holding the window.
+    pub fn reload(self: &Rc<Self>) {
         // Nothing is loaded while the page is hidden (no thumbnails decoded, no rows built).
         if !self.root.is_mapped() {
             self.stale.set(true);
             return;
         }
         self.stale.set(false);
-        let selected = self.selected().map(|a| a.id);
-        let hits = {
-            let ctx = self.ctx.borrow();
-            assets::search(
-                &ctx.db,
-                &Query {
-                    text: self.search.text().to_string(),
-                    kind: self.kind_filter(),
-                    limit: 500,
-                    ..Default::default()
-                },
+        let q = self.query();
+        let n = self.asked.get() + 1;
+        self.asked.set(n);
+        let hits = assets::search(&self.ctx.borrow().db, &q);
+        self.show_hits(hits);
+        let (semantic, db_file, cfg) = {
+            let c = self.ctx.borrow();
+            (
+                c.config.memory.semantic,
+                c.paths.db_file(),
+                c.config.clone(),
             )
         };
+        if !semantic || assets::query_terms(&q.text).is_empty() {
+            return;
+        }
+        let me = self.clone();
+        let text = q.text.clone();
+        glib::spawn_future_local(async move {
+            let near = gio::spawn_blocking(move || {
+                rovibe_core::db::open(&db_file)
+                    .map(|conn| rovibe_core::semantic::nearest_assets(&conn, &cfg, &text, 60))
+                    .unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default();
+            if near.is_empty() || me.asked.get() != n {
+                return;
+            }
+            let hits = assets::search_with(&me.ctx.borrow().db, &me.query(), &near);
+            me.show_hits(hits);
+        });
+    }
+
+    fn show_hits(self: &Rc<Self>, hits: anyhow::Result<Vec<assets::Hit>>) {
+        let selected = self.selected().map(|a| a.id);
         let hits = match hits {
             Ok(h) => h,
             Err(e) => {
@@ -403,6 +468,38 @@ impl AssetsPage {
                 self.show_empty_detail();
             }
         }
+    }
+
+    /// Scan of the games' folders and descriptions of what nobody described, in the background.
+    fn inventory(self: &Rc<Self>) {
+        (self.toast)(tr!(
+            "Inventory started: new files first, then descriptions…"
+        ));
+        let me = self.clone();
+        run_rovibe(vec!["assets".into(), "inventory".into()], move |r| {
+            match r {
+                Ok(v) => {
+                    let added = v["scan"]["added"].as_array().map_or(0, |a| a.len());
+                    let described = v["describe"]["described"].as_array().map_or(0, |a| a.len());
+                    let failed = v["describe"]["failed"]
+                        .as_array()
+                        .and_then(|a| a.first())
+                        .and_then(|f| f.as_str())
+                        .map(|f| format!(" ({f})"))
+                        .unwrap_or_default();
+                    (me.toast)(&format!(
+                        "{}{failed}",
+                        tr!(
+                            "{added} new assets found, {described} described",
+                            added,
+                            described
+                        )
+                    ));
+                }
+                Err(e) => (me.toast)(&e),
+            }
+            me.reload();
+        });
     }
 
     fn selected(&self) -> Option<Asset> {
@@ -537,10 +634,25 @@ impl AssetsPage {
         });
         file.add_suffix(&open);
         info.append(&file);
+        let written_by = a.described_by.as_deref().map(|b| match b {
+            "auto" => tr!("guessed by the inventory: read it again").to_string(),
+            "agent" => tr!("an agent").to_string(),
+            _ => tr!("you").to_string(),
+        });
+        let verdict = a.verdict.as_deref().map(|v| match v {
+            "kept" => tr!("kept").to_string(),
+            "review" => tr!("to look at again").to_string(),
+            _ => tr!("rejected: never offered again").to_string(),
+        });
+        let variant = a.variant_of.map(|v| format!("#{v}"));
         for (t, v) in [
             (tr!("Description"), &a.description),
+            (tr!("Written by"), &written_by),
             (tr!("Keywords"), &a.keywords),
             (tr!("Style"), &a.style),
+            (tr!("Mood"), &a.mood),
+            (tr!("Verdict"), &verdict),
+            (tr!("New version of"), &variant),
             (tr!("License"), &a.license),
             (tr!("Generated by"), &a.origin_tool),
             (tr!("Prompt"), &a.origin_prompt),
@@ -604,12 +716,35 @@ impl AssetsPage {
         let desc = entry(tr!("Description"), a.description.as_deref().unwrap_or(""));
         let keys = entry(tr!("Keywords"), a.keywords.as_deref().unwrap_or(""));
         let style = entry(tr!("Style"), a.style.as_deref().unwrap_or(""));
+        let mood = entry(tr!("Mood"), a.mood.as_deref().unwrap_or(""));
+        let verdicts = [
+            tr!("Not judged"),
+            tr!("Kept"),
+            tr!("To look at again"),
+            tr!("Rejected"),
+        ];
+        let verdict_row = adw::ComboRow::new();
+        verdict_row.set_title(tr!("Verdict"));
+        verdict_row.set_model(Some(&gtk::StringList::new(&verdicts)));
+        verdict_row.set_selected(match a.verdict.as_deref() {
+            Some("kept") => 1,
+            Some("review") => 2,
+            Some("rejected") => 3,
+            _ => 0,
+        });
+        edit.append(&verdict_row);
         d.append(&edit);
 
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         buttons.set_margin_top(6);
         let save = gtk::Button::with_label(tr!("Save changes"));
         save.add_css_class("suggested-action");
+        if a.described_by.as_deref() == Some("auto") {
+            save.set_label(tr!("Right, save"));
+            save.set_tooltip_text(Some(tr!(
+                "The guessed description becomes yours (corrected or not)"
+            )));
+        }
         let forget = gtk::Button::with_label(tr!("Forget…"));
         forget.add_css_class("destructive-action");
         forget.set_tooltip_text(Some(tr!(
@@ -636,6 +771,15 @@ impl AssetsPage {
                         description: opt(&desc),
                         keywords: opt(&keys),
                         style: opt(&style),
+                        mood: opt(&mood),
+                        verdict: Some(match verdict_row.selected() {
+                            1 => Some("kept".into()),
+                            2 => Some("review".into()),
+                            3 => Some("rejected".into()),
+                            _ => None,
+                        }),
+                        // Saving from here means the user read it: a guessed description is theirs now.
+                        described_by: Some("user".into()),
                         ..Default::default()
                     },
                     now(),

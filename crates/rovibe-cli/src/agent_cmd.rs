@@ -568,6 +568,12 @@ fn hook(agent: Option<i64>) -> anyhow::Result<()> {
             eprintln!("rovibe: interns: {e:#}");
         }
     }
+    // The asset reserve's inventory: new files in the game's folders, descriptions, vectors.
+    if matches!(v["hook_event_name"].as_str(), Some("Stop" | "SessionEnd")) {
+        if let Some(g) = who.as_ref().and_then(|a| a.game.as_deref()) {
+            rovibe_core::inventory::spawn_if_due(&ctx.config, &rovibe_exe(), Some(g));
+        }
+    }
     // The chat window reads the session's transcript.
     if let (Some(a), Some(t)) = (&who, v["transcript_path"].as_str()) {
         agents::save_transcript_path(&ctx.paths, a.id, t);

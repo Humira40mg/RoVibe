@@ -1969,6 +1969,7 @@ dependencies = [
  "libc",
  "rovibe-core",
  "rovibe-mcp",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
