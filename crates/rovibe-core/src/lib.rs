@@ -37,6 +37,7 @@ pub mod places;
 pub mod previews;
 pub mod procs;
 pub mod secrets;
+pub mod semantic;
 pub mod servers;
 pub mod skillpack;
 pub mod stats;

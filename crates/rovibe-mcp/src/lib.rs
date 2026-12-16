@@ -410,6 +410,8 @@ pub struct MemorySearchArgs {
     /// Also notes a newer note replaced (outdated facts, kept for history).
     #[serde(default)]
     pub include_outdated: bool,
+    /// Only the notes of one employee's own folder (their notes, index and reports); `me` for yours.
+    pub employee: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -632,6 +634,7 @@ impl RovibeServer {
                 .ctx
                 .lock()
                 .map_err(|_| "internal lock poisoned".to_string())?;
+            rovibe_core::team::check_right(&ctx.config, "cloud")?;
             let game = game
                 .or_else(own_game)
                 .ok_or("give a game (slug): this session was not started for one")?;
@@ -1087,8 +1090,9 @@ Results give the note path, kind, game and a snippet; read a note with memory_re
             Some(g) if g != memory::SHARED => Some(games::get(&ctx.db, g).map_err(err)?.slug),
             other => other.map(str::to_string),
         };
-        let hits = memory::search(
+        let hits = rovibe_core::semantic::search(
             &ctx.db,
+            &ctx.config,
             env,
             &memory::Query {
                 text: a.query,
@@ -1096,6 +1100,10 @@ Results give the note path, kind, game and a snippet; read a note with memory_re
                 kind: a.kind,
                 limit: a.limit.unwrap_or(10).clamp(1, 50),
                 include_outdated: a.include_outdated,
+                employee: match a.employee.as_deref() {
+                    Some("me") => Some(own_employee()?),
+                    other => other.map(str::to_string),
+                },
             },
         )
         .map_err(err)?;
@@ -1195,8 +1203,9 @@ they touched): yours and your colleagues'. Use it when the notes do not have a d
             .lock()
             .map_err(|_| "internal lock poisoned".to_string())?;
         let env = memory_env(&ctx, a.game.as_deref())?;
-        let hits = rovibe_core::team::recall_archives(
+        let hits = rovibe_core::semantic::recall_archives(
             &ctx.db,
+            &ctx.config,
             env,
             &a.query,
             a.employee.as_deref(),
@@ -1317,6 +1326,7 @@ version number."
                 .ctx
                 .lock()
                 .map_err(|_| "internal lock poisoned".to_string())?;
+            rovibe_core::team::check_right(&ctx.config, "publish")?;
             let game = a
                 .game
                 .or_else(own_game)

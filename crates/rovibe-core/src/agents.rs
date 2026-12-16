@@ -1253,6 +1253,20 @@ pub fn plan_launch(
     if !extra_dirs.is_empty() {
         s["permissions"]["additionalDirectories"] = json!(extra_dirs);
     }
+    // An employee's rights: their tools without asking; publishing and cloud actions refused without.
+    if let Some(e) = a
+        .employee
+        .as_deref()
+        .and_then(|slug| crate::team::get(cfg.environment(&g.environment)?, slug).ok())
+    {
+        let (allow, deny) = e.profile.permission_rules();
+        if let Some(list) = s["permissions"]["allow"].as_array_mut() {
+            list.extend(allow.into_iter().map(Value::from));
+        }
+        if !deny.is_empty() {
+            s["permissions"]["deny"] = json!(deny);
+        }
+    }
     crate::util::write_atomic(&settings, serde_json::to_string_pretty(&s)?.as_bytes())?;
 
     let mut claude: Vec<String> = Vec::new();
@@ -3250,6 +3264,66 @@ mod tests {
                 .windows(2)
                 .any(|w| w[0] == "--session-id" && w[1] == "s-1")
         );
+
+        // An employee: their rights become permission rules.
+        let env = cfg.environment(&g.environment).unwrap();
+        crate::team::hire(
+            env,
+            &crate::team::Hire {
+                name: "Léa".into(),
+                cli: "claude".into(),
+                rights: vec!["studio".into()],
+                expectation: "Builds shops.".into(),
+                ..Default::default()
+            },
+            "en",
+            false,
+        )
+        .unwrap();
+        let e = create(
+            &conn,
+            &NewAgent {
+                name: "lea".into(),
+                game_id: Some(g.id),
+                backend: "claude-bg".into(),
+                employee: Some("lea".into()),
+                ..NewAgent::default()
+            },
+            100,
+        )
+        .unwrap();
+        plan_launch(
+            &cfg,
+            &paths,
+            &g,
+            &e,
+            &StartOptions::default(),
+            Path::new("/r"),
+            d.path(),
+        )
+        .unwrap();
+        let s: Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                paths
+                    .state_dir
+                    .join(format!("agents/{}/settings.json", e.id)),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let rules = |k: &str| -> Vec<String> {
+            s["permissions"][k]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        assert!(rules("allow").contains(&"mcp__rovibe__studio_switch".to_string()));
+        assert!(rules("deny").contains(&"mcp__rovibe__publish_saved".to_string()));
+        assert!(rules("deny").contains(&"mcp__rovibe__cloud_icon_set".to_string()));
     }
 
     #[test]

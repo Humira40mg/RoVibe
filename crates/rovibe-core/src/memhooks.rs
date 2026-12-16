@@ -164,13 +164,13 @@ pub fn on_hook(
             if prompt.starts_with('/') || prompt.chars().count() < 8 {
                 return None;
             }
-            let hits = crate::memory::recall(
+            let hits = crate::semantic::recall(
                 conn,
+                cfg,
                 env,
                 prompt,
                 a.game.as_deref(),
                 employee(env, a),
-                cfg.memory.recall_max,
             )
             .map_err(|e| eprintln!("rovibe: memory recall failed: {e:#}"))
             .ok()?;
@@ -191,11 +191,13 @@ pub fn on_hook(
         "Stop" => {
             report(env, a, input);
             archive(conn, cfg, env, a, input, ARCHIVE_EVERY_S);
+            crate::semantic::spawn_if_due(cfg, env, rovibe);
             None
         }
         "SessionEnd" => {
             archive(conn, cfg, env, a, input, 0);
             relay(cfg, env, a, input, "when the previous session ended");
+            crate::semantic::spawn_if_due(cfg, env, rovibe);
             if let Some(slug) = employee(env, a) {
                 if let Ok(e) = team::current(env, slug) {
                     if crate::coffee::due(cfg, env, &e, now()) {
@@ -220,6 +222,7 @@ mod tests {
     fn recall_report_and_archive() {
         let (conn, mut cfg, d) = memory::tests::setup();
         cfg.memory.coffee = false;
+        cfg.memory.semantic = false;
         let env = cfg.environments[0].clone();
         team::hire(
             &env,
