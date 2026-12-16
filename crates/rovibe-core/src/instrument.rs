@@ -47,6 +47,14 @@ const TS_FILES: Files = [
 const OWNED: [usize; 3] = [2, 3, 4];
 
 pub const SKILL: &str = include_str!("../templates/skills/rovibe-stats/SKILL.md");
+
+/// Where the skill goes in a game's code folder: Claude Code's place and the one other agent CLIs read.
+fn skill_files(code: &Path) -> [PathBuf; 2] {
+    [
+        code.join(".claude/skills/rovibe-stats/SKILL.md"),
+        code.join(".agents/skills/rovibe-stats/SKILL.md"),
+    ]
+}
 pub const NOTE_TITLE: &str = "Stats instrumentation";
 
 #[derive(Debug, Clone, Serialize)]
@@ -173,14 +181,15 @@ pub fn install(conn: &Connection, cfg: &Config, game: &Game) -> anyhow::Result<I
     for (name, text) in files {
         write_new(&folder.join(name), text, &mut out)?;
     }
-    // The skill is RoVibe's: refreshed like the language skills.
-    let skill = code.join(".claude/skills/rovibe-stats/SKILL.md");
-    if std::fs::read_to_string(&skill).ok().as_deref() != Some(SKILL) {
-        std::fs::create_dir_all(skill.parent().unwrap_or(&code))?;
-        crate::util::write_atomic(&skill, SKILL.as_bytes())?;
-        out.written.push(skill);
-    } else {
-        out.kept.push(skill);
+    // The skill is RoVibe's: refreshed like the language skills, for every agent CLI.
+    for skill in skill_files(&code) {
+        if std::fs::read_to_string(&skill).ok().as_deref() != Some(SKILL) {
+            std::fs::create_dir_all(skill.parent().unwrap_or(&code))?;
+            crate::util::write_atomic(&skill, SKILL.as_bytes())?;
+            out.written.push(skill);
+        } else {
+            out.kept.push(skill);
+        }
     }
     // A memory note agents find when they search for stats or analytics.
     if let Some(env) = cfg.environment(&game.environment) {
@@ -281,11 +290,12 @@ pub fn update_live(cfg: &Config, game: &Game) -> anyhow::Result<Option<LiveUpdat
             }
         }
     }
-    let skill = code.join(".claude/skills/rovibe-stats/SKILL.md");
-    if std::fs::read_to_string(&skill).ok().as_deref() != Some(SKILL) {
-        std::fs::create_dir_all(skill.parent().unwrap_or(&code))?;
-        crate::util::write_atomic(&skill, SKILL.as_bytes())?;
-        written.push(skill);
+    for skill in skill_files(&code) {
+        if std::fs::read_to_string(&skill).ok().as_deref() != Some(SKILL) {
+            std::fs::create_dir_all(skill.parent().unwrap_or(&code))?;
+            crate::util::write_atomic(&skill, SKILL.as_bytes())?;
+            written.push(skill);
+        }
     }
     if written.is_empty() {
         return Ok(None);
@@ -390,7 +400,7 @@ mod tests {
         std::fs::write(&stats, "-- edited").unwrap();
         let r = install(&conn, &cfg, &g).unwrap();
         assert!(r.written.is_empty(), "{:?}", r.written);
-        assert_eq!(r.kept.len(), 6, "{:?}", r.kept); // the five files and the skill
+        assert_eq!(r.kept.len(), 7, "{:?}", r.kept); // the five files and the skill (two places)
         assert!(r.note.is_none());
         assert_eq!(
             installed(&cfg, &g),

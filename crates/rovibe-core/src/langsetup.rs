@@ -173,22 +173,24 @@ pub fn apply(cfg: &Config, code: &Path, language: &str) -> anyhow::Result<Vec<Pa
     );
     std::fs::create_dir_all(code)?;
     let mut out = Vec::new();
-    let skills = code.join(".claude/skills");
     let luau = language == "luau";
-    if luau {
-        remove_ours(&skills.join("roblox-ts"), &mut out);
-        write_if_changed(
-            &skills.join("luau-rojo/SKILL.md"),
-            LUAU_ROJO_SKILL,
-            &mut out,
-        )?;
-    } else {
-        remove_ours(&skills.join("luau-rojo"), &mut out);
-        write_if_changed(
-            &skills.join("roblox-ts/SKILL.md"),
-            ROBLOX_TS_SKILL,
-            &mut out,
-        )?;
+    // Claude Code and OpenCode read `.claude/skills`; Codex, Antigravity and OpenCode `.agents/skills`.
+    for skills in [code.join(".claude/skills"), code.join(".agents/skills")] {
+        if luau {
+            remove_ours(&skills.join("roblox-ts"), &mut out);
+            write_if_changed(
+                &skills.join("luau-rojo/SKILL.md"),
+                LUAU_ROJO_SKILL,
+                &mut out,
+            )?;
+        } else {
+            remove_ours(&skills.join("luau-rojo"), &mut out);
+            write_if_changed(
+                &skills.join("roblox-ts/SKILL.md"),
+                ROBLOX_TS_SKILL,
+                &mut out,
+            )?;
+        }
     }
     update_claude_md(code, language, &mut out)?;
     update_settings(code, cfg, luau, &mut out)?;
@@ -220,6 +222,7 @@ mod tests {
 
         apply(&cfg, code, "luau").unwrap();
         assert!(code.join(".claude/skills/luau-rojo/SKILL.md").exists());
+        assert!(code.join(".agents/skills/luau-rojo/SKILL.md").exists());
         assert!(!code.join(".claude/skills/roblox-ts").exists());
         let md = std::fs::read_to_string(code.join("CLAUDE.md")).unwrap();
         assert!(md.starts_with("# My notes") && md.contains("Never use roblox-ts"));

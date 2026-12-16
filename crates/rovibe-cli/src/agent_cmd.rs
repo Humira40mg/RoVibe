@@ -218,6 +218,7 @@ pub fn agent_cmd(c: AgentCmd, json: bool) -> anyhow::Result<()> {
                     resume: None,
                     employee,
                     mission,
+                    extra_dirs: vec![],
                 },
                 &rovibe_exe(),
             )?;
@@ -485,6 +486,17 @@ fn hook(agent: Option<i64>) -> anyhow::Result<()> {
         return Ok(());
     }
     let effect = agents::apply_hook(&ctx.db, &v, agent, now())?;
+    // A book of the library was opened: counted on its card.
+    if v["hook_event_name"] == "PostToolUse" && v["tool_name"] == "Skill" {
+        if let Some(skill) = v["tool_input"]["skill"].as_str() {
+            let who = agent
+                .and_then(|id| agents::get(&ctx.db, id).ok())
+                .map(|a| a.employee.clone().unwrap_or(a.name))
+                .unwrap_or_default();
+            let places = rovibe_core::library::Places::new(&ctx.paths);
+            let _ = rovibe_core::library::record_read(&places, skill, &who);
+        }
+    }
     // The memory's part (memhooks.rs): notes for the message, reports, archives, coffee breaks.
     let who = match &effect {
         Some(e) => Some(e.agent.clone()),

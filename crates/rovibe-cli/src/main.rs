@@ -22,6 +22,7 @@ mod gdd_cmd;
 mod live_cmd;
 mod locks_cmd;
 mod memory_cmd;
+mod skills_cmd;
 mod stats_cmd;
 mod team_cmd;
 
@@ -68,6 +69,9 @@ enum Cmd {
     /// The team: employees who last, learn your ways (their playbook) and report to you; coffee breaks.
     #[command(subcommand)]
     Team(team_cmd::TeamCmd),
+    /// The library: agent skills as books on shelves, lent to employees, retouched by them.
+    #[command(subcommand)]
+    Skills(skills_cmd::SkillsCmd),
     /// The Stats module in your games, annotations, API keys.
     #[command(subcommand)]
     Stats(stats_cmd::StatsCmd),
@@ -503,6 +507,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::Assets(c) => assets_cmd::assets_cmd(c, json),
         Cmd::Memory(c) => memory_cmd::memory_cmd(c, json),
         Cmd::Team(c) => team_cmd::team_cmd(c, json),
+        Cmd::Skills(c) => skills_cmd::skills_cmd(c, json),
         Cmd::Stats(c) => stats_cmd::stats_cmd(c, json),
         Cmd::Cloud(c) => cloud_cmd::cloud_cmd(c, json),
         Cmd::Live(c) => live_cmd::live_cmd(c, json),

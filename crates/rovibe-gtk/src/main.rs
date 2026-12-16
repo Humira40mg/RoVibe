@@ -17,6 +17,7 @@ mod discord;
 mod docs_group;
 mod game_edit;
 mod gdd_window;
+mod library_page;
 mod mcp_page;
 mod memory_page;
 mod palette;

@@ -122,6 +122,8 @@ pub struct Profile {
     /// `auto` or `ask`.
     pub learning: String,
     pub hired: Option<String>,
+    /// Books of the library taken back from them (library.rs): they read every other one.
+    pub books_off: Vec<String>,
     /// What the user expects from them, in the user's words.
     pub expectation: String,
 }
@@ -168,6 +170,7 @@ pub struct ProfileUpdate {
     pub rights: Option<Vec<String>>,
     pub learning: Option<String>,
     pub expectation: Option<String>,
+    pub books_off: Option<Vec<String>>,
 }
 
 fn check_slug(slug: &str) -> anyhow::Result<()> {
@@ -205,6 +208,9 @@ fn profile_text(p: &Profile) -> String {
     fm.set("rights", FmValue::List(p.rights.clone()));
     fm.set("learning", FmValue::Scalar(p.learning.clone()));
     set_opt(&mut fm, "hired", &p.hired);
+    if !p.books_off.is_empty() {
+        fm.set("books_off", FmValue::List(p.books_off.clone()));
+    }
     join_note(&fm, &format!("{}\n", p.expectation.trim()))
 }
 
@@ -231,6 +237,7 @@ pub fn read_profile(dir: &Path) -> anyhow::Result<Profile> {
             .filter(|l| LEARNING.contains(&l.as_str()))
             .unwrap_or_else(|| "auto".into()),
         hired: fm.scalar("hired"),
+        books_off: fm.list("books_off"),
         expectation: body.trim().to_string(),
     })
 }
@@ -287,6 +294,7 @@ pub fn hire(env: &Environment, h: &Hire, lang: &str, git: bool) -> anyhow::Resul
         rights: h.rights.clone(),
         learning,
         hired: Some(today()),
+        books_off: vec![],
         expectation: h.expectation.trim().to_string(),
     };
     for sub in ["notes", "rapports", "missions", "archives"] {
@@ -417,6 +425,12 @@ pub fn update_profile(
     if let Some(x) = opt(u.expectation.clone()) {
         p.expectation = x;
     }
+    if let Some(b) = &u.books_off {
+        let mut b = b.clone();
+        b.sort();
+        b.dedup();
+        p.books_off = b;
+    }
     crate::util::write_atomic(&e.dir.join(PROFILE_FILE), profile_text(&p).as_bytes())?;
     crate::vaultgit::commit_if(
         git,
@@ -424,6 +438,31 @@ pub fn update_profile(
         &format!("Profile of {} changed", p.name),
     );
     employee_at(&e.dir, false)
+}
+
+/// Lends `book` to an employee (`on`) or takes it back: every book is lent unless taken back.
+pub fn lend(
+    env: &Environment,
+    slug: &str,
+    book: &str,
+    on: bool,
+    git: bool,
+) -> anyhow::Result<Employee> {
+    let e = current(env, slug)?;
+    let mut off = e.profile.books_off.clone();
+    off.retain(|b| b != book);
+    if !on {
+        off.push(book.to_string());
+    }
+    update_profile(
+        env,
+        slug,
+        &ProfileUpdate {
+            books_off: Some(off),
+            ..ProfileUpdate::default()
+        },
+        git,
+    )
 }
 
 /// Moves an employee to `.anciens/` (nothing is deleted; `rehire` brings them back with everything

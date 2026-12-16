@@ -22,6 +22,7 @@ pub mod i18n;
 pub mod instrument;
 pub mod journal;
 pub mod langsetup;
+pub mod library;
 pub mod live;
 pub mod live_chart;
 pub mod locks;

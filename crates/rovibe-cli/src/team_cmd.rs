@@ -392,6 +392,7 @@ pub fn team_cmd(c: TeamCmd, json: bool) -> anyhow::Result<()> {
                     rights: clean(rights),
                     learning,
                     expectation: expect,
+                    books_off: None,
                 },
                 git,
             )?;
