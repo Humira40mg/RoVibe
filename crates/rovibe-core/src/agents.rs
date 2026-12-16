@@ -572,17 +572,21 @@ pub fn studio_denial(
     let Some(a) = hook_agent(conn, input, agent_id)? else {
         return Ok(None);
     };
-    let lock = crate::locks::get(conn, crate::locks::Resource::Studio)?;
-    Ok(match lock {
-        Some(l) if l.holder_agent == Some(a.id) && l.deadline() > at => {
-            studio_target_denial(conn, input, &a)?
-        }
-        Some(l) if l.deadline() > at => Some(format!(
-            "Roblox Studio is in use by {} (the studio lock). Do not use Studio now: wait with \
-             lock_acquire studio, then studio_switch to your game before any Studio tool.",
-            l.holder_label
+    let mine = crate::locks::studio_lock_of_agent(conn, a.id)?.filter(|l| l.deadline() > at);
+    let others: Vec<crate::locks::Lock> =
+        crate::locks::holders(conn, crate::locks::Resource::Studio)?
+            .into_iter()
+            .filter(|l| l.deadline() > at)
+            .collect();
+    Ok(match mine {
+        Some(l) => studio_target_denial(conn, input, &a, &l, at)?,
+        None if !others.is_empty() => Some(format!(
+            "Roblox Studio is in use by {} (the studio lock). Do not use Studio now: take the lock with \
+             lock_acquire studio (it waits for a free place), then studio_switch to your game before any \
+             Studio tool.",
+            crate::locks::labels(&others)
         )),
-        _ => Some(
+        None => Some(
             "You do not hold the studio lock (never taken, or released: unused for a few minutes, \
              past its lifetime, or freed by the user; RoVibe saved Studio then). Take it again with \
              lock_acquire studio, then studio_switch to your game (it reuses the open place when it \
@@ -654,17 +658,28 @@ fn studio_target_denial(
     conn: &Connection,
     input: &Value,
     a: &Agent,
+    lock: &crate::locks::Lock,
+    at: i64,
 ) -> anyhow::Result<Option<String>> {
-    let open: Option<(Option<i64>, String, String)> = conn
-        .query_row(
-            "SELECT game_id, kind, studio_id FROM studio_session WHERE closed_at IS NULL ORDER BY id DESC LIMIT 1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .ok();
-    let Some((game, kind, current)) = open else {
+    let asked = input["tool_input"]["studio_id"]
+        .as_str()
+        .or_else(|| input["tool_input"]["studioId"].as_str())
+        .filter(|s| !s.is_empty());
+    // With several studio holders, each works in its own Studio: never in another holder's.
+    if let Some(asked) = asked {
+        let theirs = crate::locks::others_sessions(conn, Some(lock.owner()), at)?;
+        if let Some((l, _)) = theirs.iter().find(|(_, s)| s.studio_id == asked) {
+            return Ok(Some(format!(
+                "studio_id {asked} is the Studio of {} (it holds a studio lock too): use your own. \
+                 studio_switch to your game first, then use the studio_id it returns.",
+                l.holder_label
+            )));
+        }
+    }
+    let Some(open) = crate::locks::open_session(conn, Some(lock.owner()))? else {
         return Ok(None);
     };
+    let (game, kind, current) = (open.game_id, open.kind, open.studio_id);
     if let (Some(mine), Some(open_game)) = (a.game_id, game) {
         if mine != open_game {
             let name: String = conn
@@ -678,10 +693,7 @@ fn studio_target_denial(
             )));
         }
     }
-    let asked = input["tool_input"]["studio_id"]
-        .as_str()
-        .or_else(|| input["tool_input"]["studioId"].as_str());
-    if let Some(asked) = asked.filter(|s| !s.is_empty() && *s != current) {
+    if let Some(asked) = asked.filter(|s| *s != current) {
         return Ok(Some(format!(
             "studio_id {asked} is out of date (Studio was restarted since): the {kind} place of your game is \
              open as studio_id {current}. Retry with it (if Studio does not know that one either, \
@@ -707,14 +719,10 @@ fn cloud_place_of(conn: &Connection, game_id: Option<i64>) -> Option<i64> {
 
 /// A changing call ran in a cloud session anyway (a Studio MCP server RoVibe does not know under another
 /// name, or a hook that was off): that session now counts as having changed the place on Roblox.
-fn mark_cloud_change(conn: &Connection, input: &Value) -> anyhow::Result<()> {
-    let open: Option<(i64, Option<i64>, String)> = conn
-        .query_row(
-            "SELECT id, game_id, kind FROM studio_session WHERE closed_at IS NULL ORDER BY id DESC LIMIT 1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .ok();
+fn mark_cloud_change(conn: &Connection, input: &Value, a: &Agent) -> anyhow::Result<()> {
+    // The agent's own session when it holds a studio lock, else the newest.
+    let owner = crate::locks::studio_lock_of_agent(conn, a.id)?.map(|l| l.owner());
+    let open = crate::locks::open_session(conn, owner)?.map(|s| (s.id, s.game_id, s.kind));
     if let Some((id, game, kind)) = open {
         let tool = input["tool_name"].as_str().unwrap_or_default();
         if kind == "cloud" && changes_place(tool, &input["tool_input"], cloud_place_of(conn, game))
@@ -753,7 +761,7 @@ pub fn apply_hook(
                         .unwrap_or_default()
                         .starts_with("mcp__rovibe__")
                 {
-                    mark_cloud_change(conn, input)?;
+                    mark_cloud_change(conn, input, &a)?;
                 }
             }
             _ => {}
@@ -2460,14 +2468,11 @@ mod tests {
             ttl_s: 3600,
             max_hold_s: 3600,
             idle_s: 300,
+            holders: 1,
         };
         crate::locks::try_acquire(&conn, &rq, 100, &|_| true).unwrap();
-        let deadline = || {
-            crate::locks::get(&conn, crate::locks::Resource::Studio)
-                .unwrap()
-                .unwrap()
-                .deadline()
-        };
+        let deadline =
+            || crate::locks::holders(&conn, crate::locks::Resource::Studio).unwrap()[0].deadline();
         assert_eq!(deadline(), 400);
         let call = |ev: &str, tool: &str, at: i64| {
             apply_hook(
@@ -2526,6 +2531,7 @@ mod tests {
             ttl_s: 3600,
             max_hold_s: 3600,
             idle_s: 0,
+            holders: 1,
         };
         crate::locks::try_acquire(&conn, &rq, 100, &|_| true).unwrap();
         let deny = |input: Value| studio_denial(&conn, &input, Some(a.id), 200).unwrap();
@@ -2572,6 +2578,60 @@ mod tests {
     }
 
     #[test]
+    fn two_studio_holders_each_use_their_own_studio() {
+        let (conn, _, g, _d) = setup();
+        let a = agent(&conn, &g);
+        let b = agent_with(&conn, &g, "s-2");
+        for (ag, pid) in [(&a, 1u32), (&b, 2)] {
+            let h = crate::locks::Holder {
+                label: format!("agent:{}", ag.name),
+                agent_id: Some(ag.id),
+                owner: crate::procs::ProcId { pid, starttime: 1 },
+            };
+            let rq = crate::locks::Request {
+                resource: crate::locks::Resource::Studio,
+                holder: &h,
+                game_id: None,
+                ttl_s: 3600,
+                max_hold_s: 3600,
+                idle_s: 0,
+                holders: 2,
+            };
+            let (r, _) = crate::locks::try_acquire(&conn, &rq, 100, &|_| true).unwrap();
+            assert!(matches!(r, crate::locks::Acquire::Acquired { .. }), "{r:?}");
+            conn.execute(
+                "INSERT INTO studio_session (game_id, kind, studio_id, opened_at, owner_pid, owner_starttime)
+                 VALUES (?1, 'world', ?2, 150, ?3, 1)",
+                rusqlite::params![g.id, format!("studio-{pid}"), pid],
+            )
+            .unwrap();
+        }
+        let call = |who: i64, id: &str| {
+            studio_denial(
+                &conn,
+                &json!({"hook_event_name": "PreToolUse", "tool_name": "mcp__roblox-studio__run_code",
+                        "tool_input": {"studio_id": id, "code": "print(1)"}}),
+                Some(who),
+                200,
+            )
+            .unwrap()
+        };
+        assert_eq!(call(a.id, "studio-1"), None);
+        assert_eq!(call(b.id, "studio-2"), None);
+        let r = call(a.id, "studio-2").unwrap();
+        assert!(
+            r.contains(&format!("agent:{}", b.name)) && r.contains("your own"),
+            "{r}"
+        );
+        // An id no holder has: out of date for the caller, with its own id.
+        let r = call(b.id, "gone").unwrap();
+        assert!(r.contains("studio-2") && r.contains("out of date"), "{r}");
+        // A third agent without a lock is still refused.
+        let c3 = agent_with(&conn, &g, "s-3");
+        assert!(call(c3.id, "studio-1").unwrap().contains("in use by"));
+    }
+
+    #[test]
     fn nothing_changes_the_place_on_roblox_in_a_cloud_session() {
         let (conn, _, g, _d) = setup();
         conn.execute("UPDATE game SET place_id = 777 WHERE id = ?1", [g.id])
@@ -2592,6 +2652,7 @@ mod tests {
             ttl_s: 3600,
             max_hold_s: 3600,
             idle_s: 0,
+            holders: 1,
         };
         crate::locks::try_acquire(&conn, &rq, 100, &|_| true).unwrap();
         conn.execute(

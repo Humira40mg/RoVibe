@@ -59,7 +59,9 @@ The owner of a lock taken through MCP is the agent's `rovibe mcp` process: it li
 Code session, so a session that ends frees its locks. Locks expire after `ttl_minutes` (default 15) unless renewed,
 and never live past the hard cap (default 60 min after acquisition). A Claude Code agent's `studio` lock is also
 released after `[locks] studio_idle_min` minutes (default 5) without a Studio tool call (Studio stays open, the place
-is saved); the lock then carries `idle_s` and `last_used_at`. See [STUDIO.md](STUDIO.md).
+is saved); the lock then carries `idle_s` and `last_used_at`. The user can let several hold a lock at once
+(`[locks] studio_holders`, `gpu_holders`, 1 by default): each studio holder then works in its own Studio window, and
+`queued` answers list every holder in `held_by`. See [STUDIO.md](STUDIO.md).
 
 ### `lock_acquire`
 
@@ -79,8 +81,8 @@ Other outcomes: `already_held` (nothing changed), `queued` with `position` and `
 `lock_renew { resource, ttl_minutes? }` extends your lock up to the hard cap. `lock_release { resource }` frees it;
 releasing `studio` saves the open place (File > Save, never a publish), backs up the game's world and reports its
 size (`ok`, `warn` above 80 MB, `too_big` above 100 MB). A session on the cloud place is never saved (its save
-report says `NotSaved`). `lock_status {}` lists holders and the queue, and `studio_open` (game,
-kind, `studio_id`): what Studio shows now.
+report says `NotSaved`). `lock_status {}` lists holders and the queue, `holders_allowed` (how many may hold
+`studio` and `gpu` at once), and `studio_open` (game, kind, `studio_id`): what your Studio shows now.
 
 ## Studio
 

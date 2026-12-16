@@ -80,6 +80,8 @@ pub async fn acquire(ctx: &Mutex<Ctx>, a: AcquireArgs) -> anyhow::Result<Acquire
                 ttl_s,
                 max_hold_s,
                 idle_s,
+                // Read again at each attempt: raising it lets the waiters in.
+                holders: c.lock_holders(a.resource),
             };
             locks::try_acquire(&c.db, &req, util::now(), &alive)?
         };
@@ -137,20 +139,20 @@ pub struct Released {
     pub session_end: Option<SessionEnd>,
 }
 
-/// Releases the caller's lock (`owner = None`: forced by the user). Ending a `studio` lock ends the
-/// Studio session: save, backup of the world, size check. Studio itself stays open.
+/// Releases the caller's lock, or another holder's when the user breaks it. Ending a `studio` lock ends
+/// that holder's Studio session: save, backup of the world, size check. Studio itself stays open.
 pub async fn release(
     ctx: &Mutex<Ctx>,
     res: Resource,
-    owner: Option<ProcId>,
+    who: locks::Release,
     actor: &str,
 ) -> anyhow::Result<Released> {
     let lock = {
         let c = lock_ctx(ctx)?;
-        locks::release(&c.db, res, owner, actor)?
+        locks::release(&c.db, res, who, actor)?
     };
     locks::disarm_timer(&lock);
-    if res == Resource::Gpu && owner.is_none() {
+    if res == Resource::Gpu && matches!(who, locks::Release::Break(_)) {
         // Broken by the user: the holder's GPU-heavy servers are stopped, as on expiry.
         let c = lock_ctx(ctx)?;
         let stopped = rovibe_core::servers::free_vram(&c.db, Some(lock.owner()), util::now())?;
@@ -163,7 +165,10 @@ pub async fn release(
         )?;
     }
     let session_end = if res == Resource::Studio {
-        end_session(ctx, "released").await.ok().flatten()
+        end_session(ctx, Some(lock.owner()), "released")
+            .await
+            .ok()
+            .flatten()
     } else {
         None
     };
@@ -200,7 +205,7 @@ pub async fn run_effects(ctx: &Mutex<Ctx>, reaped: &[Reaped]) {
         match r.lock.resource {
             Resource::Studio if r.reason == ReapReason::Idle => {
                 // Unused: freed for the next agent like a release (save + backup); Studio stays open.
-                let end = end_session(ctx, "idle").await;
+                let end = end_session(ctx, Some(r.lock.owner()), "idle").await;
                 if let Ok(c) = lock_ctx(ctx) {
                     let _ = journal::log(
                         &c.db,
@@ -215,28 +220,47 @@ pub async fn run_effects(ctx: &Mutex<Ctx>, reaped: &[Reaped]) {
                     );
                 }
             }
+            Resource::Studio if !other_studio_holders(ctx, r.lock.owner()).is_empty() => {
+                // Others hold Studio too and work in it: only this holder's place is saved; Studio
+                // stays open for them.
+                let end = end_session(ctx, Some(r.lock.owner()), reason_str(r.reason)).await;
+                if let Ok(c) = lock_ctx(ctx) {
+                    let _ = journal::log(
+                        &c.db,
+                        "system",
+                        r.lock.game_id,
+                        "studio.expiry",
+                        &serde_json::json!({
+                            "closed_processes": 0,
+                            "why": "other holders use Studio; left open",
+                            "saved": end.as_ref().ok().and_then(|e| e.as_ref()).map(|e| e.saves.iter().all(|s| s.ok)),
+                        }),
+                    );
+                }
+            }
             Resource::Studio => {
                 // Never close Studio without a successful save of everything open in it.
-                let (saved_ok, error) = match end_session(ctx, reason_str(r.reason)).await {
-                    Ok(Some(e)) => (
-                        e.saves.iter().all(|s| s.ok)
-                            && (!e.saves.is_empty() || studio_pids(ctx).is_empty()),
-                        None,
-                    ),
-                    Ok(None) => match studio_mcp(ctx).await {
-                        Ok(m) => {
-                            let s = save_all(ctx, &m, !studio_pids(ctx).is_empty()).await;
-                            m.close().await;
-                            match s {
-                                Ok(s) => (s.iter().all(|x| x.ok), None),
-                                Err(e) => (false, Some(e.to_string())),
+                let (saved_ok, error) =
+                    match end_session(ctx, Some(r.lock.owner()), reason_str(r.reason)).await {
+                        Ok(Some(e)) => (
+                            e.saves.iter().all(|s| s.ok)
+                                && (!e.saves.is_empty() || studio_pids(ctx).is_empty()),
+                            None,
+                        ),
+                        Ok(None) => match studio_mcp(ctx).await {
+                            Ok(m) => {
+                                let s = save_all(ctx, &m, !studio_pids(ctx).is_empty(), None).await;
+                                m.close().await;
+                                match s {
+                                    Ok(s) => (s.iter().all(|x| x.ok), None),
+                                    Err(e) => (false, Some(e.to_string())),
+                                }
                             }
-                        }
-                        // No Studio MCP: safe only if no Studio is running.
-                        Err(e) => (studio_pids(ctx).is_empty(), Some(e.to_string())),
-                    },
-                    Err(e) => (false, Some(e.to_string())),
-                };
+                            // No Studio MCP: safe only if no Studio is running.
+                            Err(e) => (studio_pids(ctx).is_empty(), Some(e.to_string())),
+                        },
+                        Err(e) => (false, Some(e.to_string())),
+                    };
                 let detail = if saved_ok {
                     let running = studio_pids(ctx).len();
                     let killed = close_studio(ctx).await;
@@ -358,17 +382,26 @@ async fn list_settled(m: &StudioMcp, studio_running: bool) -> anyhow::Result<Vec
 pub const CLOUD_NOT_SAVED: &str = "the place on Roblox: RoVibe never saves it (a save there is a new version on \
 Roblox that the world does not have); its work belongs in the world";
 
-/// Saves every open Studio instance (File > Save, never a publish), except the cloud place when RoVibe
-/// opened it (`studio_switch --cloud`): saving it would make a version on Roblox the world does not have
-/// (with Team Create, every save is one). If Studio is running but reports no open place, the answer
-/// contains one failed report, so callers never treat "nothing saved" as "saved".
+/// Saves every open Studio instance (File > Save, never a publish), or only `only` (one holder's place
+/// when several hold Studio), except the cloud place when RoVibe opened it (`studio_switch --cloud`):
+/// saving it would make a version on Roblox the world does not have (with Team Create, every save is
+/// one). If Studio is running but reports no open place, the answer contains one failed report, so
+/// callers never treat "nothing saved" as "saved".
 async fn save_all(
     ctx: &Mutex<Ctx>,
     m: &StudioMcp,
     studio_running: bool,
+    only: Option<&str>,
 ) -> anyhow::Result<Vec<SaveReport>> {
     let mut out = Vec::new();
-    let list = list_settled(m, studio_running).await?;
+    let mut list = list_settled(m, studio_running).await?;
+    if let Some(id) = only {
+        list.retain(|s| s.id == id);
+        if list.is_empty() {
+            // That place is gone (Studio restarted): nothing of it is left to save.
+            return Ok(out);
+        }
+    }
     let ours_cloud: std::collections::HashSet<String> = match lock_ctx(ctx) {
         Ok(c) => list
             .iter()
@@ -482,36 +515,56 @@ async fn stop_launchers(ctx: &Mutex<Ctx>) {
     }
 }
 
+/// The other studio holders (alive, before their deadline) than `me`.
+fn other_studio_holders(ctx: &Mutex<Ctx>, me: ProcId) -> Vec<locks::Lock> {
+    let now = util::now();
+    match lock_ctx(ctx) {
+        Ok(c) => locks::holders(&c.db, Resource::Studio)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|l| l.owner() != me && l.deadline() > now && l.owner().is_alive())
+            .collect(),
+        Err(_) => vec![],
+    }
+}
+
 /// End of a Studio session: save what is open, back up the world of the open `world` session and check
-/// its size. Returns `None` when no session was open.
-pub async fn end_session(ctx: &Mutex<Ctx>, outcome: &str) -> anyhow::Result<Option<SessionEnd>> {
-    end_session_with(ctx, outcome, None).await
+/// its size. `owner`: the studio lock owner whose session ends (None: the newest open session). While
+/// others hold Studio, only that session's place is saved. Returns `None` when no session was open.
+pub async fn end_session(
+    ctx: &Mutex<Ctx>,
+    owner: Option<ProcId>,
+    outcome: &str,
+) -> anyhow::Result<Option<SessionEnd>> {
+    end_session_with(ctx, owner, outcome, None).await
 }
 
 /// Same, reusing saves already done by the caller (each save of a cloud place creates a version,
 /// so never save twice in a row).
 async fn end_session_with(
     ctx: &Mutex<Ctx>,
+    owner: Option<ProcId>,
     outcome: &str,
     saved: Option<Vec<SaveReport>>,
 ) -> anyhow::Result<Option<SessionEnd>> {
-    let open: Option<(i64, Option<i64>, String)> = {
+    let (open, shared) = {
         let c = lock_ctx(ctx)?;
-        c.db.query_row(
-            "SELECT id, game_id, kind FROM studio_session WHERE closed_at IS NULL ORDER BY id DESC LIMIT 1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .ok()
+        let Some(open) = locks::open_session(&c.db, owner)? else {
+            return Ok(None);
+        };
+        // Other holders' places are open too: they are theirs to save.
+        let shared = locks::others_sessions(&c.db, open.owner.or(owner), util::now())?
+            .iter()
+            .any(|(_, s)| s.id != open.id);
+        (open, shared)
     };
-    let Some((sid, game_id, kind)) = open else {
-        return Ok(None);
-    };
+    let (sid, game_id, kind) = (open.id, open.game_id, open.kind.clone());
     let saves = match saved {
         Some(s) => s,
         None => match studio_mcp(ctx).await {
             Ok(m) => {
-                let s = save_all(ctx, &m, !studio_pids(ctx).is_empty()).await;
+                let only = shared.then_some(open.studio_id.as_str());
+                let s = save_all(ctx, &m, !studio_pids(ctx).is_empty(), only).await;
                 m.close().await;
                 s?
             }
@@ -658,18 +711,41 @@ async fn studio_switch_inner(
     target: Target,
     caller: ProcId,
 ) -> anyhow::Result<Switched> {
-    let (g, file, timeout) = {
+    let (g, file, timeout, theirs) = {
         let c = lock_ctx(ctx)?;
-        let held = locks::get(&c.db, Resource::Studio)?;
-        match &held {
-            Some(l) if l.owner() == caller => {}
-            Some(l) => bail!(
-                "the studio lock is held by {} — wait for it with lock_acquire",
-                l.holder_label
-            ),
-            None => bail!("take the studio lock first (lock_acquire studio)"),
+        if locks::held(&c.db, Resource::Studio, caller)?.is_none() {
+            let others = locks::holders(&c.db, Resource::Studio)?;
+            if others.is_empty() {
+                bail!("take the studio lock first (lock_acquire studio)");
+            }
+            bail!(
+                "the studio lock is held by {} — take yours with lock_acquire studio (it waits for a free place)",
+                locks::labels(&others)
+            );
         }
         let g = games::get(&c.db, game_key)?;
+        // Several may hold Studio, each with its own place: never take another holder's, and never open
+        // a second Studio on the same world (their saves would overwrite each other) or cloud place.
+        let theirs = locks::others_sessions(&c.db, Some(caller), util::now())?;
+        if target != Target::Scratch {
+            let kind = if target == Target::World {
+                "world"
+            } else {
+                "cloud"
+            };
+            if let Some((l, _)) = theirs
+                .iter()
+                .find(|(_, s)| s.game_id == Some(g.id) && s.kind == kind)
+            {
+                bail!(
+                    "{} has the {kind} of {} open in its own Studio (it holds a studio lock too): two Studios \
+                     on one {kind} would overwrite each other's work. Open a scratch copy (target scratch), or \
+                     wait until it releases its lock.",
+                    l.holder_label,
+                    g.name
+                );
+            }
+        }
         let now = util::now();
         let file = match target {
             Target::World => {
@@ -693,12 +769,26 @@ async fn studio_switch_inner(
                 None
             }
         };
-        (g, file, Duration::from_secs(c.config.studio.open_timeout_s))
+        let theirs: std::collections::HashSet<String> =
+            theirs.into_iter().map(|(_, s)| s.studio_id).collect();
+        (
+            g,
+            file,
+            Duration::from_secs(c.config.studio.open_timeout_s),
+            theirs,
+        )
     };
 
     let m = studio_mcp(ctx).await?;
     let running = !studio_pids(ctx).is_empty();
-    let open = list_settled(&m, running).await?;
+    let all_open = list_settled(&m, running).await?;
+    // Places of the other holders are theirs: not reused, saved or closed from here.
+    let shared = !theirs.is_empty();
+    let open: Vec<StudioInstance> = all_open
+        .iter()
+        .filter(|s| !theirs.contains(&s.id))
+        .cloned()
+        .collect();
     // Studio (under TuxBlox) reports only the file name of a local place, and every game's world is
     // `world.rbxl`: a name match is the wanted file only if RoVibe itself opened that file in that Studio
     // instance (its last `studio_session`). Otherwise another game's world could be taken for this one.
@@ -720,7 +810,7 @@ async fn studio_switch_inner(
         None => s.place_id.is_some() && s.place_id == g.place_id,
     };
     // Already open: reuse it.
-    if open.is_empty() && running {
+    if all_open.is_empty() && running {
         m.close().await;
         bail!(
             "Studio is running but reports no open place (start page, a dialog, or still loading). \
@@ -730,7 +820,7 @@ async fn studio_switch_inner(
     if let Some(s) = open.iter().find(|s| reusable(s)) {
         let s = s.clone();
         m.close().await;
-        record_session(ctx, &g, target, file.as_deref(), &s.id)?;
+        record_session(ctx, &g, target, file.as_deref(), &s.id, caller)?;
         return Ok(Switched {
             studio_id: s.id,
             name: s.name,
@@ -741,9 +831,19 @@ async fn studio_switch_inner(
         });
     }
     // Save and close what is open. Refuse to close Studio if a save needs the user.
+    // While others hold Studio, only the caller's own place is saved and Studio stays open for them:
+    // the new place opens in another Studio window.
+    let mine = if shared {
+        let c = lock_ctx(ctx)?;
+        locks::open_session(&c.db, Some(caller))?
+            .map(|s| s.studio_id)
+            .filter(|id| !theirs.contains(id))
+    } else {
+        None
+    };
     let mut saves = Vec::new();
-    if !open.is_empty() {
-        saves = save_all(ctx, &m, running).await?;
+    if !open.is_empty() && (!shared || mine.is_some()) {
+        saves = save_all(ctx, &m, running, mine.as_deref()).await?;
         if let Some(bad) = saves.iter().find(|s| !s.ok) {
             m.close().await;
             bail!(
@@ -755,8 +855,12 @@ async fn studio_switch_inner(
         }
     }
     m.close().await;
-    end_session_with(ctx, "switched", Some(saves)).await.ok();
-    close_studio(ctx).await;
+    end_session_with(ctx, Some(caller), "switched", Some(saves))
+        .await
+        .ok();
+    if !shared {
+        close_studio(ctx).await;
+    }
     // The world gets the current code before Studio opens it (a test there then runs it).
     let mut warning = (target == Target::Cloud).then(|| CLOUD_WARNING.to_string());
     if target == Target::World {
@@ -774,6 +878,7 @@ async fn studio_switch_inner(
     // taken for this file unless RoVibe knows it opened this file there.
     let old_gone = studio_pids(ctx).is_empty();
     let launched = |s: &StudioInstance| match &file {
+        _ if theirs.contains(&s.id) => false,
         Some(f) => {
             s.same_path(f)
                 || (s.has_file(f)
@@ -815,7 +920,7 @@ async fn studio_switch_inner(
             let list = m.list().await.unwrap_or_default();
             m.close().await;
             if let Some(s) = list.iter().find(|s| launched(s)) {
-                record_session(ctx, &g, target, file.as_deref(), &s.id)?;
+                record_session(ctx, &g, target, file.as_deref(), &s.id, caller)?;
                 return Ok(Switched {
                     studio_id: s.id.clone(),
                     name: s.name.clone(),
@@ -982,6 +1087,7 @@ fn record_session(
     target: Target,
     file: Option<&Path>,
     studio_id: &str,
+    owner: ProcId,
 ) -> anyhow::Result<()> {
     let c = lock_ctx(ctx)?;
     let now = util::now();
@@ -999,14 +1105,25 @@ fn record_session(
             |r| r.get(0),
         )
         .ok();
-    if same.is_some() {
+    let lock = locks::held(&c.db, Resource::Studio, owner).ok().flatten();
+    let holder = lock.as_ref().map(|l| l.holder_label.clone());
+    if let Some(id) = same {
+        // Reused: it is the caller's now.
+        c.db.execute(
+            "UPDATE studio_session SET owner_pid = ?2, owner_starttime = ?3, holder = COALESCE(?4, holder) WHERE id = ?1",
+            rusqlite::params![id, owner.pid, owner.starttime as i64, holder],
+        )?;
         return Ok(());
     }
+    // The caller's earlier session ends here, as does any other on this place, and those of owners who
+    // no longer hold a studio lock (or from before owners were recorded). Other holders' stay open.
     c.db.execute(
-        "UPDATE studio_session SET closed_at = ?1, outcome = 'replaced' WHERE closed_at IS NULL",
-        [now],
+        "UPDATE studio_session SET closed_at = ?1, outcome = 'replaced' WHERE closed_at IS NULL AND (
+           studio_id = ?2 OR owner_pid IS NULL OR (owner_pid = ?3 AND owner_starttime = ?4)
+           OR NOT EXISTS (SELECT 1 FROM lock l WHERE l.resource = 'studio' AND l.owner_pid = studio_session.owner_pid
+                          AND l.owner_starttime = studio_session.owner_starttime))",
+        rusqlite::params![now, studio_id, owner.pid, owner.starttime as i64],
     )?;
-    let lock = locks::get(&c.db, Resource::Studio).ok().flatten();
     // A cloud session leaves the place on Roblox as it was unless something changes it there: RoVibe
     // never saves it, and refuses the changing tools of agents whose Studio calls it sees (Claude Code
     // hooks, agents::studio_denial). Anyone else's session may have changed it.
@@ -1016,11 +1133,11 @@ fn record_session(
         .and_then(|id| rovibe_core::agents::get(&c.db, id).ok())
         .is_some_and(|a| rovibe_core::agents::has_hooks(&a.backend));
     let changed = kind != "cloud" || !watched;
-    let holder = lock.map(|l| l.holder_label);
     c.db.execute(
-        "INSERT INTO studio_session (game_id, kind, file_path, studio_id, opened_at, holder, changed)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        rusqlite::params![g.id, kind, file.map(|f| f.to_string_lossy().to_string()), studio_id, now, holder, changed],
+        "INSERT INTO studio_session (game_id, kind, file_path, studio_id, opened_at, holder, changed, owner_pid, owner_starttime)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        rusqlite::params![g.id, kind, file.map(|f| f.to_string_lossy().to_string()), studio_id, now, holder, changed,
+                          owner.pid, owner.starttime as i64],
     )?;
     journal::log(
         &c.db,

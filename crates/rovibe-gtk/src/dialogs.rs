@@ -458,8 +458,23 @@ pub fn settings(
         )
         .build();
     group.add(&language);
+    // How many may hold each lock at once (also on the Studio & locks page).
+    use rovibe_core::locks::Resource;
+    let locks_group = adw::PreferencesGroup::builder()
+        .title(tr!("Locks"))
+        .description(tr!(
+            "With more than one, several agents work in Studio at the same time, each in its own Studio \
+             window; two never open the same world. Agents already running follow it at their next lock."
+        ))
+        .build();
+    let at_once = [Resource::Studio, Resource::Gpu].map(|res| {
+        let row = crate::studio_page::holders_row(res, ctx.borrow().lock_holders(res));
+        locks_group.add(&row);
+        row
+    });
     let err = error_label();
     body.append(&group);
+    body.append(&locks_group);
     body.append(&err);
     let (dialog, ok) = frame(tr!("Settings"), body.upcast_ref(), tr!("Save"));
     let d = dialog.clone();
@@ -470,6 +485,9 @@ pub fn settings(
         let r = {
             let mut c = ctx.borrow_mut();
             c.config.ui.language = code.to_string();
+            for (res, row) in [Resource::Studio, Resource::Gpu].into_iter().zip(&at_once) {
+                c.config.locks.set_holders(res, row.value() as u32);
+            }
             c.save_config()
         };
         if let Err(e) = r {
