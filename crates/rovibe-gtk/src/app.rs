@@ -17,6 +17,7 @@ use rovibe_core::{Ctx, games};
 use crate::assets_page::AssetsPage;
 use crate::blender_page::BlenderPage;
 use crate::dialogs::{self, Shared};
+use crate::library_page::{LibraryActions, LibraryPage};
 use crate::mcp_page::McpPage;
 use crate::memory_page::MemoryPage;
 use crate::palette::{Command, Palette};
@@ -65,6 +66,7 @@ pub struct App {
     assets: Rc<AssetsPage>,
     memory: Rc<MemoryPage>,
     team: Rc<TeamPage>,
+    _library: Rc<LibraryPage>,
     stats: Rc<StatsPage>,
     mcp: Rc<McpPage>,
     blender: Rc<BlenderPage>,
@@ -82,9 +84,14 @@ pub struct App {
     _db_monitors: Vec<gio::FileMonitor>,
 }
 
-const PAGES: [(&str, &str, &str); 8] = [
+const PAGES: [(&str, &str, &str); 9] = [
     ("agents", tr_noop!("Agents"), "utilities-terminal-symbolic"),
     ("team", tr_noop!("Team"), "system-users-symbolic"),
+    (
+        "library",
+        tr_noop!("Library"),
+        "accessories-dictionary-symbolic",
+    ),
     ("assets", tr_noop!("Assets"), "folder-pictures-symbolic"),
     ("memory", tr_noop!("Memory"), "x-office-document-symbolic"),
     ("stats", tr_noop!("Stats"), "x-office-spreadsheet-symbolic"),
@@ -255,6 +262,17 @@ impl App {
             )
         };
         let cell = app_cell.clone();
+        let library = LibraryPage::new(
+            ctx.clone(),
+            LibraryActions {
+                toast: Rc::new(move |m: &str| {
+                    if let Some(app) = cell.borrow().upgrade() {
+                        app.toast(m);
+                    }
+                }),
+            },
+        );
+        let cell = app_cell.clone();
         let ask_cell = app_cell.clone();
         let stats = StatsPage::new(
             ctx.clone(),
@@ -318,6 +336,8 @@ impl App {
                 memory.root.clone()
             } else if *name == "team" {
                 team.root.clone()
+            } else if *name == "library" {
+                library.root.clone()
             } else if *name == "stats" {
                 stats.root.clone()
             } else if *name == "blender" {
@@ -502,6 +522,7 @@ impl App {
             assets,
             memory,
             team,
+            _library: library,
             stats,
             mcp,
             blender,

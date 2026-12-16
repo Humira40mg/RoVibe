@@ -150,15 +150,18 @@ uses them on its own when the task fits:
 They come from other projects under the MIT license and were adapted to RoVibe (Studio MCP tool names, locks,
 asset library, uploads only after your yes, the shared Blender, TuxBlox paths): see
 [`crates/rovibe-core/templates/plugin/THIRD_PARTY.md`](../crates/rovibe-core/templates/plugin/THIRD_PARTY.md).
-RoVibe writes the plugin once under its data folder (`~/.local/share/rovibe/plugins/rovibe-skills`) and rewrites it
-when a new RoVibe version changes it, so edits made there are lost. Nothing is written into your games' folders.
+They are books of the **library** (`~/.local/share/rovibe/bibliotheque/`), with the books you add and your own
+skills: the Library page shows them all, who borrows which, and lets an employee retouch one while you keep the last
+word ([LIBRARY.md](LIBRARY.md)). Each session gets a copy of the books lent to its employee; Codex, OpenCode and
+Antigravity get them through `~/.agents/skills`. A new RoVibe version updates its books, except those you retouched.
 
 ```bash
-rovibe agent skills           # writes the plugin if needed, prints its folder and skills
-claude --plugin-dir "$(rovibe agent skills | head -1)"   # the same skills in a session of your own
+rovibe skills list            # every book, shelf by shelf
+rovibe agent skills           # RoVibe's skills as a plugin folder, for a Claude Code session of your own
+claude --plugin-dir "$(rovibe agent skills | head -1)"
 ```
 
-Set `agents.skills = false` to stop loading them. Other agent CLIs (Codex, OpenCode) do not get them.
+Set `agents.skills = false` to stop loading them.
 
 ## The asset guard in your own sessions (optional)
 

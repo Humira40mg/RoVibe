@@ -1138,6 +1138,8 @@ pub struct StartOptions {
     /// Go on with this mission of the employee (a fresh session that reads its handover note). Without
     /// it, an employee given a task gets a new mission for it; without a task, it is a plain chat.
     pub mission: Option<String>,
+    /// Folders outside the game the session may write in (a book being retouched, library.rs).
+    pub extra_dirs: Vec<PathBuf>,
     /// A conversation, not a mission: the task is the first message (no MISSION.md).
     pub chat: bool,
 }
@@ -1240,9 +1242,19 @@ pub fn plan_launch(
     if let Some(h) = std::env::var_os("ROVIBE_HOME").filter(|v| !v.is_empty()) {
         env.insert("ROVIBE_HOME".into(), h.to_string_lossy().into_owned());
     }
+    let books = session_books(cfg, paths, g, a, &dir);
     let settings = dir.join("settings.json");
     let mut s = session_settings(cfg, rovibe, a.id, &env);
-    let mut extra_dirs = vec![];
+    // Personal skills the employee does not borrow are switched off for this session only.
+    if let Some(b) = books.as_ref().filter(|b| !b.claude_off.is_empty()) {
+        s["skillOverrides"] = Value::Object(
+            b.claude_off
+                .iter()
+                .map(|n| (n.clone(), json!("off")))
+                .collect(),
+        );
+    }
+    let mut extra_dirs: Vec<PathBuf> = o.extra_dirs.clone();
     // The game's context documents are outside the code folder: reading them needs no permission prompt.
     if let Some(d) = crate::games::folders(cfg, g)
         .remove("docs")
@@ -1309,12 +1321,9 @@ pub fn plan_launch(
         // Inline JSON: a file path is only read in non-interactive mode.
         claude.extend(["--agents".into(), subagents_json().to_string()]);
     }
-    if cfg.agents.skills {
-        // A skill pack that cannot be written must not keep the agent from starting.
-        match crate::skillpack::ensure(paths) {
-            Ok(d) => claude.extend(["--plugin-dir".into(), d.to_string_lossy().into_owned()]),
-            Err(e) => eprintln!("rovibe: bundled skills not loaded: {e:#}"),
-        }
+    // The library books this session borrowed (library.rs).
+    if let Some(d) = books.as_ref().and_then(|b| b.plugin.as_ref()) {
+        claude.extend(["--plugin-dir".into(), d.to_string_lossy().into_owned()]);
     }
     if cfg.agents.brief {
         claude.extend(["--append-system-prompt".into(), brief(g, &a.name)]);
@@ -1361,6 +1370,36 @@ pub fn plan_launch(
             }
         }
     })
+}
+
+/// The books of the library a session gets (`agents.skills`): those its employee borrowed, every one
+/// for an agent without an employee. A library that cannot be read must not keep the agent from starting.
+fn session_books(
+    cfg: &Config,
+    paths: &Paths,
+    g: &Game,
+    a: &Agent,
+    dir: &Path,
+) -> Option<crate::library::Prepared> {
+    if !cfg.agents.skills {
+        return None;
+    }
+    let off = a
+        .employee
+        .as_deref()
+        .and_then(|e| {
+            let env = cfg.environment(&g.environment)?;
+            crate::team::current(env, e).ok()
+        })
+        .map(|e| e.profile.books_off)
+        .unwrap_or_default();
+    match crate::library::prepare_session(&crate::library::Places::new(paths), dir, &off) {
+        Ok(p) => Some(p),
+        Err(e) => {
+            eprintln!("rovibe: library books not given: {e:#}");
+            None
+        }
+    }
 }
 
 /// The mission a session works on and its handover note (team.rs), for its briefing.
@@ -1450,6 +1489,38 @@ pub fn plan_cli_launch(
     if cfg.agents.cli == a.backend {
         args.extend(cfg.agents.cli_args.iter().cloned());
     }
+    // Books: every CLI finds them in ~/.agents/skills; those the employee does not borrow are switched off
+    // where the CLI allows it (Codex, OpenCode).
+    let books_off = session_books(cfg, paths, g, a, &dir)
+        .map(|b| b.others_off)
+        .unwrap_or_default();
+    let mut opencode = serde_json::Map::new();
+    match p.mcp.as_str() {
+        "codex" => {
+            args.extend(crate::library::codex_args(&books_off));
+            if !o.extra_dirs.is_empty() {
+                let roots: Vec<Value> = o
+                    .extra_dirs
+                    .iter()
+                    .map(|d| json!(d.to_string_lossy()))
+                    .collect();
+                args.extend([
+                    "-c".into(),
+                    format!(
+                        "sandbox_workspace_write.writable_roots={}",
+                        toml_value(&Value::Array(roots))
+                    ),
+                ]);
+            }
+        }
+        "opencode" if !books_off.is_empty() => {
+            opencode.insert(
+                "permissions".into(),
+                Value::Array(crate::library::opencode_permissions(&books_off)),
+            );
+        }
+        _ => {}
+    }
     // RoVibe's MCP servers, with the agent's identity in their own environment.
     let servers = session_mcp(cfg, rovibe, &env, &[])
         .map(|m| m["mcpServers"].clone())
@@ -1476,13 +1547,16 @@ pub fn plan_cli_launch(
                         json!({ "type": "local", "command": command, "environment": s["env"] }),
                     );
                 }
-                session_env.insert(
-                    "OPENCODE_CONFIG_CONTENT".into(),
-                    json!({ "mcp": { "servers": servers } }).to_string(),
-                );
+                opencode.insert("mcp".into(), json!({ "servers": servers }));
             }
             _ => {}
         }
+    }
+    if !opencode.is_empty() {
+        session_env.insert(
+            "OPENCODE_CONFIG_CONTENT".into(),
+            Value::Object(opencode).to_string(),
+        );
     }
     if let (Some(flag), Some(m)) = (&p.model_flag, o.model.as_ref()) {
         args.extend([flag.clone(), m.clone()]);
@@ -3288,12 +3362,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(l.args[0], "--bg");
-        // RoVibe's bundled skills are written and loaded as a plugin.
-        let plugin = crate::skillpack::dir(&paths);
+        // The library's books are given as a plugin of this session's own.
+        let plugin = paths
+            .state_dir
+            .join("agents")
+            .join(a.id.to_string())
+            .join("livres");
         assert!(
             l.args
                 .windows(2)
                 .any(|w| w[0] == "--plugin-dir" && w[1] == plugin.to_string_lossy())
+        );
+        assert!(
+            paths
+                .data_dir
+                .join("bibliotheque/building-maps/SKILL.md")
+                .is_file()
         );
         assert!(
             plugin
