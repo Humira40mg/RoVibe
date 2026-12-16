@@ -725,6 +725,19 @@ pub struct MemorySettings {
     pub coffee_min_hours: u64,
     /// Bullets a playbook should hold at most; the weekly tidy condenses it below.
     pub carnet_max: usize,
+    /// Search by meaning too (embeddings from a local server), mixed with the word search. Searches
+    /// fall back to words alone when the server does not answer.
+    pub semantic: bool,
+    /// The embedding server: Ollama by default.
+    pub embed_url: String,
+    /// `ollama` (`/api/embed`) or `openai` (`/v1/embeddings`: llama.cpp's server, LM Studio…).
+    pub embed_api: String,
+    pub embed_model: String,
+    /// Numbers kept per vector (EmbeddingGemma: 768, 512, 256 or 128). Changing it embeds everything again.
+    pub embed_dims: usize,
+    /// How close in meaning a note must be to come up with a message without sharing its words
+    /// (cosine similarity, 0 to 1).
+    pub semantic_min: f32,
 }
 
 impl Default for MemorySettings {
@@ -742,6 +755,12 @@ impl Default for MemorySettings {
             coffee_after_sessions: 3,
             coffee_min_hours: 12,
             carnet_max: 60,
+            semantic: true,
+            embed_url: "http://127.0.0.1:11434".into(),
+            embed_api: "ollama".into(),
+            embed_model: "embeddinggemma".into(),
+            embed_dims: 256,
+            semantic_min: 0.5,
         }
     }
 }

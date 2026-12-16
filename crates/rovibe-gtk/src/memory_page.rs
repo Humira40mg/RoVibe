@@ -437,6 +437,7 @@ impl MemoryPage {
                     kind: self.kind_filter(),
                     limit: 300,
                     include_outdated: false,
+                    employee: None,
                 },
             )
         };

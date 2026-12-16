@@ -124,7 +124,10 @@ _equipe/.anciens/    employees you let go (their folder is kept; `rehire` brings
   commit, so any of them can be undone. Above `[memory] carnet_max` bullets the agent is asked to merge some.
 - **Claude Code's own memory** is pointed into the vault (`autoMemoryDirectory` in the session settings): the
   employee's folder, or `_commun/`. Nothing is written to `~/.claude/projects/…/memory` any more.
-- **Rights** are recorded in the profile; they are not enforced yet.
+- **Rights** (`rights` in the profile, `rovibe team edit lea --rights studio,publish`): `studio` and `assets` let
+  the employee use those tools without asking you (without them, Claude Code asks, as for any agent); `publish`
+  (`publish_saved`) and `cloud` (the `cloud_*` actions) are refused to an employee who does not have them, by
+  Claude Code's permission rules and by RoVibe's MCP server (so Codex, OpenCode and Antigravity too).
 
 ## The memory cycle of a session
 
@@ -156,6 +159,33 @@ Once a week it also tidies: merges duplicate bullets, removes ones voted harmful
 each other. It can only read and write the vault: no shell, no web, no Studio. It stops after 20 minutes, leaves a
 report ("Coffee break"), and commits. `rovibe team pause-cafe lea --dry-run` shows what it would run.
 
+## Search by meaning
+
+Word search misses a note that says "Robux price of the golden skin" when an agent asks "how much does the gold boat
+cost". So searches (`memory_search`, `memory_recall`, the notes added to each message) also look for notes and
+archive passages close in **meaning**, and mix both lists (reciprocal rank fusion: what both find comes first).
+For the notes added to a message, a note found only by meaning must be close enough (`semantic_min`, cosine 0.5).
+
+The meaning comes from a small embedding model run on your machine by [Ollama](https://ollama.com): Google's
+**EmbeddingGemma** (300 M parameters, multilingual, about 600 MB in Ollama, runs on the CPU). Nothing leaves the
+machine. Setup, once:
+
+```bash
+# install Ollama (https://ollama.com/download), then:
+rovibe memory semantic --setup      # downloads the model into Ollama and embeds the vault
+rovibe memory semantic              # status: server, model, vectors, waiting
+```
+
+Any OpenAI-compatible server works too (`embed_api = "openai"`: llama.cpp's `llama-server --embedding`, LM Studio).
+Vectors are cut to `embed_dims` numbers (256 by default; EmbeddingGemma is trained for 768, 512, 256 and 128) and
+kept in the database (`memory_vec`), one per note and one per archive passage (about 1 500 characters of whole
+messages). A note or passage is embedded again only when its text changes. After agent turns, RoVibe starts
+`rovibe memory embed` in the background (at most every two minutes, never two at once); a search only embeds its
+own words (a few tens of milliseconds once the model is loaded; Ollama keeps it 30 minutes).
+
+When Ollama is not running, or the model is missing, or `semantic = false`, every search uses words alone,
+silently.
+
 ## Command line
 
 ```bash
@@ -170,6 +200,7 @@ rovibe memory briefing --game boat-race
 rovibe memory path                                # where the vault is
 rovibe memory recall shop price --employee lea    # past sessions, word for word
 rovibe memory log; rovibe memory undo <change>
+rovibe memory semantic [--setup]; rovibe memory embed
 
 rovibe team hire Lea --expect "Builds the shops and checks the prices with me" --cli claude --trait careful
 rovibe team list; rovibe team show lea; rovibe team edit lea --learning ask
@@ -206,6 +237,12 @@ coffee_model = "haiku"
 coffee_after_sessions = 3
 coffee_min_hours = 12
 carnet_max = 60          # playbook bullets before the agent is asked to merge some
+semantic = true          # search by meaning too, when the embedding server answers
+embed_url = "http://127.0.0.1:11434"
+embed_api = "ollama"     # or "openai" (/v1/embeddings)
+embed_model = "embeddinggemma"
+embed_dims = 256         # changing it embeds everything again
+semantic_min = 0.5       # how close a note found only by meaning must be to come with a message
 ```
 
 Move the vault with `rovibe env set-folder <env> memory /path/to/vault`.

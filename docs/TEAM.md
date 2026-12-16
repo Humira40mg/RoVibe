@@ -10,7 +10,8 @@ missions and read their reports. What an employee is made of (profile, playbook,
 profiles: [AGENT_CLIS.md](AGENT_CLIS.md)), an optional specialty (empty: they do everything), a few character
 traits, and one sentence in your words about what you expect from them. They read that sentence at every session
 and never change it. *Learns on their own* off means the lessons they want to add to their playbook wait for your
-yes. Same thing on the command line: `rovibe team hire Lea --expect "…" --cli agy`.
+yes. Same thing on the command line: `rovibe team hire Lea --expect "…" --cli agy`. Rights (`--right studio`,
+`assets`, `publish`, `cloud`) are described in [MEMORY.md](MEMORY.md#employees).
 
 ## Missions
 
@@ -36,6 +37,36 @@ shortened, at the end of the new one.
 
 Codex, OpenCode and Antigravity have no hooks: they get the mission and its last note in their first message, and
 no note is written for them.
+
+## The office
+
+The Team page opens on the office, drawn in the window (no web view). Each floor holds three offices and an elevator;
+the arrows, the floor pills in the header or the mouse wheel change floor, and a red dot on a pill means someone there
+waits for you. At the start of each floor: the reception (**Recruit +**) and the break room, where employees without a
+mission sit (three on the sofa, then "+N"). In an office:
+
+| Click on | Opens |
+| --- | --- |
+| The employee | The messaging window: their conversation as bubbles, and a box to write to them |
+| The screen | Their CLI, live, in a tab (or a new talk session when none runs) |
+| The report pile (red badge = unread) | Their reports |
+| The mission board | Their missions, and "New mission…" |
+| The name plate | Their profile: CLI, specialty, character, hiring sentence, playbook, "Let go…" |
+
+A "?" bubble means the employee waits for you, a "!" bubble means they finished. Below the office, **Waiting for
+you** lists the questions and the unread reports. The **List** switch shows the previous list view.
+
+The messaging window sends to the running session (`rovibe agent send`, queued while the employee works). When no
+session runs, the first message starts one as a conversation (`rovibe agent start --employee <slug> --chat`), which
+is not a mission. It reads the conversation back from Claude Code's transcript (`rovibe agent chat <id>`); other CLIs
+only have the CLI view.
+
+## Interns (sub-agents)
+
+When a Claude Code employee starts a sub-agent (the `Agent` tool), an intern appears at the side table of their
+office, wearing their colour, with the sub-agent's task as a tooltip, and leaves when it ends (hooks `PreToolUse`,
+`SubagentStart`, `SubagentStop`; a session end sends every intern home). Its result goes to its boss, so it writes no
+report. Other CLIs give no such signal: their sub-agents stay invisible.
 
 ## The old agent list
 

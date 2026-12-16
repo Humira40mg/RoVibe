@@ -758,6 +758,8 @@ pub struct Query {
     pub limit: usize,
     /// Also notes a newer one replaced.
     pub include_outdated: bool,
+    /// Only the notes of this employee's folder (`_equipe/<slug>/`: their notes, index, reports).
+    pub employee: Option<String>,
 }
 
 /// One line of a note's text for result lists: no HTML comments (RoVibe's block markers), no
@@ -818,6 +820,17 @@ pub fn preview(text: &str) -> String {
 /// Full-text search (title, tags, body); without words, the most recently updated notes.
 /// Index notes (lists of links) only come up when `kind` asks for them: they repeat every title.
 pub fn search(conn: &Connection, env: &Environment, q: &Query) -> anyhow::Result<Vec<Hit>> {
+    search_with(conn, env, q, &[])
+}
+
+/// [`search`], mixed with the notes closest in meaning (`near`, from [`crate::semantic::nearest`]):
+/// reciprocal rank fusion of both lists.
+pub fn search_with(
+    conn: &Connection,
+    env: &Environment,
+    q: &Query,
+    near: &[crate::semantic::Near],
+) -> anyhow::Result<Vec<Hit>> {
     sync(conn, env)?;
     let terms = crate::assets::query_terms(&q.text);
     let limit = if q.limit == 0 { 20 } else { q.limit } as i64;
@@ -827,11 +840,22 @@ pub fn search(conn: &Connection, env: &Environment, q: &Query) -> anyhow::Result
         .collect::<Vec<_>>()
         .join(" OR ");
     let base = format!(
-        "n.environment = ?1 AND (?2 IS NULL OR n.game = ?2) AND (?3 IS NULL OR n.kind = ?3){}",
+        "n.environment = ?1 AND (?2 IS NULL OR n.game = ?2) AND (?3 IS NULL OR n.kind = ?3){}{}",
         if q.include_outdated {
             ""
         } else {
             " AND coalesce(n.status, '') <> 'outdated'"
+        },
+        match &q.employee {
+            // Slugs are [a-z0-9-]; anything else is dropped rather than quoted.
+            Some(e) => format!(
+                " AND n.path LIKE '{}/{}/%'",
+                crate::team::TEAM,
+                e.chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                    .collect::<String>()
+            ),
+            None => String::new(),
         }
     );
     let sql = if terms.is_empty() {
@@ -860,7 +884,73 @@ pub fn search(conn: &Connection, env: &Environment, q: &Query) -> anyhow::Result
             snippet: preview(&r.get::<_, Option<String>>(6)?.unwrap_or_default()),
         })
     })?;
-    Ok(rows.collect::<Result<_, _>>()?)
+    let words: Vec<Hit> = rows.collect::<Result<_, _>>()?;
+    if terms.is_empty() || near.is_empty() {
+        return Ok(words);
+    }
+    let by_meaning = hits_by_id(
+        conn,
+        &format!(
+            "{base} AND (?3 IS NOT NULL OR coalesce(n.kind, '') NOT IN ('index', 'profile', 'playbook'))"
+        ),
+        params![env.name, q.game, q.kind],
+        near,
+    )?;
+    Ok(fuse_hits(words, by_meaning, limit as usize))
+}
+
+/// The notes of `near` that pass `filter` (SQL over `n`, with the given parameters), in order.
+fn hits_by_id(
+    conn: &Connection,
+    filter: &str,
+    p: &[&dyn rusqlite::ToSql],
+    near: &[crate::semantic::Near],
+) -> anyhow::Result<Vec<Hit>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT n.path, n.title, n.game, n.kind, n.updated, n.tags, substr(n.body, 1, 600) \
+         FROM memory_note n WHERE n.id = ?{} AND {filter}",
+        p.len() + 1
+    ))?;
+    let mut out = vec![];
+    for nb in near {
+        let mut args: Vec<&dyn rusqlite::ToSql> = p.to_vec();
+        args.push(&nb.ref_id);
+        let hit = st
+            .query_row(args.as_slice(), |r| {
+                Ok(Hit {
+                    note: note_ref(r)?,
+                    updated: r.get(4)?,
+                    tags: r
+                        .get::<_, Option<String>>(5)?
+                        .unwrap_or_default()
+                        .split_whitespace()
+                        .map(String::from)
+                        .collect(),
+                    snippet: preview(&r.get::<_, Option<String>>(6)?.unwrap_or_default()),
+                })
+            })
+            .optional()?;
+        out.extend(hit);
+    }
+    Ok(out)
+}
+
+/// Reciprocal rank fusion of word matches and meaning matches; a note found both ways keeps the
+/// snippet of the word search (it shows the words).
+fn fuse_hits(words: Vec<Hit>, meaning: Vec<Hit>, limit: usize) -> Vec<Hit> {
+    let order = crate::semantic::fuse(&[
+        words.iter().map(|h| h.note.path.clone()).collect(),
+        meaning.iter().map(|h| h.note.path.clone()).collect(),
+    ]);
+    let mut all: HashMap<String, Hit> = HashMap::new();
+    for h in meaning.into_iter().chain(words) {
+        all.insert(h.note.path.clone(), h);
+    }
+    order
+        .into_iter()
+        .filter_map(|p| all.remove(&p))
+        .take(limit)
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -1441,8 +1531,26 @@ pub fn recall(
     employee: Option<&str>,
     max: usize,
 ) -> anyhow::Result<Vec<Hit>> {
+    recall_with(conn, env, text, game, employee, max, &[], 1.0)
+}
+
+/// [`recall`], also with the notes of `near` (closest in meaning) whose similarity is at least
+/// `min`, even when they share none of the message's words.
+#[allow(clippy::too_many_arguments)]
+pub fn recall_with(
+    conn: &Connection,
+    env: &Environment,
+    text: &str,
+    game: Option<&str>,
+    employee: Option<&str>,
+    max: usize,
+    near: &[crate::semantic::Near],
+    min: f32,
+) -> anyhow::Result<Vec<Hit>> {
     let terms = crate::assets::query_terms(text);
-    if terms.is_empty() || max == 0 {
+    let near: Vec<crate::semantic::Near> =
+        near.iter().filter(|n| n.score >= min).cloned().collect();
+    if (terms.is_empty() && near.is_empty()) || max == 0 {
         return Ok(vec![]);
     }
     sync(conn, env)?;
@@ -1454,58 +1562,75 @@ pub fn recall(
     let own = employee.map(|e| format!("{}/{e}/%", crate::team::TEAM));
     let team = format!("{}/%", crate::team::TEAM);
     let reports = format!("{}/%/rapports/%", crate::team::TEAM);
-    let mut st = conn.prepare(&format!(
-        "SELECT n.path, n.title, n.game, n.kind, n.updated, n.tags, \
-         snippet(memory_fts, 2, '«', '»', '…', 14), n.body FROM memory_fts JOIN memory_note n ON n.id = memory_fts.rowid \
-         WHERE memory_fts MATCH ?2 AND n.environment = ?1 AND coalesce(n.status, '') <> 'outdated' \
-           AND coalesce(n.kind, '') NOT IN ({}) \
-           AND (n.path NOT LIKE ?3 OR n.path LIKE ?4 OR n.path LIKE ?5) \
-         ORDER BY bm25(memory_fts, 10.0, 4.0, 1.0) LIMIT 30",
+    let filter = format!(
+        "n.environment = ?1 AND coalesce(n.status, '') <> 'outdated' AND coalesce(n.kind, '') NOT IN ({}) \
+         AND (n.path NOT LIKE ?2 OR n.path LIKE ?3 OR n.path LIKE ?4)",
         NOT_RECALLED.map(|k| format!("'{k}'")).join(", ")
-    ))?;
-    let rows = st.query_map(
-        params![env.name, m, team, reports, own.as_deref().unwrap_or("")],
-        |r| {
-            Ok((
-                Hit {
-                    note: note_ref(r)?,
-                    updated: r.get(4)?,
-                    tags: r
-                        .get::<_, Option<String>>(5)?
-                        .unwrap_or_default()
-                        .split_whitespace()
-                        .map(String::from)
-                        .collect(),
-                    snippet: preview(&r.get::<_, Option<String>>(6)?.unwrap_or_default()),
-                },
-                r.get::<_, String>(7)?,
-            ))
-        },
+    );
+    let by_meaning = hits_by_id(
+        conn,
+        &filter,
+        params![env.name, team, reports, own.as_deref().unwrap_or("")],
+        &near,
     )?;
-    let need = terms.len().div_ceil(2).max(terms.len().min(2));
-    let mut found: Vec<(usize, usize, Hit)> = vec![];
-    for (rank, row) in rows.enumerate() {
-        let (hit, body) = row?;
-        let words: BTreeSet<String> = crate::util::words(&format!(
-            "{} {} {}",
-            hit.note.title,
-            hit.tags.join(" "),
-            body
-        ))
-        .into_iter()
-        .collect();
-        let matched = terms
-            .iter()
-            .filter(|t| words.iter().any(|w| w.starts_with(t.as_str())))
-            .count();
-        if matched >= need {
-            let other_game =
-                game.is_some() && hit.note.game.is_some() && hit.note.game.as_deref() != game;
-            found.push((usize::from(other_game), rank, hit));
+    let words: Vec<Hit> = if terms.is_empty() {
+        vec![]
+    } else {
+        let mut st = conn.prepare(&format!(
+            "SELECT n.path, n.title, n.game, n.kind, n.updated, n.tags, \
+             snippet(memory_fts, 2, '«', '»', '…', 14), n.body FROM memory_fts JOIN memory_note n ON n.id = memory_fts.rowid \
+             WHERE memory_fts MATCH ?2 AND n.environment = ?1 AND coalesce(n.status, '') <> 'outdated' \
+               AND coalesce(n.kind, '') NOT IN ({}) \
+               AND (n.path NOT LIKE ?3 OR n.path LIKE ?4 OR n.path LIKE ?5) \
+             ORDER BY bm25(memory_fts, 10.0, 4.0, 1.0) LIMIT 30",
+            NOT_RECALLED.map(|k| format!("'{k}'")).join(", ")
+        ))?;
+        let rows = st.query_map(
+            params![env.name, m, team, reports, own.as_deref().unwrap_or("")],
+            |r| {
+                Ok((
+                    Hit {
+                        note: note_ref(r)?,
+                        updated: r.get(4)?,
+                        tags: r
+                            .get::<_, Option<String>>(5)?
+                            .unwrap_or_default()
+                            .split_whitespace()
+                            .map(String::from)
+                            .collect(),
+                        snippet: preview(&r.get::<_, Option<String>>(6)?.unwrap_or_default()),
+                    },
+                    r.get::<_, String>(7)?,
+                ))
+            },
+        )?;
+        let need = terms.len().div_ceil(2).max(terms.len().min(2));
+        let mut found: Vec<Hit> = vec![];
+        for row in rows {
+            let (hit, body) = row?;
+            let words: BTreeSet<String> = crate::util::words(&format!(
+                "{} {} {}",
+                hit.note.title,
+                hit.tags.join(" "),
+                body
+            ))
+            .into_iter()
+            .collect();
+            let matched = terms
+                .iter()
+                .filter(|t| words.iter().any(|w| w.starts_with(t.as_str())))
+                .count();
+            if matched >= need {
+                found.push(hit);
+            }
         }
-    }
-    found.sort_by_key(|(g, rank, _)| (*g, *rank));
-    Ok(found.into_iter().take(max).map(|(_, _, h)| h).collect())
+        found
+    };
+    let mut all = fuse_hits(words, by_meaning, usize::MAX);
+    // The agent's game first, in the fused order.
+    all.sort_by_key(|h| game.is_some() && h.note.game.is_some() && h.note.game.as_deref() != game);
+    all.truncate(max);
+    Ok(all)
 }
 
 /// The recall as context for the agent, or `None` when nothing matched.

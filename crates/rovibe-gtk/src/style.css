@@ -77,3 +77,9 @@ paned.rv-tile-split > separator:hover { background: alpha(currentColor, 0.18); }
 .rv-pane-bar { padding: 2px 4px 2px 10px; font-size: smaller; background: alpha(currentColor, 0.05); }
 .rv-pane-focused { border-color: @accent_bg_color; }
 .rv-pane-focused .rv-pane-bar { background: alpha(@accent_bg_color, 0.35); }
+
+/* Chat with an employee (chat.rs): their messages on cream, yours in orange (the office's palette). */
+.rv-bubble { padding: 8px 12px; border-radius: 14px; }
+.rv-bubble-them { background: #f3e3c3; color: #2a1a10; border-bottom-left-radius: 4px; }
+.rv-bubble-me { background: #e8622c; color: #fff8ec; border-bottom-right-radius: 4px; }
+.rv-bubble .dim-label { opacity: 0.7; }

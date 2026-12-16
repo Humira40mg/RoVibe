@@ -954,8 +954,12 @@ pub fn session_settings(
             "Stop": quick(None),
             "StopFailure": quick(None),
             "SessionEnd": sync,
+            // Sub-agents (the office's interns, interns.rs): when they start and stop, and what the
+            // call that started them asked.
+            "SubagentStart": quick(None),
+            "SubagentStop": quick(None),
             // Studio calls need the studio lock, and keep it from being released as unused.
-            "PreToolUse": [guard, studio_gate],
+            "PreToolUse": [guard, studio_gate, quick(Some("^(Agent|Task)$"))[0].clone()],
         }
     })
 }
@@ -1136,6 +1140,8 @@ pub struct StartOptions {
     pub mission: Option<String>,
     /// Folders outside the game the session may write in (a book being retouched, library.rs).
     pub extra_dirs: Vec<PathBuf>,
+    /// A conversation, not a mission: the task is the first message (no MISSION.md).
+    pub chat: bool,
 }
 
 /// A command line: program, arguments, folder, and the session's environment (`ROVIBE_*`), which goes
@@ -1264,6 +1270,20 @@ pub fn plan_launch(
     }
     if !extra_dirs.is_empty() {
         s["permissions"]["additionalDirectories"] = json!(extra_dirs);
+    }
+    // An employee's rights: their tools without asking; publishing and cloud actions refused without.
+    if let Some(e) = a
+        .employee
+        .as_deref()
+        .and_then(|slug| crate::team::get(cfg.environment(&g.environment)?, slug).ok())
+    {
+        let (allow, deny) = e.profile.permission_rules();
+        if let Some(list) = s["permissions"]["allow"].as_array_mut() {
+            list.extend(allow.into_iter().map(Value::from));
+        }
+        if !deny.is_empty() {
+            s["permissions"]["deny"] = json!(deny);
+        }
     }
     crate::util::write_atomic(&settings, serde_json::to_string_pretty(&s)?.as_bytes())?;
 
@@ -1700,7 +1720,7 @@ pub fn start(
             }
             Some(m)
         }
-        (Some(p), None) if given_task => {
+        (Some(p), None) if given_task && !o.chat => {
             let env = cfg.environment(&g.environment).context("no environment")?;
             Some(crate::team::create_mission(
                 env,
@@ -2252,6 +2272,98 @@ pub fn last_answer(paths: &Paths, id: i64) -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
+/// Where the hooks note the session's transcript (Claude Code gives its path to every hook).
+fn transcript_note(paths: &Paths, id: i64) -> PathBuf {
+    paths
+        .state_dir
+        .join("agents")
+        .join(id.to_string())
+        .join("transcript_path")
+}
+
+/// Notes the transcript of an agent's session (the chat window reads it).
+pub fn save_transcript_path(paths: &Paths, id: i64, path: &str) {
+    let f = transcript_note(paths, id);
+    if std::fs::read_to_string(&f).ok().as_deref() == Some(path) {
+        return;
+    }
+    if let Some(d) = f.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = crate::util::write_atomic(&f, path.as_bytes());
+}
+
+/// The transcript of an agent's session (JSON lines), when a hook gave it.
+pub fn transcript_path(paths: &Paths, id: i64) -> Option<PathBuf> {
+    std::fs::read_to_string(transcript_note(paths, id))
+        .ok()
+        .map(|p| PathBuf::from(p.trim()))
+        .filter(|p| p.is_file())
+}
+
+/// One message of a conversation, for the chat window.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ChatMessage {
+    /// `user` or `assistant`.
+    pub role: String,
+    pub text: String,
+    /// ISO time, when the transcript has one.
+    pub at: Option<String>,
+}
+
+/// The conversation of a Claude Code transcript: what the user wrote and what the agent answered,
+/// without tool calls, tool output, hook context or command wrappers. Consecutive texts of the same
+/// side are one message.
+pub fn chat_messages(jsonl: &str) -> Vec<ChatMessage> {
+    let mut out: Vec<ChatMessage> = vec![];
+    for line in jsonl.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if v["isMeta"].as_bool() == Some(true)
+            || v["isSidechain"].as_bool() == Some(true)
+            || v["isCompactSummary"].as_bool() == Some(true)
+        {
+            continue;
+        }
+        let role = match v["type"].as_str() {
+            Some("user") => "user",
+            Some("assistant") => "assistant",
+            _ => continue,
+        };
+        let text = match &v["message"]["content"] {
+            Value::String(s) => s.clone(),
+            Value::Array(items) => items
+                .iter()
+                .filter(|it| it["type"] == "text")
+                .filter_map(|it| it["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => continue,
+        };
+        let text = text.trim();
+        if text.is_empty() || text.starts_with('<') {
+            continue;
+        }
+        let at = v["timestamp"].as_str().map(str::to_string);
+        match out.last_mut() {
+            Some(m) if m.role == role => {
+                m.text.push_str("\n\n");
+                m.text.push_str(text);
+                if at.is_some() {
+                    m.at = at;
+                }
+            }
+            _ => out.push(ChatMessage {
+                role: role.into(),
+                text: text.to_string(),
+                at,
+            }),
+        }
+    }
+    out
+}
+
 /// One entry of `claude agents --json`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct BgEntry {
@@ -2554,6 +2666,29 @@ pub fn install_guard(
 mod tests {
     use super::*;
     use crate::games::NewGame;
+
+    #[test]
+    fn chat_keeps_only_the_conversation() {
+        let t = [
+            r#"{"type":"user","message":{"content":"Add a shop"},"timestamp":"t1"}"#,
+            r#"{"type":"user","isMeta":true,"message":{"content":"hook context"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Sure."},{"type":"tool_use","name":"Read"}]},"timestamp":"t2"}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"file"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]},"timestamp":"t3"}"#,
+            r#"{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"intern"}]}}"#,
+            r#"{"type":"user","message":{"content":"<command-name>/clear</command-name>"}}"#,
+            "not json",
+        ]
+        .join("\n");
+        let m = chat_messages(&t);
+        assert_eq!(m.len(), 2);
+        assert_eq!(
+            (m[0].role.as_str(), m[0].text.as_str()),
+            ("user", "Add a shop")
+        );
+        assert_eq!(m[1].text, "Sure.\n\nDone.");
+        assert_eq!(m[1].at.as_deref(), Some("t3"));
+    }
 
     fn setup() -> (Connection, Config, Game, tempfile::TempDir) {
         let d = tempfile::tempdir().unwrap();
@@ -3334,6 +3469,66 @@ mod tests {
                 .windows(2)
                 .any(|w| w[0] == "--session-id" && w[1] == "s-1")
         );
+
+        // An employee: their rights become permission rules.
+        let env = cfg.environment(&g.environment).unwrap();
+        crate::team::hire(
+            env,
+            &crate::team::Hire {
+                name: "Léa".into(),
+                cli: "claude".into(),
+                rights: vec!["studio".into()],
+                expectation: "Builds shops.".into(),
+                ..Default::default()
+            },
+            "en",
+            false,
+        )
+        .unwrap();
+        let e = create(
+            &conn,
+            &NewAgent {
+                name: "lea".into(),
+                game_id: Some(g.id),
+                backend: "claude-bg".into(),
+                employee: Some("lea".into()),
+                ..NewAgent::default()
+            },
+            100,
+        )
+        .unwrap();
+        plan_launch(
+            &cfg,
+            &paths,
+            &g,
+            &e,
+            &StartOptions::default(),
+            Path::new("/r"),
+            d.path(),
+        )
+        .unwrap();
+        let s: Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                paths
+                    .state_dir
+                    .join(format!("agents/{}/settings.json", e.id)),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let rules = |k: &str| -> Vec<String> {
+            s["permissions"][k]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        assert!(rules("allow").contains(&"mcp__rovibe__studio_switch".to_string()));
+        assert!(rules("deny").contains(&"mcp__rovibe__publish_saved".to_string()));
+        assert!(rules("deny").contains(&"mcp__rovibe__cloud_icon_set".to_string()));
     }
 
     #[test]

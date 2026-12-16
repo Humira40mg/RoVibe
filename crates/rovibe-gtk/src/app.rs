@@ -291,6 +291,8 @@ impl App {
                         permission_mode: None,
                         employee: None,
                         mission: None,
+                        chat: false,
+                        open: true,
                     };
                     app.start_agent(req, Rc::new(|_| {}));
                 }
@@ -1793,8 +1795,25 @@ impl App {
         if !any || self.syncing_agents.replace(true) {
             return;
         }
+        // Messages written to someone busy (chat window) wait for the end of their turn; the Discord bot
+        // delivers them when it runs, the window otherwise.
+        let flush = {
+            let c = self.ctx.borrow();
+            !rovibe_core::orchestrator::queued(&c.db)
+                .unwrap_or_default()
+                .is_empty()
+                && rovibe_core::orchestrator::running_bot(&c.paths).is_none()
+        };
         let me = self.clone();
         run_rovibe(vec!["agent".into(), "sync".into()], move |_| {
+            if flush {
+                let me = me.clone();
+                run_rovibe(vec!["agent".into(), "flush".into()], move |_| {
+                    me.syncing_agents.set(false);
+                    me.refresh_agents();
+                });
+                return;
+            }
             me.syncing_agents.set(false);
             me.refresh_agents();
         });
@@ -1868,6 +1887,8 @@ impl App {
             permission_mode: None,
             employee: None,
             mission: None,
+            chat: false,
+            open: true,
         };
         self.start_agent(req, Rc::new(|_| {}));
     }
@@ -1879,13 +1900,14 @@ impl App {
         starting.set_use_markup(false);
         me.toasts.add_toast(starting.clone());
         let args = req.args();
+        let open = req.open;
         let req_retry = Rc::new(req);
         run_rovibe(args, move |r| match r {
             Ok(v) => {
                 starting.dismiss();
                 done(Ok(()));
                 me.refresh_sidebar();
-                if let Some(id) = v["id"].as_i64() {
+                if let (Some(id), true) = (v["id"].as_i64(), open) {
                     me.open_agent(id);
                 }
             }

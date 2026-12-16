@@ -160,6 +160,9 @@ from another game is the point. Notes are referred to by title or by path (`boat
 
 ### `memory_search`
 
+With words, it also finds notes close in meaning when search by meaning is set up
+([MEMORY.md](MEMORY.md#search-by-meaning)); `memory_recall` does the same over the archives.
+
 `{ query?, game?, kind?, limit?, include_outdated? }` (limit 10 by default, 50 at most). Without words: the latest notes. Index notes
 only come up when `kind` is `index`.
 
@@ -253,6 +256,8 @@ most its `max`). Written to the player's data store entry; their server hands it
 
 ### `publish_saved`
 
+Refused to an employee without the `publish` right ([MEMORY.md](MEMORY.md#employees)).
+
 `game?` (defaults to the agent's game), `file?` (a `.rbxl`/`.rbxlx`; defaults to the game's world file, with the
 game's Rojo code merged in: see [PUBLISH.md](PUBLISH.md#what-is-sent-the-world-with-its-code)). A place without
 any script is refused. Needs the studio lock (RoVibe saves the world in Studio first); refused while another agent
@@ -275,7 +280,8 @@ outside RoVibe, what they add or change, Studio sessions on the cloud place): `b
 
 ## Cloud actions (optional `agent-cloud` key)
 
-None of these is pre-allowed: Claude Code asks the user before each call. `game?` defaults to the agent's game. See
+None of these is pre-allowed: Claude Code asks the user before each call. An employee needs the `cloud` right
+([MEMORY.md](MEMORY.md#employees)): without it these tools are refused. `game?` defaults to the agent's game. See
 [CLOUD.md](CLOUD.md) for the key and Roblox's limits.
 
 | Tool | Arguments | Does |
