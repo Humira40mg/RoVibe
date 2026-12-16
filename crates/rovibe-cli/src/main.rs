@@ -14,6 +14,7 @@ mod agent_cmd;
 mod assets_cmd;
 mod backup_cmd;
 mod blender_cmd;
+mod check_cmd;
 mod cloud_cmd;
 mod daily_timer;
 mod discord_cmd;
@@ -69,6 +70,9 @@ enum Cmd {
     /// The team: employees who last, learn your ways (their playbook) and report to you; coffee breaks.
     #[command(subcommand)]
     Team(team_cmd::TeamCmd),
+    /// Check a game's code the way agents must before saying they are done: types (luau-lsp), lint
+    /// (selene), format (stylua), build (rojo).
+    Check(check_cmd::CheckArgs),
     /// The library: agent skills as books on shelves, lent to employees, retouched by them.
     #[command(subcommand)]
     Skills(skills_cmd::SkillsCmd),
@@ -517,6 +521,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::Memory(c) => memory_cmd::memory_cmd(c, json),
         Cmd::Team(c) => team_cmd::team_cmd(c, json),
         Cmd::Skills(c) => skills_cmd::skills_cmd(c, json),
+        Cmd::Check(c) => check_cmd::check_cmd(c, json),
         Cmd::Stats(c) => stats_cmd::stats_cmd(c, json),
         Cmd::Cloud(c) => cloud_cmd::cloud_cmd(c, json),
         Cmd::Live(c) => live_cmd::live_cmd(c, json),

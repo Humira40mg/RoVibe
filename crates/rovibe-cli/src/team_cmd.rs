@@ -140,6 +140,9 @@ pub enum TeamCmd {
         /// When it is done.
         #[arg(long)]
         done_when: Option<String>,
+        /// Checks it must pass (types, lint, format, build, playtest, views). Default: `[checks] default`.
+        #[arg(long = "check", value_delimiter = ',')]
+        checks: Vec<String>,
         /// Set a mission's state: <id>=open|done|dropped.
         #[arg(long)]
         set: Option<String>,
@@ -519,6 +522,7 @@ pub fn team_cmd(c: TeamCmd, json: bool) -> anyhow::Result<()> {
             title,
             game,
             done_when,
+            checks,
             set,
             env,
         } => {
@@ -536,6 +540,7 @@ pub fn team_cmd(c: TeamCmd, json: bool) -> anyhow::Result<()> {
                         game,
                         instruction,
                         done_when,
+                        checks: rovibe_core::checks::parse_list(&checks)?,
                     },
                     git,
                 )?;

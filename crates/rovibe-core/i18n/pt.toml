@@ -1396,6 +1396,17 @@
 "{added} new assets found, {described} described" = "{added} assets novos encontrados, {described} descritos"
 "{n} assets · {r} reused" = "{n} assets · {r} reaproveitados"
 "{n} descriptions to read again." = "{n} descrições para reler."
+"Before saying it is done" = "Antes de dizer que terminou"
+"Types" = "Tipos"
+"No new type errors (luau-lsp)" = "Nenhum erro de tipo novo (luau-lsp)"
+"Lint" = "Análise"
+"No new lint errors (selene)" = "Nenhum erro de análise novo (selene)"
+"Build" = "Compilação"
+"The Rojo project builds" = "O projeto Rojo compila"
+"Play test" = "Teste no jogo"
+"A play test passed after the last change" = "Um teste no jogo passou depois da última mudança"
+"Screenshots" = "Capturas de tela"
+"The saved views were captured after the last change" = "As vistas salvas foram capturadas depois da última mudança"
 
 # Whole-window Rétro 70, a team per game, archived games
 "+ Recruit" = "+ Contratar"

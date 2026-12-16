@@ -102,6 +102,49 @@ done there; the answer then carries a `warning`). Opening the world first puts t
 Pass `studio_id` to every Studio MCP tool. What was open is saved first; if a save needs the user (a place never
 saved, a playtest running…), nothing is closed and the tool returns an error to relay.
 
+### `studio_test`
+
+You must hold `studio` and have a session open (`studio_switch`). Puts the code folder's scripts into the open
+place (`sync_code`, default true; never into the cloud place), starts a play test, runs a scenario (`scenario`: a
+file of the code folder's `tests/`, such as `buy` for `tests/buy.scenario.luau`; or `code`) or plays for `seconds`
+(default 10), reads the server's and the client's errors, takes a screenshot (`capture`, default true) and stops
+the play test. A scenario runs on the server; it fails by raising an error or returning
+`{ ok = false, message = "…" }`. The answer starts with `passed` or `failed`, lists the problems with
+`file:line` in your code folder when known, and carries the screenshot. The report is kept in
+`captures/tests/<date>-<name>/`. See [`CHECKS.md`](CHECKS.md).
+
+```json
+{ "name": "studio_test", "arguments": { "scenario": "buy" } }
+```
+
+### `studio_errors`
+
+Errors and warnings in Studio's Output since your last call (`all: true` for everything), grouped and counted, with
+`file:line` in your code folder when the script comes from it. Needs the studio lock and an open session.
+
+### `studio_views`
+
+Named camera views per game, in `captures/views.json`. `action`: `list`; `save` with `name` (the current Studio
+camera, or `position` and `look_at`); `remove` with `name`; `capture` (all views, or `names`, at most 8) into
+`captures/views/<date>/`, returned as images, each with its previous capture to compare.
+
+```json
+{ "name": "studio_views", "arguments": { "action": "save", "name": "shop", "position": [10, 8, 20], "look_at": [0, 2, 0] } }
+```
+
+## Code checks
+
+### `code_check`
+
+Checks a game's Rojo project with `luau-lsp` (types), `selene` (lint), `stylua` (format) and `rojo build`, the
+ones installed. Arguments: `game` (default: yours), `files` (default: the whole project), `checks`. Needs no lock.
+Answers the errors and warnings with `file:line`, and which checks were skipped and why. See
+[`CHECKS.md`](CHECKS.md).
+
+```json
+{ "name": "code_check", "arguments": { "files": ["src/server/Shop.server.luau"], "checks": ["types", "lint"] } }
+```
+
 ## Assets
 
 Search before making anything and take what fits (`assets_use`); what your MCP tools make is added for you, then

@@ -867,11 +867,13 @@ pub fn guard_hook(cfg: &Config, rovibe: &Path) -> Value {
 /// agent's own state, asset cards and reuse, and players' feedback (the developer hands it to agents; `stats.feedback_agent_replies =
 /// "draft"` keeps their replies for the developer's yes). Locks, `studio_switch` and asset changes still
 /// ask (permission mode permitting).
-pub const ROVIBE_ALLOWED: [&str; 29] = [
+pub const ROVIBE_ALLOWED: [&str; 31] = [
     "game_list",
     "game_show",
     "lock_status",
     "cloud_check",
+    "code_check",
+    "studio_errors",
     "assets_search",
     "assets_get",
     "assets_use",
@@ -957,7 +959,7 @@ pub fn session_settings(
     } else {
         quick(None)
     };
-    json!({
+    let mut v = json!({
         "env": env,
         "permissions": { "allow": ROVIBE_ALLOWED.iter().map(|t| format!("mcp__rovibe__{t}")).collect::<Vec<_>>() },
         "hooks": {
@@ -982,7 +984,36 @@ pub fn session_settings(
             // Studio calls need the studio lock, and keep it from being released as unused.
             "PreToolUse": [guard, studio_gate, quick(Some("^(Agent|Task)$"))[0].clone()],
         }
-    })
+    });
+    // The work's checks (checks.rs): a Luau file's problems before the first change, the new ones after
+    // each change, and the mission's checks before the agent may stop (Claude waits for all three).
+    if cfg.checks.enabled {
+        let check = format!(
+            "{home}{} check hook --agent {agent_id}",
+            shell_quote(&rovibe.to_string_lossy())
+        );
+        let entry = |matcher: Option<&str>, timeout: u32| {
+            let mut e =
+                json!({ "hooks": [{ "type": "command", "command": check, "timeout": timeout }] });
+            if let Some(m) = matcher {
+                e["matcher"] = json!(m);
+            }
+            e
+        };
+        let edits = Some(crate::checks::EDIT_TOOLS);
+        let hooks = &mut v["hooks"];
+        for (event, e) in [
+            ("PreToolUse", entry(edits, 60)),
+            ("PostToolUse", entry(edits, 60)),
+            ("Stop", entry(None, 300)),
+            ("UserPromptSubmit", entry(None, 5)),
+        ] {
+            if let Some(list) = hooks[event].as_array_mut() {
+                list.push(e);
+            }
+        }
+    }
+    v
 }
 
 /// Names of the MCP servers registered for the user (and for `cwd`) in Claude Code's own config,
@@ -1163,6 +1194,8 @@ pub struct StartOptions {
     pub extra_dirs: Vec<PathBuf>,
     /// A conversation, not a mission: the task is the first message (no MISSION.md).
     pub chat: bool,
+    /// Checks a new mission must pass before it is done (checks.rs); empty: `[checks] default`.
+    pub checks: Vec<String>,
 }
 
 /// A command line: program, arguments, folder, and the session's environment (`ROVIBE_*`), which goes
@@ -1751,6 +1784,7 @@ pub fn start(
                     game: Some(g.slug.clone()),
                     instruction: o.task.trim().to_string(),
                     done_when: None,
+                    checks: o.checks.clone(),
                 },
                 cfg.memory.git,
             )?)

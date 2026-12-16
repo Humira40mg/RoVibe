@@ -297,6 +297,7 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
                             mission: None,
                             chat: true,
                             open: false,
+                            checks: vec![],
                         },
                         Rc::new(move |r| done(r)),
                     );

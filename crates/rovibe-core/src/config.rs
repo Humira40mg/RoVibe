@@ -30,6 +30,9 @@ pub struct Config {
     pub sync: SyncSettings,
 
     #[serde(default)]
+    pub checks: CheckSettings,
+
+    #[serde(default)]
     pub assets: AssetSettings,
 
     #[serde(default)]
@@ -569,6 +572,41 @@ impl Default for SyncSettings {
             key: "agent-save".into(),
             inject_code: true,
             merge: true,
+        }
+    }
+}
+
+/// The checks an agent's work must pass before it may say it is done (checks.rs).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CheckSettings {
+    /// Claude Code agents get the check hooks (after each edit, and before they stop).
+    pub enabled: bool,
+    /// Check each Luau file right after an agent changes it, and tell it at once about new errors.
+    pub after_edit: bool,
+    /// Refuse "finished" while the work has new errors (the agent goes on fixing them).
+    pub gate: bool,
+    /// After this many refusals in a row, let the agent stop anyway (its report says what fails).
+    pub max_refusals: u32,
+    /// Checks of a mission that names none: types, lint, format, build, playtest, views.
+    pub default: Vec<String>,
+    /// Programs (a name on the PATH or a full path).
+    pub luau_lsp: String,
+    pub selene: String,
+    pub stylua: String,
+}
+
+impl Default for CheckSettings {
+    fn default() -> Self {
+        CheckSettings {
+            enabled: true,
+            after_edit: true,
+            gate: true,
+            max_refusals: 3,
+            default: vec!["types".into(), "lint".into(), "build".into()],
+            luau_lsp: "luau-lsp".into(),
+            selene: "selene".into(),
+            stylua: "stylua".into(),
         }
     }
 }

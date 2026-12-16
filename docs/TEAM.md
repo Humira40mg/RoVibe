@@ -26,6 +26,11 @@ session, so a session never carries the noise of the previous task:
 - **✓** closes the mission (`rovibe team missions lea --set <id>=done`). The employee does not close it: they say
   in their last answer that it is done.
 
+Each mission also says what must pass before the employee may say it is done: "Before saying it is done" in the
+dialog, `--check types,lint,build,playtest` on the command line (default `[checks] default`). A Claude Code
+employee cannot stop while its change has new errors or a proof is missing; what passed is written in
+`VERIFICATION.md` next to the mission ([`CHECKS.md`](CHECKS.md)).
+
 ## Handover notes (RELAIS.md)
 
 When a Claude Code session on a mission gets long, Claude Code shortens (compacts) the conversation. Just before,
