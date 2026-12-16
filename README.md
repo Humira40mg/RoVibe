@@ -10,9 +10,10 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
   automatic recovery of locks held by dead or stuck agents.
 - **`studio switch`** — brings Studio onto the right place (persistent world, throw-away scratch copy,
   or a cloud revision) for the agent holding the Studio lock.
-- **Asset library** — your personal Toolbox: 3D models, SFX, music, voices, textures, VFX and animation
-  recipes, with previews, in-app playback and full-text search. Generation tools check the library first,
-  so agents reuse what you already have instead of regenerating it.
+- **Asset library (the reserve)** — your personal Toolbox: 3D models, SFX, music, voices, textures, VFX and
+  animation recipes, with previews, in-app playback, and search by words and by meaning. What agents' tools make
+  is added with its prompt and described; files found in the games' folders are indexed and described in the
+  background; generation tools check the library first, so agents reuse what you already have.
 - **Game memory** — an Obsidian-compatible Markdown vault of each game's systems, script modules (with their
   `require` graph), decisions and lessons, written by you and by agents. Agents search it (by words, and by
   meaning with a local model) before building something and are briefed from it when they start.

@@ -1,5 +1,6 @@
 //! The office (Team page): the team drawn as a 1970s studio. On the left, the reception (hire) and the
-//! break room, where employees with nothing to do sit; then floors of three offices, one per
+//! break room, where employees with nothing to do sit, with the reserve's shelf of asset boxes on its
+//! wall (opens the Assets page); then floors of three offices, one per
 //! employee, with their screen (the CLI), their pile of reports, their mission board and their name
 //! plate; an elevator changes floor.
 //!
@@ -106,6 +107,18 @@ pub enum Hit {
     Plate(String),
     Recruit,
     Floor(usize),
+    /// The reserve's shelf: the asset library.
+    Reserve,
+}
+
+/// What the reserve's shelf shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Reserve {
+    pub assets: i64,
+    /// Taken from the library in the last 30 days.
+    pub reused: i64,
+    /// Guessed descriptions to read again.
+    pub to_review: i64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -126,6 +139,7 @@ pub struct Office {
     pub root: gtk::Widget,
     area: gtk::DrawingArea,
     people: RefCell<Vec<Person>>,
+    reserve: Cell<Reserve>,
     floor: Cell<usize>,
     hits: RefCell<Vec<(Rect, Hit, String)>>,
     hover: RefCell<Option<Hit>>,
@@ -392,6 +406,7 @@ impl Office {
             root: area.clone().upcast(),
             area: area.clone(),
             people: RefCell::default(),
+            reserve: Cell::new(Reserve::default()),
             floor: Cell::new(0),
             hits: RefCell::default(),
             hover: RefCell::default(),
@@ -490,6 +505,13 @@ impl Office {
         self.area.queue_draw();
     }
 
+    pub fn set_reserve(&self, r: Reserve) {
+        if self.reserve.get() != r {
+            self.reserve.set(r);
+            self.area.queue_draw();
+        }
+    }
+
     pub fn floors(&self) -> usize {
         self.people.borrow().len().div_ceil(PER_FLOOR).max(1)
     }
@@ -522,6 +544,76 @@ impl Office {
         self.hits
             .borrow_mut()
             .push((Rect { x, y, w, h }, what, tip));
+    }
+
+    /// The reserve: a wall shelf of asset boxes (more boxes as the library grows), its sign, and how
+    /// much was reused lately. A red badge counts the descriptions to read again.
+    fn draw_reserve(&self, cr: &Context, x: f64, y: f64) {
+        let r = self.reserve.get();
+        let (w, h) = (130.0, 112.0);
+        let hov = self.hovered(&Hit::Reserve);
+        // Sign.
+        fill_rounded(
+            cr,
+            x + 22.0,
+            y,
+            w - 44.0,
+            20.0,
+            4.0,
+            if hov { ORANGE } else { MUSTARD },
+        );
+        font(cr, 12.0, true);
+        centered(cr, x + w / 2.0, y + 14.5, tr!("Reserve"), INK);
+        // Shelf: frame and three planks.
+        let top = y + 26.0;
+        fill_rounded(cr, x, top, w, h - 26.0, 4.0, WOOD_LIGHT);
+        rect(cr, x + 5.0, top + 5.0, w - 10.0, h - 36.0, rgb(0x4a3326));
+        let box_c = [rgb(0xc89b5a), rgb(0xb5844a), rgb(0xd8ad6a)];
+        // One box per asset up to a dozen, then the shelves stay full.
+        let boxes = r.assets.clamp(0, 12) as usize;
+        for shelf in 0..3 {
+            let py = top + 5.0 + (shelf as f64 + 1.0) * 25.0;
+            rect(cr, x + 3.0, py, w - 6.0, 4.0, WOOD_LIGHT);
+            for b in 0..4 {
+                let i = shelf * 4 + b;
+                if i >= boxes {
+                    break;
+                }
+                let bw = 22.0 + ((i * 7) % 5) as f64;
+                let bh = 14.0 + ((i * 5) % 4) as f64;
+                let bx = x + 9.0 + b as f64 * 29.0;
+                rect(cr, bx, py - bh, bw, bh, box_c[i % 3]);
+                rect(cr, bx + 4.0, py - bh + 4.0, bw - 8.0, 4.0, CREAM);
+            }
+        }
+        if r.assets == 0 {
+            font(cr, 10.5, false);
+            centered(cr, x + w / 2.0, top + 48.0, tr!("Empty for now"), CREAM);
+        }
+        // Badge: to read again.
+        if r.to_review > 0 {
+            let label = r.to_review.min(99).to_string();
+            set(cr, RED);
+            cr.arc(x + w - 4.0, top + 2.0, 10.0, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+            font(cr, 10.5, true);
+            centered(cr, x + w - 4.0, top + 6.0, &label, CREAM);
+        }
+        // Caption.
+        font(cr, 10.5, false);
+        let caption = tr!("{n} assets · {r} reused", n = r.assets, r = r.reused);
+        centered(cr, x + w / 2.0, y + h + 14.0, &caption, CREAM);
+        let mut tip = tr!(
+            "The reserve: {n} assets, {r} taken again in the last 30 days instead of being made anew. Click to open it.",
+            n = r.assets,
+            r = r.reused
+        )
+        .to_string();
+        if r.to_review > 0 {
+            tip.push(' ');
+            tip.push_str(&tr!("{n} descriptions to read again.", n = r.to_review));
+        }
+        self.hit(x, y, w, h + 18.0, Hit::Reserve, tip);
     }
 
     fn hovered(&self, h: &Hit) -> bool {
@@ -664,6 +756,7 @@ impl Office {
             );
             let _ = cr.fill();
         }
+        self.draw_reserve(cr, bx + 62.0, y0 + 66.0);
         // Sofa, with up to three on it.
         let sofa_x = bx + 66.0;
         let sofa_w = BREAK_W - 112.0;

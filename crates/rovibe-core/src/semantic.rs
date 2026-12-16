@@ -238,7 +238,9 @@ pub struct EmbedReport {
     pub notes: usize,
     pub passages: usize,
     pub removed: usize,
-    /// Notes and passages still waiting (the run ran out of time).
+    /// Assets of the library given a vector.
+    pub assets: usize,
+    /// Notes, passages and assets still waiting (the run ran out of time).
     pub pending: usize,
 }
 
@@ -417,6 +419,12 @@ pub fn embed_pending(
         done += batch.len();
     }
     r.pending = todo.len() - done;
+    // The asset library is shared by every environment: its vectors come along with any run.
+    if t0.elapsed() < budget {
+        let (a, left) = embed_assets(conn, cfg, budget.saturating_sub(t0.elapsed()))?;
+        r.assets = a;
+        r.pending += left;
+    }
     Ok(r)
 }
 
@@ -490,6 +498,113 @@ pub fn nearest(
         })
         .collect();
     all.sort_by(|a, b| b.score.total_cmp(&a.score));
+    all.truncate(k);
+    all
+}
+
+// ---------------------------------------------------------------------------------------------
+// Assets (assets.rs): one vector per asset, for every environment at once (the library is shared).
+
+/// Longest text embedded for one asset.
+const ASSET_CHARS: usize = 2000;
+
+fn asset_doc(m: &MemorySettings, a: &crate::assets::Asset) -> String {
+    let body = format!("{} ({}). {}", a.name, a.kind, crate::assets::asset_text(a));
+    doc_text(m, &a.name, cut_chars(&body, ASSET_CHARS))
+}
+
+/// Fills the missing vectors of the assets (new, or changed since), for at most `budget`. Returns how
+/// many were done and how many still wait.
+pub fn embed_assets(
+    conn: &Connection,
+    cfg: &Config,
+    budget: Duration,
+) -> anyhow::Result<(usize, usize)> {
+    let m = &cfg.memory;
+    if !m.semantic {
+        return Ok((0, 0));
+    }
+    let model = model_key(m);
+    conn.execute("DELETE FROM asset_vec WHERE model <> ?1", [&model])?;
+    let have: HashMap<i64, i64> = {
+        let mut st = conn.prepare("SELECT asset_id, hash FROM asset_vec")?;
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?
+    };
+    let ids: Vec<i64> = {
+        let mut st = conn.prepare("SELECT id FROM asset ORDER BY id")?;
+        st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
+    };
+    let mut todo: Vec<(i64, i64, String)> = vec![];
+    for id in ids {
+        let Some(a) = crate::assets::find(conn, id)? else {
+            continue;
+        };
+        let text = asset_doc(m, &a);
+        let h = hash(&text);
+        if have.get(&id) != Some(&h) {
+            todo.push((id, h, text));
+        }
+    }
+    let t0 = Instant::now();
+    let mut done = 0;
+    let mut ins = conn.prepare(
+        "INSERT OR REPLACE INTO asset_vec (asset_id, hash, model, vec) VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    for batch in todo.chunks(BATCH) {
+        if t0.elapsed() > budget {
+            break;
+        }
+        let texts: Vec<String> = batch.iter().map(|t| t.2.clone()).collect();
+        let vecs = embed(m, &texts, 120)?;
+        for (t, v) in batch.iter().zip(vecs) {
+            ins.execute(params![t.0, t.1, model, to_blob(&v)])?;
+        }
+        done += batch.len();
+    }
+    Ok((done, todo.len() - done))
+}
+
+/// The `k` assets closest in meaning to `query`, closest first, with their similarity. Empty when
+/// search by meaning is off, has no vectors yet, or the server does not answer.
+pub fn nearest_assets(conn: &Connection, cfg: &Config, query: &str, k: usize) -> Vec<(i64, f64)> {
+    let m = &cfg.memory;
+    if !m.semantic || query.trim().is_empty() || k == 0 {
+        return vec![];
+    }
+    let model = model_key(m);
+    let any = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM asset_vec WHERE model = ?1)",
+            [&model],
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap_or(false);
+    if !any {
+        return vec![];
+    }
+    let q = match embed(m, &[query_text(m, query)], QUERY_TIMEOUT_S) {
+        Ok(mut v) => v.remove(0),
+        Err(e) => {
+            if std::env::var_os("ROVIBE_DEBUG").is_some() {
+                eprintln!("rovibe: search by meaning unavailable: {e:#}");
+            }
+            return vec![];
+        }
+    };
+    let Ok(mut st) = conn.prepare("SELECT asset_id, vec FROM asset_vec WHERE model = ?1") else {
+        return vec![];
+    };
+    let Ok(rows) = st.query_map([&model], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
+    }) else {
+        return vec![];
+    };
+    let mut all: Vec<(i64, f64)> = rows
+        .flatten()
+        .map(|(id, blob)| (id, f64::from(dot(&q, &from_blob(&blob)))))
+        .collect();
+    all.sort_by(|a, b| b.1.total_cmp(&a.1));
     all.truncate(k);
     all
 }

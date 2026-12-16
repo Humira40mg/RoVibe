@@ -508,6 +508,58 @@ CREATE TABLE memory_vec (
 );
 CREATE INDEX memory_vec_lookup ON memory_vec (environment, model, source, ref_id);
 "#,
+    // 22 — the asset reserve (assets.rs): a mood and a verdict per asset (`kept`, `review`, `rejected`:
+    // rejected ones are never offered again), the asset it is a new version of, who wrote its description
+    // (`agent`, `user`, `auto` = guessed by the background inventory), how often it was reused; one vector
+    // per asset for search by meaning; and the generation tools seen making assets (the guard watches them).
+    // The word index gains the mood.
+    r#"
+ALTER TABLE asset ADD COLUMN mood TEXT;
+ALTER TABLE asset ADD COLUMN verdict TEXT CHECK (verdict IN ('kept','review','rejected'));
+ALTER TABLE asset ADD COLUMN variant_of INTEGER REFERENCES asset(id) ON DELETE SET NULL;
+ALTER TABLE asset ADD COLUMN described_by TEXT CHECK (described_by IN ('agent','user','auto'));
+ALTER TABLE asset ADD COLUMN auto_tried_at INTEGER;
+ALTER TABLE asset ADD COLUMN uses INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE asset ADD COLUMN last_used_at INTEGER;
+UPDATE asset SET described_by = 'user' WHERE coalesce(description, '') <> '';
+DROP TRIGGER asset_ai;
+DROP TRIGGER asset_ad;
+DROP TRIGGER asset_au;
+DROP TABLE asset_fts;
+CREATE VIRTUAL TABLE asset_fts USING fts5(
+  name, description, keywords, style, origin_prompt, mood,
+  content='asset', content_rowid='id',
+  tokenize = 'unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER asset_ai AFTER INSERT ON asset BEGIN
+  INSERT INTO asset_fts(rowid, name, description, keywords, style, origin_prompt, mood)
+  VALUES (new.id, new.name, new.description, new.keywords, new.style, new.origin_prompt, new.mood);
+END;
+CREATE TRIGGER asset_ad AFTER DELETE ON asset BEGIN
+  INSERT INTO asset_fts(asset_fts, rowid, name, description, keywords, style, origin_prompt, mood)
+  VALUES ('delete', old.id, old.name, old.description, old.keywords, old.style, old.origin_prompt, old.mood);
+END;
+CREATE TRIGGER asset_au AFTER UPDATE ON asset BEGIN
+  INSERT INTO asset_fts(asset_fts, rowid, name, description, keywords, style, origin_prompt, mood)
+  VALUES ('delete', old.id, old.name, old.description, old.keywords, old.style, old.origin_prompt, old.mood);
+  INSERT INTO asset_fts(rowid, name, description, keywords, style, origin_prompt, mood)
+  VALUES (new.id, new.name, new.description, new.keywords, new.style, new.origin_prompt, new.mood);
+END;
+INSERT INTO asset_fts(asset_fts) VALUES ('rebuild');
+CREATE TABLE asset_vec (
+  asset_id INTEGER PRIMARY KEY REFERENCES asset(id) ON DELETE CASCADE,
+  hash INTEGER NOT NULL,
+  model TEXT NOT NULL,
+  vec BLOB NOT NULL                      -- little-endian f32, length 1
+);
+CREATE TABLE asset_tool (
+  tool TEXT PRIMARY KEY,                 -- Claude tool name, e.g. mcp__mcpctl__sfx-gen__generate_sfx
+  kind TEXT NOT NULL,
+  prompt_arg TEXT,                       -- the argument that describes what is made
+  made INTEGER NOT NULL DEFAULT 0,
+  last_at INTEGER
+);
+"#,
 ];
 
 /// Opens the database, sets the connection pragmas and runs pending migrations.

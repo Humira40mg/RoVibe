@@ -864,16 +864,19 @@ pub fn guard_hook(cfg: &Config, rovibe: &Path) -> Value {
 /// `claude` process RoVibe runs: Claude Code's background daemon keeps the environment of whoever
 /// started it and pre-forks spare sessions with it, so another session could inherit it.
 /// RoVibe tools an agent may call without asking: they read, or write only to the game memory and the
-/// agent's own state, and players' feedback (the developer hands it to agents; `stats.feedback_agent_replies =
+/// agent's own state, asset cards and reuse, and players' feedback (the developer hands it to agents; `stats.feedback_agent_replies =
 /// "draft"` keeps their replies for the developer's yes). Locks, `studio_switch` and asset changes still
 /// ask (permission mode permitting).
-pub const ROVIBE_ALLOWED: [&str; 26] = [
+pub const ROVIBE_ALLOWED: [&str; 29] = [
     "game_list",
     "game_show",
     "lock_status",
     "cloud_check",
     "assets_search",
     "assets_get",
+    "assets_use",
+    "assets_describe",
+    "assets_styles",
     "agent_status",
     "memory_search",
     "memory_read",
@@ -913,6 +916,11 @@ pub fn session_settings(
         shell_quote(&rovibe.to_string_lossy())
     );
     let mut guard = guard_hook(cfg, rovibe);
+    // Agents' sessions: every MCP tool goes through the guard, which also watches the tools seen making
+    // assets (assets.rs, learned from the captures below).
+    if cfg.assets.learn_tools {
+        guard["matcher"] = json!("^mcp__");
+    }
     let label = env.get("ROVIBE_AGENT_LABEL").cloned().unwrap_or_default();
     guard["hooks"][0]["command"] = json!(format!(
         "{home}ROVIBE_AGENT_ID={agent_id} ROVIBE_AGENT_LABEL={} {}",
@@ -934,6 +942,15 @@ pub fn session_settings(
         "matcher": STUDIO_TOOLS,
         "hooks": [{ "type": "command", "command": cmd, "timeout": 5 }],
     });
+    // What an MCP tool made goes into the asset library; the agent is asked to describe it (Claude
+    // waits: the answer carries that request).
+    let capture = json!({
+        "matcher": "^mcp__",
+        "hooks": [{ "type": "command", "timeout": 60, "command": format!(
+            "{home}{} assets capture --agent {agent_id}",
+            shell_quote(&rovibe.to_string_lossy())
+        ) }],
+    });
     // The memory recall answers each message with notes: Claude waits for it (it is quick).
     let prompt = if cfg.memory.recall {
         sync.clone()
@@ -949,7 +966,11 @@ pub fn session_settings(
             // Before a compaction: the session goes into the archive, and the summary keeps what matters.
             "PreCompact": sync,
             "PermissionRequest": quick(None),
-            "PostToolUse": quick(None),
+            "PostToolUse": if cfg.assets.capture {
+                json!([quick(None)[0].clone(), capture])
+            } else {
+                quick(None)
+            },
             "Notification": quick(Some(&NEEDS_YOU.join("|"))),
             "Stop": quick(None),
             "StopFailure": quick(None),
@@ -3436,12 +3457,18 @@ mod tests {
             "{guard}"
         );
         assert!(guard.ends_with("/usr/bin/rovibe assets guard"));
+        // Every MCP tool goes through the guard (it also watches the tools seen making assets), and what
+        // they make is captured into the library.
+        assert_eq!(s["hooks"]["PreToolUse"][0]["matcher"], "^mcp__");
+        let capture = &s["hooks"]["PostToolUse"][1];
+        assert_eq!(capture["matcher"], "^mcp__");
         assert!(
-            s["hooks"]["PreToolUse"][0]["matcher"]
+            capture["hooks"][0]["command"]
                 .as_str()
                 .unwrap()
-                .contains("generate_3d")
+                .ends_with(&format!("assets capture --agent {}", a.id))
         );
+        assert!(capture["hooks"][0].get("async").is_none());
         // `--mcp-config` (when present) is followed by an option, never by the task.
         if let Some(i) = l.args.iter().position(|x| x == "--mcp-config") {
             assert!(l.args[i + 2].starts_with("--"));

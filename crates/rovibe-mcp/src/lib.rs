@@ -40,9 +40,9 @@ and delete things in Studio on the world (studio_switch target world), never on 
 rebuilds the place on Roblox from the world file plus the code folder, so work that exists only in the cloud place \
 is erased; RoVibe refuses uploads while such work exists (cloud_check shows it). Open the cloud place only to \
 upload assets (Studio grants Open Cloud permissions there) or to test, then switch to the world and insert the \
-assets there. When RoVibe opens the world, it puts the code folder's scripts into it first. Before making any sound, music, voice, texture or model, search the asset library (assets_search): \
-reuse what exists; register what you make (assets_register) and record Roblox ids after uploads \
-(assets_mark_uploaded). Each game has a memory (Markdown notes on its systems, modules, decisions and lessons): \
+assets there. When RoVibe opens the world, it puts the code folder's scripts into it first. Before making any sound, music, voice, texture or model, search the asset library (assets_search, by words \
+and meaning): take what fits (assets_use); what your tools make is added for you, then describe it (assets_describe, \
+with one of the game's styles from assets_styles); record Roblox ids after uploads (assets_mark_uploaded). Each game has a memory (Markdown notes on its systems, modules, decisions and lessons): \
 search it (memory_search) before building a system, since another game may already have one to reuse, and when you \
 finish something worth knowing, record what you built, where and why (memory_write; pass `replaces` when a fact \
 changed). Past sessions can be searched word for word (memory_recall). An employee of the user's team keeps a \
@@ -134,11 +134,45 @@ pub struct AssetsSearchArgs {
     pub game: Option<String>,
     /// Default 10, max 50.
     pub limit: Option<usize>,
+    /// Also assets someone rejected (left out by default).
+    pub include_rejected: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct AssetIdArgs {
     pub id: i64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AssetsUseArgs {
+    pub id: i64,
+    /// Game it is for (default: the game you work on).
+    pub game: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AssetsDescribeArgs {
+    pub id: i64,
+    /// One concrete sentence on what it looks or sounds like and what it is for.
+    pub description: Option<String>,
+    /// Short readable name (2 to 5 words).
+    pub name: Option<String>,
+    /// Comma-separated search words (your language and English).
+    pub keywords: Option<String>,
+    /// Visual or sound style: one of the game's styles (assets_styles), or a new short one.
+    pub style: Option<String>,
+    /// Sounds and music: feeling, 1 to 3 words ("epic, tense").
+    pub mood: Option<String>,
+    /// kept, review (needs another look) or rejected (bad result: never offered again).
+    pub verdict: Option<String>,
+    /// The asset this one is a new version of.
+    pub variant_of: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AssetsStylesArgs {
+    /// Only the styles of this game's assets (default: every game).
+    pub game: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -841,7 +875,8 @@ another holder has open is refused: use a scratch copy or wait."
 
     #[tool(
         description = "Search the asset library (sounds, music, voices, textures, images, models) before making anything new. \
-Returns the best matches with their file, previews, duration, Roblox ids and `coverage` (share of your words found). \
+Searches words and meaning (\"cannon blast\" finds \"explosion de canon\"): returns the best matches with their file, previews, \
+duration, style, Roblox ids, `coverage` (share of your words found) and `similarity` (closeness in meaning). Take one with assets_use. \
 A model's previews are small still images: to really see a 3D model, call blender_view_asset with its id (models carry \
 `see_in_3d`)."
     )]
@@ -850,8 +885,9 @@ A model's previews are small still images: to really see a 3D model, call blende
             .ctx
             .lock()
             .map_err(|_| "internal lock poisoned".to_string())?;
-        let hits = assets::search(
+        let hits = assets::search_smart(
             &ctx.db,
+            &ctx.config,
             &assets::Query {
                 text: a.query.unwrap_or_default(),
                 kind: a.kind,
@@ -861,6 +897,8 @@ A model's previews are small still images: to really see a 3D model, call blende
                 game: a.game,
                 environment: None,
                 limit: a.limit.unwrap_or(10).clamp(1, 50),
+                include_rejected: a.include_rejected.unwrap_or(false),
+                to_review: false,
             },
         )
         .map_err(err)?;
@@ -871,10 +909,16 @@ A model's previews are small still images: to really see a 3D model, call blende
                 let mut row = serde_json::json!({
                     "id": x.id, "kind": x.kind, "name": x.name, "description": x.description,
                     "file": x.file_path, "previews": x.preview_paths, "duration_ms": x.duration_ms,
-                    "style": x.style, "games": x.games,
+                    "style": x.style, "mood": x.mood, "games": x.games, "reused": x.uses,
                     "roblox_asset_ids": x.uploads.iter().map(|u| u.roblox_asset_id).collect::<Vec<_>>(),
                     "coverage": (h.coverage * 100.0).round() / 100.0,
                 });
+                if let Some(s) = h.similarity {
+                    row["similarity"] = serde_json::json!(s);
+                }
+                if x.verdict.is_some() {
+                    row["verdict"] = serde_json::json!(x.verdict);
+                }
                 if rovibe_core::blender::is_model(std::path::Path::new(&x.file_path)) {
                     row["see_in_3d"] = serde_json::json!(format!("blender_view_asset {{\"asset_id\": {}}}", x.id));
                 }
@@ -928,7 +972,8 @@ If the same content is already there, you get the existing asset instead."
             origin_prompt: a.origin_prompt,
             origin_seed: a.origin_seed,
             recipe: a.recipe,
-            game: a.game,
+            game: a.game.or_else(own_game),
+            described_by: Some("agent".into()),
             ..Default::default()
         };
         let tx = ctx.db.unchecked_transaction().map_err(|e| e.to_string())?;
@@ -946,6 +991,85 @@ If the same content is already there, you get the existing asset instead."
         }
         tx.commit().map_err(|e| e.to_string())?;
         to_text(&i)
+    }
+
+    #[tool(
+        description = "Take an asset from the library instead of making a new one: links it to your game, counts the reuse, \
+and gives you its file and Roblox ids (upload it only if it has none for this game's owner)."
+    )]
+    fn assets_use(&self, Parameters(a): Parameters<AssetsUseArgs>) -> Result<String, String> {
+        let ctx = self
+            .ctx
+            .lock()
+            .map_err(|_| "internal lock poisoned".to_string())?;
+        let game = a.game.or_else(own_game);
+        let x = assets::use_asset(&ctx.db, a.id, game.as_deref(), &holder().label, now())
+            .map_err(err)?;
+        to_text(&serde_json::json!({
+            "id": x.id, "kind": x.kind, "name": x.name, "file": x.file_path, "description": x.description,
+            "games": x.games,
+            "roblox_asset_ids": x.uploads.iter().map(|u| serde_json::json!({"id": u.roblox_asset_id, "game": u.game, "permission": u.permission})).collect::<Vec<_>>(),
+        }))
+    }
+
+    #[tool(
+        description = "Fill in or correct an asset's card so others find it: description, name, keywords, style, mood. \
+Do it for every asset you make (RoVibe adds them to the library for you and tells you their ids). Set verdict \"rejected\" \
+on a bad result so it is never offered again, or \"kept\" on a good one; variant_of links a new version to the old one."
+    )]
+    fn assets_describe(
+        &self,
+        Parameters(a): Parameters<AssetsDescribeArgs>,
+    ) -> Result<String, String> {
+        let ctx = self
+            .ctx
+            .lock()
+            .map_err(|_| "internal lock poisoned".to_string())?;
+        let set = |v: Option<String>| v.map(|s| (!s.trim().is_empty()).then_some(s));
+        let described = a.description.as_ref().is_some_and(|d| !d.trim().is_empty());
+        let x = assets::edit(
+            &ctx.db,
+            a.id,
+            &assets::AssetEdit {
+                name: a.name.filter(|n| !n.trim().is_empty()),
+                description: if described { set(a.description) } else { None },
+                keywords: set(a.keywords),
+                style: set(a.style),
+                mood: set(a.mood),
+                verdict: set(a.verdict),
+                variant_of: a.variant_of.map(Some),
+                described_by: described.then(|| "agent".to_string()),
+                ..Default::default()
+            },
+            now(),
+        )
+        .map_err(err)?;
+        journal::log(
+            &ctx.db,
+            &holder().label,
+            None,
+            "assets.describe",
+            &serde_json::json!({"id": x.id, "verdict": x.verdict}),
+        )
+        .map_err(err)?;
+        to_text(&x)
+    }
+
+    #[tool(
+        description = "The styles already used for assets, most used first: pick one of these for assets_describe so \
+a game's assets stay consistent and searchable."
+    )]
+    fn assets_styles(&self, Parameters(a): Parameters<AssetsStylesArgs>) -> Result<String, String> {
+        let ctx = self
+            .ctx
+            .lock()
+            .map_err(|_| "internal lock poisoned".to_string())?;
+        let s = assets::styles(&ctx.db, a.game.as_deref()).map_err(err)?;
+        to_text(
+            &s.iter()
+                .map(|(n, c)| serde_json::json!({"style": n, "assets": c}))
+                .collect::<Vec<_>>(),
+        )
     }
 
     #[tool(description = "Record that an asset is used by a game.")]

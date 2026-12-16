@@ -143,6 +143,7 @@ uses them on its own when the task fits:
 | Skill | For |
 |---|---|
 | `roblox-vfx-animation` | particles, beams, trails, hits, spells, camera shake, VFX textures and flipbooks, R15/R6/creature animations, checked frame by frame in Studio |
+| `asset-reserve` | reuse before generating: search the library by words and meaning, take with `assets_use`, describe what you make (`assets_describe`, the game's styles), reject bad results ([ASSETS.md](ASSETS.md)) |
 | `building-maps` | maps, arenas, lobbies, towns: layout planning, zones built in phases around an origin, validation |
 | `building-3d-objects` | single props and structures from parts and CSG, with a validation script |
 | `blender-core`, `blender-asset-qa`, `blender-export-pipelines`, `blender-game-optimization` | Blender 5.x on RoVibe's headless Blender: API rules, QA gate (z-fighting, floating parts, normals), Roblox export presets, budgets and LODs |

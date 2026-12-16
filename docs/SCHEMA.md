@@ -11,7 +11,8 @@ Migrations live in `crates/rovibe-core/src/db.rs` (`MIGRATIONS`) and are applied
 | `agent` | Agent sessions (Claude Code background sessions): game, task, state, waiting reason, last message | 4 |
 | `lock`, `lock_queue` | `studio` / `gpu` locks: one row per holder (several when `[locks] studio_holders` / `gpu_holders` > 1, migration 18), owner pid + `/proc` start time, expiry, hard cap, systemd timer unit; FIFO queue | 2, 18 |
 | `studio_session`, `world_backup` | What Studio has open and for whom (`holder`: who held the studio lock, migration 12; `owner_pid` + `owner_starttime`: that lock's owner, so each holder has its own place, migration 18); timestamped world backups | 2, 12, 18 |
-| `asset`, `asset_fts`, `asset_game`, `asset_upload` | Asset library (files live in the environment's library folders), FTS5 index kept in sync by triggers, links to games, Roblox uploads and permission state | 3 |
+| `asset`, `asset_fts`, `asset_game`, `asset_upload` | Asset library (files live in the environment's library folders), FTS5 index kept in sync by triggers, links to games, Roblox uploads and permission state; mood, verdict, version of, who described it, reuse count (migration 22) | 3, 22 |
+| `asset_vec`, `asset_tool` | Vectors of the assets for search by meaning; generation tools seen making assets (the guard watches them) | 22 |
 | `generation_override` | "Generate anyway" tickets of the anti-regeneration barrier | 3 |
 | `gateway_instance` | MCP servers started by `rovibe gateway` (pid + start time, VRAM), used by `liberer_vram` | 3 |
 | `memory_note`, `memory_fts`, `memory_link` | Index of the game memory vault (the Markdown files are the source of truth): one row per note with its front matter and body, file mtime and size; FTS5 over title, tags and body (triggers); wikilinks with their resolved target (`dst`, NULL when no note matches yet) | 5 |
@@ -49,6 +50,11 @@ those once (`rovibe agent retire-old`): the Team page replaces that list.
 Migration 21 (search by meaning) adds `memory_vec`: one vector per memory note or archive passage (`source`,
 `ref_id`, byte range `start`/`end` of the archive), keyed by a hash of the embedded text and by model
 (`embeddinggemma@256`), stored as little-endian `f32` ([MEMORY.md](MEMORY.md#search-by-meaning)).
+
+Migration 22 (the asset reserve) adds to `asset`: `mood`, `verdict` (`kept`, `review`, `rejected`), `variant_of`,
+`described_by` (`agent`, `user`, `auto` = guessed by the inventory; existing descriptions become `user`),
+`auto_tried_at`, `uses` and `last_used_at`. The word index is rebuilt with the mood. `asset_vec` holds one vector per
+asset (same model key as `memory_vec`), `asset_tool` the MCP tools seen making assets ([ASSETS.md](ASSETS.md)).
 
 The exact columns are in the migration source; `sqlite3 ~/.local/share/rovibe/rovibe.db .schema` prints them.
 

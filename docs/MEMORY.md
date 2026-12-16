@@ -165,6 +165,7 @@ Word search misses a note that says "Robux price of the golden skin" when an age
 cost". So searches (`memory_search`, `memory_recall`, the notes added to each message) also look for notes and
 archive passages close in **meaning**, and mix both lists (reciprocal rank fusion: what both find comes first).
 For the notes added to a message, a note found only by meaning must be close enough (`semantic_min`, cosine 0.5).
+The asset library's cards are searched by meaning the same way, with the same model ([ASSETS.md](ASSETS.md#search)).
 
 The meaning comes from a small embedding model run on your machine by [Ollama](https://ollama.com): Google's
 **EmbeddingGemma** (300 M parameters, multilingual, about 600 MB in Ollama, runs on the CPU). Nothing leaves the
