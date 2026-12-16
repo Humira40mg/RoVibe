@@ -132,9 +132,9 @@ _equipe/.anciens/    employees you let go (their folder is kept; `rehire` brings
 |---|---|---|
 | Start (`SessionStart`, also after `/clear` or a compaction) | Briefing: who they are, what you expect, their playbook, your preferences, then the game's index, decisions and lessons (`briefing_chars`) | No |
 | Each message (`UserPromptSubmit`) | Recall: the 3 to 5 notes that best match the message (`recall_max`), same game first, as a short list of paths; outdated notes, profiles and playbooks are left out | No |
-| Before a compaction (`PreCompact`) | The session so far is archived, and Claude is told what to keep in its summary (goal, decisions, files, your corrections) | No |
+| Before a compaction (`PreCompact`) | The session so far is archived, and Claude is told what to keep in its summary (goal, decisions, files, your corrections). A session on a mission also writes its handover note (`RELAIS.md`), which the briefing after the compaction brings back ([TEAM.md](TEAM.md)) | No |
 | End of a turn (`Stop`) | A report from the agent's last message goes to `rapports/` (unread); the session is archived (at most every 10 minutes) | No |
-| End of the session (`SessionEnd`) | Archived; a coffee break starts if one is due | No |
+| End of the session (`SessionEnd`) | Archived, and the mission's handover note updated; a coffee break starts if one is due | No |
 
 Codex and OpenCode have no hooks: they get the employee's briefing in their first message.
 

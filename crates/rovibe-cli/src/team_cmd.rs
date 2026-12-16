@@ -22,7 +22,7 @@ pub enum TeamCmd {
         /// What you expect from them, in your words (they read it at every session).
         #[arg(long)]
         expect: String,
-        /// Agent CLI: claude (default), codex, opencode, or a profile of [agents.clis].
+        /// Agent CLI: claude (default), codex, opencode, agy (Antigravity), or a profile of [agents.clis].
         #[arg(long, default_value = "claude")]
         cli: String,
         #[arg(long)]

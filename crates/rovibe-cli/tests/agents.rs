@@ -596,3 +596,117 @@ fn context_documents_reach_agents() {
     let g = e.json(&["game", "add", "Kart Race", "--doc", gdd.to_str().unwrap()]);
     assert_eq!(g["docs"][0]["name"], "GDD.md");
 }
+
+/// An employee given a task gets a mission; the session's briefing carries it; before a compaction the
+/// session leaves its handover note, which the briefing after it (and a later session on the same
+/// mission) reads.
+#[test]
+fn employee_missions_and_handover_notes() {
+    let e = Env::new();
+    let emp = e.json(&[
+        "team",
+        "hire",
+        "Léa",
+        "--expect",
+        "Sois propre et explique tes choix.",
+    ]);
+    assert_eq!(emp["slug"], "lea", "{emp}");
+    // A mission without an employee makes no sense.
+    let (ok, _, _) = e.run(&["agent", "start", "--game", "boat-race", "--mission", "x"]);
+    assert!(!ok);
+
+    let a = e.json(&[
+        "agent",
+        "start",
+        "--game",
+        "boat-race",
+        "--employee",
+        "lea",
+        "--task",
+        "Ajoute une boutique de skins",
+    ]);
+    let mission = a["mission"].as_str().expect("a mission").to_string();
+    assert!(
+        mission.ends_with("ajoute-une-boutique-de-skins"),
+        "{mission}"
+    );
+    let ms = e.json(&["team", "missions", "lea"]);
+    assert_eq!(ms.as_array().unwrap().len(), 1, "{ms}");
+    assert_eq!(ms[0]["state"], "open");
+    let id = a["id"].as_i64().unwrap();
+    let brief = e.hook(
+        Some(id),
+        serde_json::json!({"hook_event_name": "SessionStart", "session_id": "s-lea", "source": "startup"}),
+    );
+    assert!(brief.contains("Your mission"), "{brief}");
+    assert!(brief.contains("Ajoute une boutique de skins"), "{brief}");
+    assert!(!brief.contains("Handover note"), "{brief}");
+
+    // Before the conversation is shortened: the handover note.
+    let t = e.home.path().join("t.jsonl");
+    std::fs::write(
+        &t,
+        [
+            r#"{"type":"user","message":{"content":"Ajoute une boutique de skins"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"/w/src/Shop.luau"}}]}}"#,
+            r#"{"type":"user","message":{"content":"Non, les prix en gemmes, pas en pièces"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Prix passés en gemmes ; reste l'écran d'achat."}]}}"#,
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    let out = e
+        .cmd(&["agent", "hook", "--agent", &id.to_string()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .and_then(|mut c| {
+            c.stdin.take().unwrap().write_all(
+                serde_json::json!({"hook_event_name": "PreCompact", "session_id": "s-lea", "transcript_path": t})
+                    .to_string()
+                    .as_bytes(),
+            )?;
+            c.wait_with_output()
+        })
+        .unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("When you summarise"));
+    let ms = e.json(&["team", "missions", "lea"]);
+    assert_eq!(ms[0]["has_relay"], true, "{ms}");
+    let after = e.hook(
+        Some(id),
+        serde_json::json!({"hook_event_name": "SessionStart", "session_id": "s-lea", "source": "compact"}),
+    );
+    assert!(after.contains("Handover note"), "{after}");
+    assert!(after.contains("les prix en gemmes"), "{after}");
+    assert!(after.contains("reste l'écran d'achat"), "{after}");
+    assert!(after.contains("/w/src/Shop.luau"), "{after}");
+
+    // Later, a fresh session goes on with the same mission.
+    let b = e.json(&[
+        "agent",
+        "start",
+        "--game",
+        "boat-race",
+        "--employee",
+        "lea",
+        "--mission",
+        &mission,
+    ]);
+    assert_eq!(b["mission"].as_str(), Some(mission.as_str()), "{b}");
+    assert!(
+        e.calls().contains("Go on with your mission"),
+        "{}",
+        e.calls()
+    );
+    assert_eq!(
+        e.json(&["team", "missions", "lea"])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    // Talking to an employee without a task: a plain session, no mission.
+    let c = e.json(&["agent", "start", "--game", "boat-race", "--employee", "lea"]);
+    assert!(c["mission"].is_null(), "{c}");
+    assert!(e.calls().contains("without a task yet"));
+}

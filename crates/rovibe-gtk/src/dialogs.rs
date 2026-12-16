@@ -177,6 +177,10 @@ pub struct AgentRequest {
     pub name: Option<String>,
     pub model: Option<String>,
     pub permission_mode: Option<String>,
+    /// Work as this employee of the team; with a task, it becomes a new mission of theirs.
+    pub employee: Option<String>,
+    /// Go on with this mission of the employee.
+    pub mission: Option<String>,
 }
 
 impl AgentRequest {
@@ -194,6 +198,8 @@ impl AgentRequest {
             ("--name", &self.name),
             ("--model", &self.model),
             ("--permission-mode", &self.permission_mode),
+            ("--employee", &self.employee),
+            ("--mission", &self.mission),
         ] {
             if let Some(v) = v {
                 a.extend([flag.to_string(), v.clone()]);
@@ -322,6 +328,8 @@ pub fn new_agent(
             model: opt(&model),
             permission_mode: Some(PERMISSION_MODES[mode_row.selected() as usize].0.to_string())
                 .filter(|s| !s.is_empty()),
+            employee: None,
+            mission: None,
         };
         b.set_sensitive(false);
         err.set_visible(false);

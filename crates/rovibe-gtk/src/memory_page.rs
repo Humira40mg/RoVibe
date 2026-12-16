@@ -90,7 +90,7 @@ fn inline_md(s: &str) -> String {
 }
 
 /// A Markdown subset to Pango markup: headings, lists, code blocks, inline code, bold, wikilinks.
-fn md_to_pango(md: &str) -> String {
+pub(crate) fn md_to_pango(md: &str) -> String {
     let mut lines = vec![];
     let mut code = false;
     for l in md.lines() {

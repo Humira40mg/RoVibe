@@ -62,6 +62,8 @@ pub struct Agent {
     pub archived_at: Option<i64>,
     /// The employee it works as (team.rs), whose memory and playbook it gets.
     pub employee: Option<String>,
+    /// The employee's mission this session works on (`missions/<id>`).
+    pub mission: Option<String>,
 }
 
 impl Agent {
@@ -81,7 +83,7 @@ impl Agent {
 
 const SELECT: &str = "SELECT a.id, a.name, a.game_id, g.slug, a.task, a.cwd, a.worktree, a.backend, \
      a.handle, a.claude_session_id, a.model, a.state, a.waiting_for, a.last_message, a.started_at, \
-     a.updated_at, a.ended_at, a.archived_at, a.employee FROM agent a LEFT JOIN game g ON g.id = a.game_id";
+     a.updated_at, a.ended_at, a.archived_at, a.employee, a.mission FROM agent a LEFT JOIN game g ON g.id = a.game_id";
 
 fn from_row(r: &Row) -> rusqlite::Result<Agent> {
     Ok(Agent {
@@ -104,6 +106,7 @@ fn from_row(r: &Row) -> rusqlite::Result<Agent> {
         ended_at: r.get(16)?,
         archived_at: r.get(17)?,
         employee: r.get(18)?,
+        mission: r.get(19)?,
     })
 }
 
@@ -226,12 +229,13 @@ pub struct NewAgent {
     pub model: Option<String>,
     pub session_id: Option<String>,
     pub employee: Option<String>,
+    pub mission: Option<String>,
 }
 
 pub fn create(conn: &Connection, n: &NewAgent, at: i64) -> anyhow::Result<Agent> {
     conn.execute(
         "INSERT INTO agent (name, game_id, task, cwd, backend, model, claude_session_id, state, \
-         started_at, updated_at, employee) VALUES (?1,?2,?3,?4,?5,?6,?7,'working',?8,?8,?9)",
+         started_at, updated_at, employee, mission) VALUES (?1,?2,?3,?4,?5,?6,?7,'working',?8,?8,?9,?10)",
         params![
             n.name,
             n.game_id,
@@ -241,7 +245,8 @@ pub fn create(conn: &Connection, n: &NewAgent, at: i64) -> anyhow::Result<Agent>
             n.model,
             n.session_id,
             at,
-            n.employee
+            n.employee,
+            n.mission
         ],
     )
     .with_context(|| format!("creating agent « {} »", n.name))?;
@@ -1118,6 +1123,9 @@ pub struct StartOptions {
     pub resume: Option<String>,
     /// Work as this employee (team.rs): their CLI, model, playbook and memory.
     pub employee: Option<String>,
+    /// Go on with this mission of the employee (a fresh session that reads its handover note). Without
+    /// it, an employee given a task gets a new mission for it; without a task, it is a plain chat.
+    pub mission: Option<String>,
 }
 
 /// A command line: program, arguments, folder, and the session's environment (`ROVIBE_*`), which goes
@@ -1325,6 +1333,12 @@ pub fn plan_launch(
             }
         }
     })
+}
+
+/// The mission a session works on and its handover note (team.rs), for its briefing.
+pub fn mission_briefing(cfg: &Config, g: &Game, a: &Agent) -> Option<String> {
+    let env = cfg.environment(&g.environment)?;
+    crate::team::mission_briefing(env, a.employee.as_deref()?, a.mission.as_deref()?)
 }
 
 /// Where an agent's Claude Code auto memory goes: its employee's folder, else the common folder of the
@@ -1562,9 +1576,10 @@ pub fn start(
     o: &StartOptions,
     rovibe: &Path,
 ) -> anyhow::Result<Agent> {
+    let given_task = !o.task.trim().is_empty();
     // No task: a short first prompt, so the session starts and waits for the user.
     let with_task;
-    let o = if o.task.trim().is_empty() {
+    let o = if !given_task && o.mission.is_none() {
         with_task = StartOptions {
             task: cfg.agents.start_prompt().to_string(),
             ..o.clone()
@@ -1590,6 +1605,45 @@ pub fn start(
             Some(e.profile)
         }
         None => None,
+    };
+    // A task given to an employee is a mission (missions/<id>/MISSION.md): each mission is a fresh
+    // session, and going on with one later starts another that reads its handover note.
+    let mission = match (&employee, &o.mission) {
+        (None, Some(_)) => bail!("a mission belongs to an employee: give --employee"),
+        (Some(p), Some(id)) => {
+            let env = cfg.environment(&g.environment).context("no environment")?;
+            let m = crate::team::mission(env, &p.slug, id)?;
+            if m.state != "open" {
+                crate::team::set_mission_state(env, &p.slug, id, "open", cfg.memory.git)?;
+            }
+            Some(m)
+        }
+        (Some(p), None) if given_task => {
+            let env = cfg.environment(&g.environment).context("no environment")?;
+            Some(crate::team::create_mission(
+                env,
+                &p.slug,
+                &crate::team::NewMission {
+                    title: String::new(),
+                    game: Some(g.slug.clone()),
+                    instruction: o.task.trim().to_string(),
+                    done_when: None,
+                },
+                cfg.memory.git,
+            )?)
+        }
+        _ => None,
+    };
+    let with_mission;
+    let o = match &mission {
+        Some(m) if !given_task => {
+            with_mission = StartOptions {
+                task: crate::team::continue_prompt(&m.title),
+                ..o.clone()
+            };
+            &with_mission
+        }
+        _ => o,
     };
     let with_employee;
     let o = match &employee {
@@ -1650,6 +1704,7 @@ pub fn start(
                 None
             },
             employee: employee.as_ref().map(|p| p.slug.clone()),
+            mission: mission.as_ref().map(|m| m.id.clone()),
         },
         at,
     )?;
@@ -1679,6 +1734,11 @@ pub fn start(
             let memory = match (memory, crate::docs::briefing(cfg, g)) {
                 (Some(m), Some(d)) => Some(format!("{}\n\n{}", m.trim_end(), d.trim_end())),
                 (m, d) => m.or(d),
+            };
+            // The mission and its handover note, when it goes on with one.
+            let memory = match (memory, mission_briefing(cfg, g, &a)) {
+                (Some(m), Some(d)) => Some(format!("{}\n\n{}", d.trim_end(), m.trim_end())),
+                (m, d) => d.or(m),
             };
             plan_cli_launch(cfg, paths, g, &a, o, p, memory.as_deref(), rovibe, &cwd)?
         }
@@ -1793,6 +1853,31 @@ pub fn stop(conn: &Connection, a: &Agent) -> anyhow::Result<Agent> {
         &json!({ "agent": a.id, "name": a.name }),
     )?;
     Ok(out)
+}
+
+/// The agents of the old list, from before the team (one agent per task, no employee): the update that
+/// brought the team marked them (migration 19).
+pub fn legacy(conn: &Connection) -> anyhow::Result<Vec<Agent>> {
+    let mut st = conn.prepare(&format!("{SELECT} WHERE a.legacy = 1 ORDER BY a.id"))?;
+    let rows = st.query_map([], from_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Removes every agent of the old list (`delete`, one by one): the team replaces it. Returns how many
+/// went, and what could not be cleaned up.
+pub fn retire_legacy(conn: &Connection, paths: &Paths) -> anyhow::Result<(usize, Vec<String>)> {
+    let mut n = 0;
+    let mut notes = vec![];
+    for a in legacy(conn)? {
+        match delete(conn, paths, &a) {
+            Ok(more) => {
+                n += 1;
+                notes.extend(more.into_iter().map(|m| format!("{}: {m}", a.name)));
+            }
+            Err(e) => notes.push(format!("{}: {e:#}", a.name)),
+        }
+    }
+    Ok((n, notes))
 }
 
 /// Deletes an agent for good: stops its session when it runs, takes it off Claude Code's background
@@ -2510,6 +2595,37 @@ mod tests {
         delete(&conn, &paths, &a).unwrap();
         assert!(find(&conn, &a.name).unwrap().is_none());
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn the_old_list_goes_once() {
+        let (conn, _cfg, g, d) = setup();
+        let paths = Paths::under(d.path());
+        let old = agent(&conn, &g);
+        let kept = create(
+            &conn,
+            &NewAgent {
+                name: "lea".into(),
+                game_id: Some(g.id),
+                backend: "claude-bg".into(),
+                employee: Some("lea".into()),
+                ..NewAgent::default()
+            },
+            100,
+        )
+        .unwrap();
+        // What migration 19 does to the rows of the old list.
+        conn.execute("UPDATE agent SET legacy = 1 WHERE employee IS NULL", [])
+            .unwrap();
+        assert_eq!(legacy(&conn).unwrap().len(), 1);
+        let (n, notes) = retire_legacy(&conn, &paths).unwrap();
+        assert_eq!((n, notes.len()), (1, 0), "{notes:?}");
+        assert!(find(&conn, &old.name).unwrap().is_none());
+        assert!(find(&conn, &kept.name).unwrap().is_some());
+        // New agents are not of the old list.
+        agent(&conn, &g);
+        assert!(legacy(&conn).unwrap().is_empty());
+        assert_eq!(retire_legacy(&conn, &paths).unwrap().0, 0);
     }
 
     #[test]

@@ -41,6 +41,10 @@ Migration 18 (memory v2) adds `agent.employee` (the `_equipe/` folder of the emp
 `memory_note.status` (`outdated` for replaced facts), `reads`, `recalls` and `last_used` (how often a note is read
 or recalled), and the archive index. Employees themselves are files, not rows.
 
+Migration 19 (the team) adds `agent.mission` (the `missions/<id>` folder of the employee that the session works
+on) and `agent.legacy`, set on every agent of the old one-agent-per-task list (no employee). The window deletes
+those once (`rovibe agent retire-old`): the Team page replaces that list.
+
 The exact columns are in the migration source; `sqlite3 ~/.local/share/rovibe/rovibe.db .schema` prints them.
 
 Configuration is not in the database: environments, agent settings, the Studio launcher and gateway servers are in
