@@ -7,7 +7,7 @@ use anyhow::{Context, bail};
 use clap::Subcommand;
 use rovibe_core::locks::{self, Acquire, Holder, Resource};
 use rovibe_core::procs::{self, ProcId};
-use rovibe_core::{Ctx, games, worlds};
+use rovibe_core::{Ctx, games, studiobridge, worlds};
 use rovibe_mcp::ops;
 
 use crate::{fmt_time, parse_duration, print_json};
@@ -142,6 +142,12 @@ pub enum StudioCmd {
     Backup { game: String },
     /// Backups of a game's world.
     Backups { game: String },
+    /// RoVibe's Studio plugin: multiplayer tests, world differences, the "Ask your team" panel.
+    #[command(subcommand)]
+    Plugin(PluginCmd),
+    /// Run the local bridge the Studio plugin talks to (127.0.0.1, `[studio] bridge_port`). Started by
+    /// itself when needed; stops after hours without the plugin.
+    Bridge,
     /// End the open Studio session: save, back up the world, check its size.
     End {
         /// The studio lock owner whose session ends (default: the newest session).
@@ -151,6 +157,18 @@ pub enum StudioCmd {
         #[arg(long, hide = true, requires = "owner_pid")]
         owner_start: Option<u64>,
     },
+}
+
+#[derive(Subcommand)]
+pub enum PluginCmd {
+    /// Write the plugin into Studio's local plugins folder (found in the Wine prefix, or --dir).
+    Install {
+        /// Studio's plugins folder (Studio: Plugins > Plugins Folder).
+        #[arg(long)]
+        dir: Option<std::path::PathBuf>,
+    },
+    /// Is the plugin talking to RoVibe?
+    Status,
 }
 
 fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
@@ -493,6 +511,57 @@ pub fn studio_cmd(c: StudioCmd, json: bool) -> anyhow::Result<()> {
                 println!("{}  {}  {}", s.id, s.name, s.mode.unwrap_or_default());
             }
             Ok(())
+        }
+        StudioCmd::Plugin(PluginCmd::Install { dir }) => {
+            let c = ctx.lock().unwrap();
+            let f = studiobridge::install_plugin(&c.config, dir.as_deref())?;
+            let exe = std::env::current_exe().unwrap_or_else(|_| "rovibe".into());
+            studiobridge::ensure_running(&c.config, &exe)?;
+            if json {
+                return print_json(&serde_json::json!({ "file": f }));
+            }
+            println!(
+                "plugin written to {}: restart Studio (or reload plugins), then allow it to reach 127.0.0.1",
+                rovibe_core::util::display_path(&f)
+            );
+            Ok(())
+        }
+        StudioCmd::Plugin(PluginCmd::Status) => {
+            let c = ctx.lock().unwrap();
+            let seen = studiobridge::plugin_seen(&c.paths);
+            let on = studiobridge::connected(&c.paths).is_some();
+            let bridge = studiobridge::running(&c.config);
+            if json {
+                return print_json(&serde_json::json!({
+                    "bridge": bridge, "connected": on, "seen": seen,
+                    "version": studiobridge::PLUGIN_VERSION,
+                }));
+            }
+            println!(
+                "bridge: {}",
+                if bridge {
+                    format!("listening on 127.0.0.1:{}", c.config.studio.bridge_port)
+                } else {
+                    "not running".into()
+                }
+            );
+            match (on, seen) {
+                (true, Some(s)) => println!(
+                    "plugin: connected (place « {} », version {})",
+                    s.place, s.version
+                ),
+                (false, Some(s)) => println!("plugin: last seen {}", fmt_time(s.at)),
+                _ => println!("plugin: never seen (rovibe studio plugin install)"),
+            }
+            Ok(())
+        }
+        StudioCmd::Bridge => {
+            let (cfg, paths) = {
+                let c = ctx.lock().unwrap();
+                (c.config.clone(), c.paths.clone())
+            };
+            let exe = std::env::current_exe().unwrap_or_else(|_| "rovibe".into());
+            studiobridge::serve(&cfg, &paths, &exe)
         }
         StudioCmd::Backup { game } => {
             let c = ctx.lock().unwrap();

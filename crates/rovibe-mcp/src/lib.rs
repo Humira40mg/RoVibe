@@ -7,10 +7,12 @@
 //! Every tool here is reachable by an agent. Nothing in this crate may publish a place to players
 //! (plan §8): `publish_saved` uploads versions players never see (`rovibe_core::places::Saved`).
 
+pub mod fuzz;
 pub mod gateway;
 pub mod ops;
 pub mod orchestrator;
 pub mod playtest;
+pub mod plugin_tools;
 pub mod studio_checks;
 pub mod studio_client;
 
@@ -204,6 +206,37 @@ pub struct StudioUiCheckArgs {
     pub wait: Option<u64>,
     /// Put the code folder's scripts into the open place first (default true; never in the cloud place).
     pub sync_code: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StudioFuzzArgs {
+    /// Only remotes whose path contains one of these words (default: all, at most 40).
+    pub only: Option<Vec<String>>,
+    /// Put the code folder's scripts into the open place first (default true; never in the cloud place).
+    pub sync_code: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StudioMultiplayerArgs {
+    /// Players (Studio clients), 1 to 8 (default 2).
+    pub players: Option<u32>,
+    /// A scenario file of the code folder's tests/ (e.g. "spawns" for tests/spawns.scenario.luau).
+    pub scenario: Option<String>,
+    /// Or inline scenario code. Runs on the server once every player has a character; fails by raising
+    /// an error or returning { ok = false, message = "…" }.
+    pub code: Option<String>,
+    /// Seconds before the test is ended as failed (default 60, max 600).
+    pub timeout: Option<u64>,
+    /// Put the code folder's scripts into the open place first (default true; never in the cloud place).
+    pub sync_code: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StudioWorldDiffArgs {
+    /// snapshot (remember the world now) or diff (what changed since the snapshot).
+    pub action: String,
+    /// Snapshot name (default: the game's slug).
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1235,6 +1268,69 @@ before and after a change that adds parts, effects, loops or UI. Needs the studi
             &self.ctx,
             studio_checks::PerfArgs {
                 seconds: a.seconds,
+                sync_code: a.sync_code,
+            },
+        )
+        .await
+        .map_err(err)
+    }
+
+    #[tool(
+        description = "A play test with several players (2 to 8 Studio clients), through RoVibe's Studio plugin: runs \
+your scenario on the server once every player has a character, and returns passed or failed with the server's errors \
+(file:line). Use it for what one player cannot show: spawns, teams, matchmaking, shared state, replication, \
+leaderboards. Counts as the play test proof. Needs the studio lock, your place open (studio_switch) and the plugin \
+connected (the user installs it with `rovibe studio plugin install`)."
+    )]
+    async fn studio_multiplayer_test(
+        &self,
+        Parameters(a): Parameters<StudioMultiplayerArgs>,
+    ) -> Result<String, String> {
+        plugin_tools::studio_multiplayer_test(
+            &self.ctx,
+            plugin_tools::MultiArgs {
+                players: a.players.unwrap_or(2),
+                scenario: a.scenario,
+                code: a.code,
+                timeout: a.timeout,
+                sync_code: a.sync_code,
+            },
+        )
+        .await
+        .map_err(err)
+    }
+
+    #[tool(
+        description = "What changed in the world (the open place in Studio), through RoVibe's Studio plugin: action \
+snapshot before you change the world (with execute_luau or anything else), action diff after: instances added, \
+removed, and changed (position, size, look, physics, source, ui, text, value, attributes, tags). Use it to check you \
+changed only what you meant to, and to describe your world changes in your report. Needs the studio lock, your \
+place open (studio_switch) and the plugin connected."
+    )]
+    async fn studio_world_diff(
+        &self,
+        Parameters(a): Parameters<StudioWorldDiffArgs>,
+    ) -> Result<String, String> {
+        plugin_tools::studio_world_diff(&self.ctx, &a.action, a.name)
+            .await
+            .map_err(err)
+    }
+
+    #[tool(
+        description = "Attack your own remotes like a cheater would, in a play test: the player's client sends every \
+RemoteEvent and RemoteFunction bad input (nothing, NaN, infinities, negative numbers, a 60 kB string, deep tables, wrong \
+types, instances), one remote at a time, and RoVibe reads the server's errors after each. Returns the remotes whose \
+handler errors (with file:line) or never answers. Run it after adding or changing a remote. Never touches a live game. \
+Needs the studio lock and your place open (studio_switch)."
+    )]
+    async fn studio_fuzz_remotes(
+        &self,
+        Parameters(a): Parameters<StudioFuzzArgs>,
+    ) -> Result<String, String> {
+        fuzz::studio_fuzz_remotes(
+            &self.ctx,
+            fuzz::FuzzArgs {
+                only: a.only.unwrap_or_default(),
                 sync_code: a.sync_code,
             },
         )

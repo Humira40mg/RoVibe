@@ -426,6 +426,11 @@ pub struct StudioSettings {
     /// Warn above this size (MB) before uploading a world; refuse above `world_max_mb`.
     pub world_warn_mb: u64,
     pub world_max_mb: u64,
+    /// Port on 127.0.0.1 where RoVibe's Studio plugin reaches RoVibe (studiobridge.rs); 0: off.
+    pub bridge_port: u16,
+    /// Studio's local plugins folder, when `rovibe studio plugin install` cannot find it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugins_dir: Option<String>,
 }
 
 impl Default for StudioSettings {
@@ -450,6 +455,8 @@ impl Default for StudioSettings {
             backups_keep: 10,
             world_warn_mb: 80,
             world_max_mb: 100,
+            bridge_port: 34879,
+            plugins_dir: None,
         }
     }
 }

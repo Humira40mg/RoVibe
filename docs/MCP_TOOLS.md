@@ -149,6 +149,28 @@ partly off the screen, buttons smaller than 44 px (too small for a finger), butt
 screen ignores the inset, and buttons that cover each other. Returns a screenshot; everything is kept in
 `captures/ui/<date>-<game>/`. Needs the studio lock and an open session.
 
+### `studio_fuzz_remotes`
+
+`{ only?, sync_code? }`. In a play test, the player's client sends every `RemoteEvent` and `RemoteFunction` (or those
+whose path contains a word of `only`; at most 40) the input a cheater would: nothing, NaN, infinities, negative and
+huge numbers, a 60 kB string, deep tables, wrong types, instances. After each remote RoVibe reads the server's
+Output: the answer lists the remotes whose handler errors (with `file:line`) or whose `RemoteFunction` never
+answers, and the ones that held. Kept in `captures/fuzz/`. Needs the studio lock and an open session.
+
+### `studio_multiplayer_test`
+
+`{ players?, scenario? | code?, timeout?, sync_code? }`. Through RoVibe's Studio plugin
+([`STUDIO_PLUGIN.md`](STUDIO_PLUGIN.md)): a test with `players` Studio clients (2 by default, 1 to 8), the
+scenario running on the server once every player has a character. Returns passed or failed, how many joined, and
+the server's errors with `file:line`; counts as the `playtest` proof. Needs the studio lock, an open session and
+the plugin connected.
+
+### `studio_world_diff`
+
+`{ action, name? }`. Through the plugin: `snapshot` remembers the open place, `diff` lists the instances added,
+removed and changed since (position, size, look, physics, source, ui, text, value, attributes, tags), up to 300
+of each.
+
 ## Code checks
 
 ### `code_check`

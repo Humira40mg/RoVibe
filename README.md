@@ -70,6 +70,9 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 - the game map: what each game's code and world hold (scripts and their modules, remotes and whether the server
   checks them, saved data, tags and attributes) and the problems they show, in every agent's briefing, plus a world
   check without Studio and the Roblox API at hand ([`docs/GAME_MAP.md`](docs/GAME_MAP.md));
+- RoVibe's Studio plugin: multiplayer play tests (2 to 8 players), the world's differences before and after an
+  agent's change, and an "Ask your team" panel in Studio that gives an employee a mission about what you selected;
+  agents also attack their own remotes with bad input ([`docs/STUDIO_PLUGIN.md`](docs/STUDIO_PLUGIN.md));
 - the library: every agent skill (RoVibe's, added from GitHub, per game, your own) as a book on a shelf, lent to
   every employee unless you take it back, retouched or written by an employee and accepted by you, with its history
   ([`docs/LIBRARY.md`](docs/LIBRARY.md));

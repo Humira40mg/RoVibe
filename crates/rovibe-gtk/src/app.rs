@@ -649,6 +649,16 @@ impl App {
         }
         a.stats.update_modules();
         crate::blender_page::autostart(&a.ctx);
+        // The bridge RoVibe's Studio plugin talks to (its "Ask your team" panel works while RoVibe runs).
+        {
+            let cfg = a.ctx.borrow().config.clone();
+            std::thread::spawn(move || {
+                let exe = crate::studio_page::rovibe_bin();
+                if let Err(e) = rovibe_core::studiobridge::ensure_running(&cfg, &exe) {
+                    eprintln!("rovibe: the Studio bridge did not start: {e:#}");
+                }
+            });
+        }
         // The Discord bot runs while the window is open (docs/DISCORD.md).
         crate::discord::start_if_enabled(&a.ctx);
         if let Ok(f) = std::env::var("ROVIBE_BLENDER_VIEW") {

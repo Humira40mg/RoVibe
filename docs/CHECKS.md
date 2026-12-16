@@ -87,6 +87,10 @@ These MCP tools need the studio lock and an open session (`studio_switch`); see
 - `studio_ui_check` plays, reads the player's screen and finds text that doesn't fit, elements off the screen,
   buttons too small for a finger or under Roblox's top bar, and buttons covering each other (`captures/ui/`).
 
+- `studio_fuzz_remotes` sends every remote the input a cheater would and lists the handlers that break.
+- With RoVibe's Studio plugin, `studio_multiplayer_test` plays with 2 to 8 players and `studio_world_diff` says
+  what changed in the world ([`STUDIO_PLUGIN.md`](STUDIO_PLUGIN.md)).
+
 Once the game is live, `live_errors` lists the errors players hit on its servers, with the file and line
 ([LIVE.md](LIVE.md#errors)).
 

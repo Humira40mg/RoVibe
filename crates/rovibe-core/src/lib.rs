@@ -48,6 +48,7 @@ pub mod semantic;
 pub mod servers;
 pub mod skillpack;
 pub mod stats;
+pub mod studiobridge;
 pub mod team;
 pub mod timers;
 pub mod util;
