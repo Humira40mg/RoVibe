@@ -406,6 +406,19 @@ CREATE TABLE feedback_rewards (
   t REAL NOT NULL
 );
 "#,
+    // 17 — Live 3, games with several servers or places (a lobby sending players to a match): the place a
+    // stay's player was teleported from (such a stay continues the one before it, live.rs sessions_cte),
+    // and the places of the game its servers list (to tell which ones send no live data).
+    r#"
+ALTER TABLE live_session ADD COLUMN came_from INTEGER;
+CREATE TABLE live_place (
+  game_id INTEGER NOT NULL REFERENCES game(id) ON DELETE CASCADE,
+  place_id INTEGER NOT NULL,
+  name TEXT,
+  listed_t REAL NOT NULL,                -- last batch that listed it
+  PRIMARY KEY (game_id, place_id)
+);
+"#,
 ];
 
 /// Opens the database, sets the connection pragmas and runs pending migrations.

@@ -667,7 +667,15 @@ impl StatsPage {
             )),
             _ => None,
         };
-        if let Some(n) = notice {
+        // Places of the game without the Live module: players sent there look like they quit.
+        let silent = live::silent_places(&self.ctx.borrow().db, g.id, now()).unwrap_or_default();
+        let silent = (!silent.is_empty()).then(|| {
+            tr!(
+                "These places of the game send no live data: {places}. Add the Live module to their code: players sent there look like they quit, so their lobby stay can count as a bounce.",
+                places = live::place_names(&silent)
+            )
+        });
+        for n in notice.into_iter().chain(silent) {
             let l = gtk::Label::new(Some(&n));
             l.add_css_class("caption");
             l.add_css_class("rv-notice");

@@ -27,6 +27,15 @@ pub const CONSUMER_TTL_S: i64 = 14 * 24 * 3600;
 /// A server whose last batch is older than this is gone (it sends every 10 s, or 60 s when empty).
 /// Only meaningful while RoVibe is open: a closed day's record has no live servers by then.
 pub const SERVER_FRESH_S: f64 = 75.0;
+/// A player who joins a server of the game at most this long after leaving another one is still in
+/// the same session: a teleport (lobby → match, match → lobby) or a quick rejoin. Their stays on each
+/// server are one session, so a lobby left after 20 s for a match is not a bounce.
+pub const CONTINUE_S: f64 = 60.0;
+/// The same for a player the Live module saw arrive by teleport (Live 3 and later): a slow teleport
+/// (long loading, a full server retried) still continues the session.
+pub const CONTINUE_TELEPORT_S: f64 = 300.0;
+/// Sessions further than this from the numbers' time span are not read to join stays into sessions.
+const STITCH_MARGIN_S: f64 = 86400.0;
 /// Most items one queue read may take: Roblox refuses a `count` above 100.
 pub const READ_MAX: u32 = 100;
 /// Scopes the `live` key (or the analytics key) needs.
@@ -394,6 +403,17 @@ pub fn ingest(
             b["v"].as_i64()
         ],
     )?;
+    for place in b["u"].as_array().into_iter().flatten() {
+        if let Some(id) = place[0].as_i64() {
+            conn.execute(
+                "INSERT INTO live_place (game_id, place_id, name, listed_t) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (game_id, place_id) DO UPDATE SET
+                   name = CASE WHEN excluded.listed_t >= listed_t THEN excluded.name ELSE name END,
+                   listed_t = MAX(listed_t, excluded.listed_t)",
+                params![game_id, id, place[1].as_str(), t],
+            )?;
+        }
+    }
     conn.execute(
         "INSERT INTO live_ccu (game_id, minute, server, players, t) VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (game_id, minute, server) DO UPDATE SET
@@ -408,11 +428,11 @@ pub fn ingest(
         };
         match kind {
             "s" => {
-                session(conn, game_id, server, user, et, None)?;
+                session(conn, game_id, server, user, et, None, e[3].as_i64())?;
             }
             "e" => {
                 let start = f(&e[3]).unwrap_or(et);
-                session(conn, game_id, server, user, start, Some(et))?;
+                session(conn, game_id, server, user, start, Some(et), None)?;
             }
             "c" => event(
                 conn,
@@ -493,11 +513,13 @@ fn session(
     user: i64,
     start: f64,
     end: Option<f64>,
+    came_from: Option<i64>,
 ) -> anyhow::Result<()> {
     conn.execute(
-        "INSERT INTO live_session (game_id, server, user_id, start, end) VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT (game_id, server, user_id, start) DO UPDATE SET end = COALESCE(excluded.end, end)",
-        params![game_id, server, user, start, end],
+        "INSERT INTO live_session (game_id, server, user_id, start, end, came_from) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (game_id, server, user_id, start) DO UPDATE SET
+           end = COALESCE(excluded.end, end), came_from = COALESCE(excluded.came_from, came_from)",
+        params![game_id, server, user, start, end, came_from],
     )?;
     let last = end.unwrap_or(start);
     conn.execute(
@@ -696,6 +718,48 @@ pub fn running_module_version(conn: &Connection, game_id: i64) -> anyhow::Result
         .optional()?)
 }
 
+/// A place of the game that sends no live data.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SilentPlace {
+    pub place_id: i64,
+    pub name: Option<String>,
+}
+
+/// The places of the game (as its servers listed them in the last 30 days) whose servers never sent a
+/// batch: they do not run the Live module. A player the game sends there looks like they quit, so
+/// their session is cut short there (a lobby stay before such a place can count as a bounce).
+/// Empty until a server running Live 3 or later has listed the places.
+pub fn silent_places(
+    conn: &Connection,
+    game_id: i64,
+    now: i64,
+) -> anyhow::Result<Vec<SilentPlace>> {
+    let mut q = conn.prepare(
+        "SELECT place_id, name FROM live_place p WHERE game_id = ?1 AND listed_t >= ?2
+           AND NOT EXISTS (SELECT 1 FROM live_server v WHERE v.game_id = p.game_id AND v.place_id = p.place_id)
+         ORDER BY place_id",
+    )?;
+    let rows = q.query_map(params![game_id, now - 30 * 86400], |r| {
+        Ok(SilentPlace {
+            place_id: r.get(0)?,
+            name: r.get(1)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The places named for a message: `Lobby (123), 456`.
+pub fn place_names(places: &[SilentPlace]) -> String {
+    places
+        .iter()
+        .map(|p| match &p.name {
+            Some(n) if !n.is_empty() => format!("{n} ({})", p.place_id),
+            _ => p.place_id.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 pub fn poll_state(conn: &Connection, game_id: i64) -> anyhow::Result<Option<PollState>> {
     Ok(conn
         .query_row(
@@ -818,16 +882,37 @@ pub struct Snapshot {
     pub dropped_today: i64,
 }
 
-/// SQL for each session's end: its own, else now when its server is still sending, else the
+/// SQL for each stay's end: its own, else now when its server is still sending, else the
 /// server's last batch (a server that stopped without a goodbye).
 const SESSION_END: &str =
     "COALESCE(s.end, CASE WHEN v.last_t >= ?2 - ?3 THEN ?2 ELSE MAX(v.last_t, s.start) END)";
 
+/// SQL defining `ss`, the game's sessions: one row per player's session, with `user_id`, `start`,
+/// `fin` (its end, see [`SESSION_END`]), `end` (NULL while one of its stays is open) and `over`.
+///
+/// `live_session` holds a player's stays on each server. A game that sends players to other servers
+/// (lobby → match) makes several stays of one session: a stay that starts before the previous ones
+/// ended, or at most [`CONTINUE_S`] after ([`CONTINUE_TELEPORT_S`] when the module saw a teleport),
+/// continues them. A session is `over` once it ended that long ago, as no stay can continue it anymore.
+///
+/// Parameters: ?1 game, ?2 now, ?3 [`SERVER_FRESH_S`], ?4 and ?5 the time span the query looks at
+/// (only stays within [`STITCH_MARGIN_S`] of it are read).
 pub(crate) fn sessions_cte() -> String {
     format!(
-        "WITH ss AS (SELECT s.user_id, s.start, s.end, {SESSION_END} AS fin
-                     FROM live_session s LEFT JOIN live_server v ON v.game_id = s.game_id AND v.server = s.server
-                     WHERE s.game_id = ?1)"
+        "WITH stay AS (SELECT s.user_id, s.start, s.end, s.came_from, {SESSION_END} AS fin
+                       FROM live_session s LEFT JOIN live_server v ON v.game_id = s.game_id AND v.server = s.server
+                       WHERE s.game_id = ?1 AND s.start >= ?4 - {STITCH_MARGIN_S} AND s.start < ?5 + {STITCH_MARGIN_S}),
+              chained AS (SELECT *, MAX(fin) OVER (PARTITION BY user_id ORDER BY start, fin
+                                                   ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS before
+                          FROM stay),
+              numbered AS (SELECT *, SUM(before IS NULL OR start > before + CASE WHEN came_from IS NULL
+                                         THEN {CONTINUE_S} ELSE {CONTINUE_TELEPORT_S} END)
+                                       OVER (PARTITION BY user_id ORDER BY start, fin ROWS UNBOUNDED PRECEDING) AS visit
+                           FROM chained),
+              ss AS (SELECT user_id, MIN(start) AS start, MAX(fin) AS fin, COUNT(*) AS stays,
+                            CASE WHEN COUNT(end) = COUNT(*) THEN MAX(end) END AS end,
+                            (COUNT(end) = COUNT(*) OR MAX(fin) < ?2) AND MAX(fin) <= ?2 - {CONTINUE_S} AS over
+                     FROM numbered GROUP BY user_id, visit)"
     )
 }
 
@@ -900,7 +985,7 @@ pub fn window(
     )?;
     let (sessions, avg_session_s): (i64, Option<f64>) = conn.query_row(
         &format!(
-            "{cte} SELECT COUNT(*), AVG(CASE WHEN end IS NOT NULL OR fin < ?2 THEN fin - start END)
+            "{cte} SELECT COUNT(*), AVG(CASE WHEN over THEN fin - start END)
              FROM ss WHERE start >= ?4 AND start < ?5"
         ),
         p,
@@ -911,13 +996,13 @@ pub fn window(
         params![game_id, from, to],
         |r| r.get(0),
     )?;
-    // Bounce: a new player's first session, over, shorter than a minute.
+    // Bounce: a new player's first session, over, shorter than a minute. A session goes on across the
+    // game's servers (sessions_cte): a lobby left for a match is not a bounce.
     let (bounce_base, bounced): (i64, i64) = conn.query_row(
         &format!(
             "{cte} SELECT COUNT(*), COALESCE(SUM(ss.fin - ss.start < 60), 0)
              FROM live_player p JOIN ss ON ss.user_id = p.user_id AND ss.start = p.first_seen
-             WHERE p.game_id = ?1 AND p.first_seen >= ?4 AND p.first_seen < ?5
-               AND (ss.end IS NOT NULL OR ss.fin < ?2)"
+             WHERE p.game_id = ?1 AND p.first_seen >= ?4 AND p.first_seen < ?5 AND ss.over"
         ),
         p,
         |r| Ok((r.get(0)?, r.get(1)?)),
@@ -1591,6 +1676,7 @@ pub fn summary(conn: &Connection, game_id: i64, name: &str, now: i64) -> anyhow:
             s.dropped_today
         ));
     }
+    silent_note(conn, game_id, now, &mut out)?;
     Ok(out)
 }
 
@@ -1716,7 +1802,21 @@ pub fn period_summary(
             p.dropped
         ));
     }
+    silent_note(conn, game_id, now, &mut out)?;
     Ok(out)
+}
+
+/// The note on places that send no live data, for the summaries agents read.
+fn silent_note(conn: &Connection, game_id: i64, now: i64, out: &mut String) -> anyhow::Result<()> {
+    let silent = silent_places(conn, game_id, now)?;
+    if !silent.is_empty() {
+        out.push_str(&format!(
+            "Note: these places of the game send no live data (no Live module): {}. Players sent there look like \
+             they quit, so their sessions are cut short (a lobby stay before one can count as a bounce).\n",
+            place_names(&silent)
+        ));
+    }
+    Ok(())
 }
 
 /// The task of an agent asked, from the Live section, to analyse the game's stats and propose
@@ -1887,6 +1987,101 @@ mod tests {
         let r = parse_record(&v);
         assert_eq!(r.len(), 2);
         assert_eq!(r[1]["n"], 2);
+    }
+
+    #[test]
+    fn teleports_continue_the_session() {
+        // SAFETY: tests in this module are the only readers of this variable.
+        unsafe { std::env::set_var("ROVIBE_TZ_OFFSET", "3600") };
+        let (conn, g) = setup();
+        let today = day_start(1_765_200_000);
+        let now = today + 10 * 3600;
+        let t = (today + 3600) as f64;
+        // Every player is new today and spends 20 s in the lobby (srv-lobby) before a match.
+        let lobby = batch(
+            "srv-lobby",
+            1,
+            t + 1000.0,
+            0,
+            json!([
+                // 10: the match server saw them before the lobby said goodbye (Live 2, no teleport mark).
+                ["s", t, 10],
+                ["e", t + 20.0, 10, t],
+                // 11: the match 40 s after the lobby (a slow teleport, Live 2).
+                ["s", t + 100.0, 11],
+                ["e", t + 120.0, 11, t + 100.0],
+                // 12: the match 200 s after the lobby, with the teleport mark (Live 3).
+                ["s", t + 200.0, 12],
+                ["e", t + 220.0, 12, t + 200.0],
+                // 13: left, and played again 200 s later: two sessions, the first a bounce.
+                ["s", t + 300.0, 13],
+                ["e", t + 320.0, 13, t + 300.0],
+                // 14: left the lobby 30 s ago: a teleport may still come, not counted yet.
+                ["s", now as f64 - 50.0, 14],
+                ["e", now as f64 - 30.0, 14, now as f64 - 50.0]
+            ]),
+        );
+        let matches = batch(
+            "srv-match",
+            1,
+            t + 1500.0,
+            0,
+            json!([
+                ["s", t + 15.0, 10, 777],
+                ["e", t + 900.0, 10, t + 15.0],
+                ["s", t + 160.0, 11],
+                ["e", t + 700.0, 11, t + 160.0],
+                ["s", t + 420.0, 12, 777],
+                ["e", t + 1000.0, 12, t + 420.0],
+                ["s", t + 520.0, 13],
+                ["e", t + 820.0, 13, t + 520.0]
+            ]),
+        );
+        // The lobby (place 9) lists the game's places; the match server is place 42, 43 sends nothing.
+        let mut lobby = lobby;
+        lobby["u"] = json!([[9, "Lobby"], [42, "Match"], [43, "Arena"]]);
+        let mut matches = matches;
+        matches["pl"] = json!(42);
+        assert!(silent_places(&conn, g, now).unwrap().is_empty());
+        for b in [&lobby, &matches] {
+            ingest(&conn, g, b, "record", now).unwrap();
+        }
+        let silent = silent_places(&conn, g, now).unwrap();
+        assert_eq!(place_names(&silent), "Arena (43)");
+        assert!(
+            summary(&conn, g, "Boat", now)
+                .unwrap()
+                .contains("Arena (43)")
+        );
+        let came_from: Option<i64> = conn
+            .query_row(
+                "SELECT came_from FROM live_session WHERE user_id = 12 AND server = 'srv-match'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(came_from, Some(777));
+        let s = snapshot(&conn, g, now).unwrap();
+        assert_eq!(s.new_today, 5);
+        assert_eq!(s.sessions_today, 6); // 10, 11, 12 one each; 13 two; 14 one
+        assert_eq!((s.bounce_base, s.bounced), (4, 1)); // only 13 bounced; 14 is not over yet
+        // Sessions over: 10 (900 s), 11 (600 s), 12 (800 s), 13 (20 s, 300 s).
+        assert_eq!(
+            s.avg_session_s,
+            Some((900.0 + 600.0 + 800.0 + 20.0 + 300.0) / 5.0)
+        );
+        let c = crate::live_chart::chart(
+            &conn,
+            g,
+            &crate::live_chart::Metric::Bounce,
+            crate::live_chart::Range::Day,
+            now,
+        )
+        .unwrap();
+        assert_eq!(c.total, Some(0.25));
+        // Two minutes later, 14's lobby stay is a bounce: nobody continued it.
+        let s = snapshot(&conn, g, now + 120).unwrap();
+        assert_eq!((s.bounce_base, s.bounced), (5, 2));
     }
 
     #[test]
