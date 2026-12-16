@@ -16,10 +16,16 @@ stats** are RoVibe's own: each game's servers report what happens, and RoVibe co
 | D30 so far, D30 | New players of 30 days ago who played today; the last full day (needs 31 days of data) |
 | Funnels | Today's onboarding steps (players) and other funnels (attempts), with the share of step 1 |
 | Events, economy | Today's custom events (count, sum) and currencies (earned, spent) |
+| Robux | Robux spent on game passes and developer products since midnight, over the last 24 hours and 7 days; buyers; what sells. "Earned" is an estimate: 70 % of it, the creator's share |
 
 Retention needs no change in the game: RoVibe keeps every session and player (not pruned), so D30 is computed
 from the same sessions as D1. What only Roblox sees (Home recommendations, impressions, play-through, traffic
-sources, revenue) is on the Creator Hub.
+sources, Premium payouts, the exact revenue) is on the Creator Hub.
+
+Robux need module version 4. Game passes are counted by `LiveAuto` (`PromptGamePassPurchaseFinished`, price
+from `GetProductInfo`). Developer products go through the game's own `ProcessReceipt`, which only the game can
+set: wrap it with `Live.purchases(handler)` (the `rovibe-stats` skill tells agents how). The receipt's
+`CurrencySpent` is recorded, once per `PurchaseId`, for purchases the handler granted.
 
 ## How it works
 

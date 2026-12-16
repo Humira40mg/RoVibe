@@ -44,6 +44,23 @@ loses those players, and RoVibe lists it on the Stats page.
 5. **Progression**: levels, worlds or ranks: `Stats.progress(player, "World", 3, "start" | "complete" |
    "fail", "Ice Cave")`.
 
+## Robux
+
+`Live` counts the Robux players spend, for the Stats page (today, last 24 hours, 7 days, what sells).
+Game passes bought in the game are counted by itself. **Developer products** go through the game's own
+`ProcessReceipt`: wrap it once, where it is set, so what it grants is counted:
+
+```lua
+local Live = require(path.to.Live)
+MarketplaceService.ProcessReceipt = Live.purchases(function(receipt)
+	-- the game's own granting and saving, unchanged
+end)
+```
+
+(roblox-ts: `MarketplaceService.ProcessReceipt = purchases((receipt) => { … })`, `purchases` from `./live`.)
+Only purchases it returns `PurchaseGranted` for are counted, and a receipt Roblox retries counts once. Never
+set `ProcessReceipt` a second time somewhere else: a game has one. Premium payouts are not seen.
+
 ## Players' feedback (optional)
 
 `Feedback` (next to `Live`, RoVibe's: do not edit it) carries players' bug reports and suggestions to RoVibe,
