@@ -1,8 +1,6 @@
-//! "Team" page: the employees (team.rs), what each one is doing, their open missions and their
-//! reports, and the buttons to hire, talk to someone, give a mission or let someone go.
-//!
-//! A plain list for now: the 2D office (one office per employee, the break room, the project lead
-//! walking the corridor) comes on top of the same data later.
+//! "Team" page: the employees (team.rs) in their office (office.rs), or as a compact list: what each
+//! one is doing, their open missions and their reports, and the buttons to hire, talk to someone,
+//! give a mission or let someone go.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -15,6 +13,7 @@ use rovibe_core::games;
 use rovibe_core::team::{self, Employee, Mission};
 
 use crate::dialogs::{AgentRequest, Shared, StartDone};
+use crate::office::{Doing, Hit, Office, Person};
 use crate::studio_page::run_rovibe;
 
 /// Reports listed under an employee.
@@ -27,11 +26,42 @@ pub struct TeamActions {
     pub open_agent: Rc<dyn Fn(i64)>,
 }
 
+/// What the page read last, for the office's clicks.
+#[derive(Default)]
+struct Snapshot {
+    env: Option<Environment>,
+    people: Vec<Employee>,
+    missions: Vec<Vec<Mission>>,
+    reports: Vec<Vec<team::ReportRef>>,
+    agents: Vec<Agent>,
+    games: Vec<games::Game>,
+}
+
+impl Snapshot {
+    fn index(&self, slug: &str) -> Option<usize> {
+        self.people.iter().position(|e| e.profile.slug == slug)
+    }
+
+    fn their_games(&self, i: usize) -> Vec<games::Game> {
+        let p = &self.people[i].profile;
+        self.games
+            .iter()
+            .filter(|g| p.games.is_empty() || p.games.contains(&g.slug))
+            .cloned()
+            .collect()
+    }
+}
+
 pub struct TeamPage {
     pub root: gtk::Widget,
     ctx: Shared,
     act: TeamActions,
+    office: Rc<Office>,
+    /// Under the office: who waits for you, what you have not read.
+    inbox: adw::PreferencesGroup,
+    inbox_rows: RefCell<Vec<gtk::Widget>>,
     content: gtk::Box,
+    data: RefCell<Snapshot>,
     /// What the last build showed, to rebuild only on a change.
     shown: RefCell<String>,
     /// Employees whose row is open.
@@ -128,6 +158,15 @@ fn live_session<'a>(agents: &'a [Agent], slug: &str) -> Option<&'a Agent> {
 
 impl TeamPage {
     pub fn new(ctx: Shared, act: TeamActions) -> Rc<TeamPage> {
+        let me: Rc<RefCell<std::rc::Weak<TeamPage>>> = Rc::default();
+        let office = {
+            let me = me.clone();
+            Office::new(Rc::new(move |h| {
+                if let Some(p) = me.borrow().upgrade() {
+                    p.on_hit(h);
+                }
+            }))
+        };
         let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
         content.set_margin_top(18);
         content.set_margin_bottom(24);
@@ -142,16 +181,93 @@ impl TeamPage {
             .vexpand(true)
             .child(&clamp)
             .build();
+        // Header: the two views and the hiring button.
+        let head = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        head.set_margin_top(12);
+        head.set_margin_start(18);
+        head.set_margin_end(18);
+        let title = gtk::Label::new(Some(tr!("Your team")));
+        title.add_css_class("title-2");
+        title.set_xalign(0.0);
+        title.set_hexpand(true);
+        head.append(&title);
+        let as_office = gtk::ToggleButton::with_label(tr!("Office"));
+        let as_list = gtk::ToggleButton::with_label(tr!("List"));
+        as_list.set_group(Some(&as_office));
+        as_office.set_active(true);
+        let switch = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        switch.add_css_class("linked");
+        switch.append(&as_office);
+        switch.append(&as_list);
+        head.append(&switch);
+        let hire = gtk::Button::with_label(tr!("Recruit…"));
+        hire.add_css_class("suggested-action");
+        head.append(&hire);
+        let views = gtk::Stack::new();
+        views.set_transition_type(gtk::StackTransitionType::Crossfade);
+        let office_box = gtk::Box::new(gtk::Orientation::Vertical, 18);
+        office_box.set_margin_top(12);
+        office_box.set_margin_bottom(18);
+        office_box.set_margin_start(12);
+        office_box.set_margin_end(12);
+        office_box.append(&office.root);
+        let inbox = adw::PreferencesGroup::builder()
+            .title(tr!("Waiting for you"))
+            .build();
+        office_box.append(
+            &adw::Clamp::builder()
+                .maximum_size(900)
+                .child(&inbox)
+                .build(),
+        );
+        views.add_named(
+            &gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .child(&office_box)
+                .build(),
+            Some("office"),
+        );
+        views.add_named(&scroll, Some("list"));
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.append(&head);
+        root.append(&views);
+        {
+            let v = views.clone();
+            as_office.connect_toggled(move |b| {
+                if b.is_active() {
+                    v.set_visible_child_name("office");
+                }
+            });
+            let v = views.clone();
+            as_list.connect_toggled(move |b| {
+                if b.is_active() {
+                    v.set_visible_child_name("list");
+                }
+            });
+        }
         let page = Rc::new(TeamPage {
-            root: scroll.upcast(),
+            root: root.upcast(),
             ctx,
             act,
+            office,
+            inbox,
+            inbox_rows: RefCell::default(),
             content,
+            data: RefCell::default(),
             shown: RefCell::default(),
             expanded: RefCell::default(),
             known: RefCell::default(),
             timer: Cell::new(false),
         });
+        *me.borrow_mut() = Rc::downgrade(&page);
+        {
+            let p = Rc::downgrade(&page);
+            hire.connect_clicked(move |_| {
+                if let Some(p) = p.upgrade() {
+                    p.hire_dialog();
+                }
+            });
+        }
         let weak = Rc::downgrade(&page);
         page.root.connect_map(move |_| {
             if let Some(p) = weak.upgrade() {
@@ -214,8 +330,13 @@ impl TeamPage {
                     .unwrap_or_default()
             })
             .collect();
+        let interns: Vec<usize> = agents
+            .iter()
+            .filter(|a| a.employee.is_some() && a.is_active())
+            .map(|a| rovibe_core::interns::list(&self.ctx.borrow().paths, a.id).len())
+            .collect();
         let sig = format!(
-            "{:?}|{:?}|{:?}|{:?}|{:?}",
+            "{:?}|{interns:?}|{:?}|{:?}|{:?}|{:?}",
             env.as_ref().map(|e| &e.name),
             people,
             missions,
@@ -230,6 +351,59 @@ impl TeamPage {
             return;
         }
         *self.shown.borrow_mut() = sig;
+        self.office.set_people(
+            people
+                .iter()
+                .zip(&missions)
+                .map(|(e, ms)| {
+                    let p = &e.profile;
+                    let live = live_session(&agents, &p.slug);
+                    let doing = match live {
+                        Some(a) if a.state == "waiting" => Doing::Waiting,
+                        Some(_) => Doing::Working,
+                        None if e.unread_reports > 0 => Doing::Done,
+                        None => Doing::Free,
+                    };
+                    let mission = live
+                        .and_then(|a| a.mission.as_ref())
+                        .and_then(|id| ms.iter().find(|m| &m.id == id))
+                        .or_else(|| ms.iter().find(|m| m.state == "open"))
+                        .map(|m| m.title.clone());
+                    let interns = live
+                        .map(|a| {
+                            rovibe_core::interns::list(&self.ctx.borrow().paths, a.id)
+                                .into_iter()
+                                .map(|i| match i.task {
+                                    Some(t) => format!("{t} ({})", i.kind),
+                                    None => i.kind,
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    Person {
+                        interns,
+                        slug: p.slug.clone(),
+                        name: p.name.clone(),
+                        role: match &p.specialty {
+                            Some(sp) => format!("{} · {sp}", cli_name(&p.cli)),
+                            None => cli_name(&p.cli),
+                        },
+                        doing,
+                        unread: e.unread_reports,
+                        mission,
+                    }
+                })
+                .collect(),
+        );
+        *self.data.borrow_mut() = Snapshot {
+            env: env.clone(),
+            people: people.clone(),
+            missions: missions.clone(),
+            reports: reports.clone(),
+            agents: agents.clone(),
+            games: games.clone(),
+        };
+        self.fill_inbox();
         while let Some(c) = self.content.first_child() {
             self.content.remove(&c);
         }
@@ -244,19 +418,6 @@ impl TeamPage {
             );
             return;
         };
-        let head = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        let title = gtk::Label::new(Some(tr!("Your team")));
-        title.add_css_class("title-2");
-        title.set_xalign(0.0);
-        title.set_hexpand(true);
-        head.append(&title);
-        let hire = gtk::Button::with_label(tr!("Recruit…"));
-        hire.add_css_class("suggested-action");
-        let me = self.clone();
-        hire.connect_clicked(move |_| me.hire_dialog());
-        head.append(&hire);
-        self.content.append(&head);
-
         if people.is_empty() {
             let b = gtk::Button::with_label(tr!("Recruit your first employee…"));
             b.add_css_class("pill");
@@ -372,6 +533,8 @@ impl TeamPage {
                     permission_mode: None,
                     employee: Some(slug.clone()),
                     mission: None,
+                    chat: false,
+                    open: true,
                 }),
                 None => me.mission_dialog(&slug, &gs, true),
             });
@@ -438,6 +601,8 @@ impl TeamPage {
                         permission_mode: None,
                         employee: Some(slug.clone()),
                         mission: Some(id.clone()),
+                        chat: false,
+                        open: true,
                     }),
                     (None, None) => (me.act.toast)(tr!("Add a game first.")),
                 });
@@ -542,6 +707,493 @@ impl TeamPage {
         leave.add_suffix(&fire);
         row.add_row(&leave);
         row
+    }
+
+    /// Who waits for an answer, and the reports not read yet, newest first.
+    fn fill_inbox(self: &Rc<Self>) {
+        for r in self.inbox_rows.take() {
+            self.inbox.remove(&r);
+        }
+        let d = self.data.borrow();
+        let mut rows: Vec<adw::ActionRow> = vec![];
+        for (i, e) in d.people.iter().enumerate() {
+            let p = &e.profile;
+            if let Some(a) = live_session(&d.agents, &p.slug).filter(|a| a.state == "waiting") {
+                let r = adw::ActionRow::builder()
+                    .title(
+                        glib::markup_escape_text(&tr!(
+                            "{name} waits for you",
+                            name = p.name.as_str()
+                        ))
+                        .as_str(),
+                    )
+                    .subtitle(
+                        glib::markup_escape_text(a.waiting_for.as_deref().unwrap_or_default())
+                            .as_str(),
+                    )
+                    .activatable(true)
+                    .build();
+                r.add_prefix(&gtk::Image::from_icon_name("dialog-question-symbolic"));
+                let (me, id) = (self.clone(), a.id);
+                r.connect_activated(move |_| (me.act.open_agent)(id));
+                rows.push(r);
+            }
+            for rp in d.reports[i].iter().filter(|r| !r.read).take(3) {
+                let r = adw::ActionRow::builder()
+                    .title(
+                        glib::markup_escape_text(&tr!(
+                            "{name}: {t}",
+                            name = p.name.as_str(),
+                            t = rp.title.as_str()
+                        ))
+                        .as_str(),
+                    )
+                    .subtitle(
+                        glib::markup_escape_text(
+                            &[rp.date.clone(), rp.game.clone()]
+                                .into_iter()
+                                .flatten()
+                                .collect::<Vec<_>>()
+                                .join(" · "),
+                        )
+                        .as_str(),
+                    )
+                    .activatable(true)
+                    .build();
+                r.add_prefix(&gtk::Image::from_icon_name("mail-unread-symbolic"));
+                let me = self.clone();
+                let (env, slug, dir, file) = (
+                    d.env.clone(),
+                    p.slug.clone(),
+                    e.dir.clone(),
+                    rp.file.clone(),
+                );
+                r.connect_activated(move |_| {
+                    if let Some(env) = &env {
+                        me.read_report(env, &slug, &dir, &file);
+                    }
+                });
+                rows.push(r);
+            }
+        }
+        drop(d);
+        if rows.is_empty() {
+            rows.push(
+                adw::ActionRow::builder()
+                    .title(tr!("Nothing waits for you: no question, no unread report."))
+                    .build(),
+            );
+        }
+        let mut kept = vec![];
+        for r in rows {
+            self.inbox.add(&r);
+            kept.push(r.upcast());
+        }
+        *self.inbox_rows.borrow_mut() = kept;
+    }
+
+    /// A click in the office.
+    fn on_hit(self: &Rc<Self>, h: Hit) {
+        let slug = match &h {
+            Hit::Recruit => return self.hire_dialog(),
+            Hit::Floor(_) => return,
+            Hit::Person(s) | Hit::Screen(s) | Hit::Reports(s) | Hit::Board(s) | Hit::Plate(s) => {
+                s.clone()
+            }
+        };
+        let d = self.data.borrow();
+        let Some(i) = d.index(&slug) else { return };
+        let e = d.people[i].clone();
+        let games = d.their_games(i);
+        let live = live_session(&d.agents, &slug).map(|a| a.id);
+        drop(d);
+        match h {
+            Hit::Person(_) => {
+                let me = self.clone();
+                crate::chat::open(
+                    &self.root,
+                    self.ctx.clone(),
+                    crate::chat::ChatArgs {
+                        slug,
+                        name: e.profile.name.clone(),
+                        cli: e.profile.cli.clone(),
+                        games,
+                        start: Rc::new(move |req, done| {
+                            let me2 = me.clone();
+                            (me.act.start)(
+                                req,
+                                Rc::new(move |r| {
+                                    done(r);
+                                    me2.reload(true);
+                                }),
+                            )
+                        }),
+                        open_agent: self.act.open_agent.clone(),
+                        toast: self.act.toast.clone(),
+                    },
+                );
+            }
+            Hit::Screen(_) => match live {
+                Some(id) => (self.act.open_agent)(id),
+                None => match games.first() {
+                    Some(g) => self.start(AgentRequest {
+                        game: g.slug.clone(),
+                        task: String::new(),
+                        name: None,
+                        model: None,
+                        permission_mode: None,
+                        employee: Some(slug),
+                        mission: None,
+                        chat: false,
+                        open: true,
+                    }),
+                    None => (self.act.toast)(tr!("Add a game first.")),
+                },
+            },
+            Hit::Reports(_) => self.reports_dialog(i),
+            Hit::Board(_) => self.missions_dialog(i),
+            Hit::Plate(_) => self.profile_dialog(i),
+            _ => {}
+        }
+    }
+
+    /// A dialog with a list of rows.
+    fn list_dialog(
+        &self,
+        title: &str,
+        rows: Vec<gtk::Widget>,
+        empty: &str,
+        extra: Option<gtk::Widget>,
+    ) -> adw::Dialog {
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        let group = adw::PreferencesGroup::new();
+        if rows.is_empty() {
+            group.add(&adw::ActionRow::builder().title(empty).build());
+        }
+        for r in rows {
+            group.add(&r);
+        }
+        body.append(&group);
+        if let Some(x) = extra {
+            body.append(&x);
+        }
+        let dialog = adw::Dialog::builder()
+            .title(title)
+            .content_width(600)
+            .build();
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&adw::HeaderBar::new());
+        view.set_content(Some(
+            &gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .propagate_natural_height(true)
+                .child(
+                    &adw::Clamp::builder()
+                        .child(&body)
+                        .margin_top(12)
+                        .margin_bottom(18)
+                        .margin_start(12)
+                        .margin_end(12)
+                        .build(),
+                )
+                .build(),
+        ));
+        dialog.set_child(Some(&view));
+        dialog.present(Some(&self.root));
+        dialog
+    }
+
+    fn reports_dialog(self: &Rc<Self>, i: usize) {
+        let d = self.data.borrow();
+        let (Some(env), e) = (d.env.clone(), d.people[i].clone()) else {
+            return;
+        };
+        let reports = d.reports[i].clone();
+        drop(d);
+        let holder: Rc<RefCell<Option<adw::Dialog>>> = Rc::default();
+        let rows: Vec<gtk::Widget> = reports
+            .iter()
+            .take(40)
+            .map(|rp| {
+                let s: Vec<String> = [rp.date.clone(), rp.game.clone()]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                let title = if rp.read {
+                    glib::markup_escape_text(&rp.title).to_string()
+                } else {
+                    format!("<b>{}</b>", glib::markup_escape_text(&rp.title))
+                };
+                let r = adw::ActionRow::builder()
+                    .title(title)
+                    .subtitle(glib::markup_escape_text(&s.join(" · ")).as_str())
+                    .activatable(true)
+                    .build();
+                r.add_prefix(&gtk::Image::from_icon_name(if rp.read {
+                    "mail-read-symbolic"
+                } else {
+                    "mail-unread-symbolic"
+                }));
+                let me = self.clone();
+                let (slug, file, env, dir) = (
+                    e.profile.slug.clone(),
+                    rp.file.clone(),
+                    env.clone(),
+                    e.dir.clone(),
+                );
+                let holder = holder.clone();
+                r.connect_activated(move |_| {
+                    if let Some(d) = holder.borrow().as_ref() {
+                        d.close();
+                    }
+                    me.read_report(&env, &slug, &dir, &file);
+                });
+                r.upcast()
+            })
+            .collect();
+        let d = self.list_dialog(
+            &tr!("{name}'s reports", name = e.profile.name.as_str()),
+            rows,
+            tr!("No report yet: one comes at the end of each session."),
+            None,
+        );
+        *holder.borrow_mut() = Some(d);
+    }
+
+    fn missions_dialog(self: &Rc<Self>, i: usize) {
+        let d = self.data.borrow();
+        let (Some(env), e) = (d.env.clone(), d.people[i].clone()) else {
+            return;
+        };
+        let missions = d.missions[i].clone();
+        let agents = d.agents.clone();
+        let games = d.their_games(i);
+        drop(d);
+        let holder: Rc<RefCell<Option<adw::Dialog>>> = Rc::default();
+        let slug = e.profile.slug.clone();
+        let rows: Vec<gtk::Widget> = missions
+            .iter()
+            .filter(|m| m.state == "open")
+            .map(|m| {
+                self.mission_row(&env, &slug, m, &agents, &games, holder.clone())
+                    .upcast()
+            })
+            .collect();
+        let new = gtk::Button::with_label(tr!("New mission…"));
+        new.add_css_class("pill");
+        new.add_css_class("suggested-action");
+        new.set_halign(gtk::Align::Center);
+        {
+            let (me, slug, games, holder) =
+                (self.clone(), slug.clone(), games.clone(), holder.clone());
+            new.connect_clicked(move |_| {
+                if let Some(d) = holder.borrow().as_ref() {
+                    d.close();
+                }
+                me.mission_dialog(&slug, &games, false);
+            });
+        }
+        let d = self.list_dialog(
+            &tr!("{name}'s missions", name = e.profile.name.as_str()),
+            rows,
+            tr!("No open mission."),
+            Some(new.upcast()),
+        );
+        *holder.borrow_mut() = Some(d);
+    }
+
+    /// An open mission: continue it (or open the session on it), or close it.
+    fn mission_row(
+        self: &Rc<Self>,
+        env: &Environment,
+        slug: &str,
+        m: &Mission,
+        agents: &[Agent],
+        their_games: &[games::Game],
+        close: Rc<RefCell<Option<adw::Dialog>>>,
+    ) -> adw::ActionRow {
+        let mut s = vec![];
+        if let Some(g) = &m.game {
+            s.push(g.clone());
+        }
+        if let Some(d) = &m.created {
+            s.push(tr!("since {d}", d));
+        }
+        if m.has_relay {
+            s.push(tr!("handover note ready").to_string());
+        }
+        let r = adw::ActionRow::builder()
+            .title(glib::markup_escape_text(&tr!("Mission: {t}", t = m.title)).as_str())
+            .subtitle(glib::markup_escape_text(&s.join(" · ")).as_str())
+            .build();
+        let on_it = agents.iter().find(|a| {
+            a.is_active()
+                && a.employee.as_deref() == Some(slug)
+                && a.mission.as_deref() == Some(&m.id)
+        });
+        let go = gtk::Button::with_label(if on_it.is_some() {
+            tr!("Open")
+        } else {
+            tr!("Continue")
+        });
+        go.set_valign(gtk::Align::Center);
+        go.set_tooltip_text(Some(tr!(
+            "A fresh session goes on with it from its handover note"
+        )));
+        {
+            let me = self.clone();
+            let on_it = on_it.map(|a| a.id);
+            let slug = slug.to_string();
+            let id = m.id.clone();
+            let game = m
+                .game
+                .clone()
+                .or_else(|| their_games.first().map(|g| g.slug.clone()));
+            let close = close.clone();
+            go.connect_clicked(move |_| {
+                if let Some(d) = close.borrow().as_ref() {
+                    d.close();
+                }
+                match (on_it, &game) {
+                    (Some(a), _) => (me.act.open_agent)(a),
+                    (None, Some(g)) => me.start(AgentRequest {
+                        game: g.clone(),
+                        task: String::new(),
+                        name: None,
+                        model: None,
+                        permission_mode: None,
+                        employee: Some(slug.clone()),
+                        mission: Some(id.clone()),
+                        chat: false,
+                        open: true,
+                    }),
+                    (None, None) => (me.act.toast)(tr!("Add a game first.")),
+                }
+            });
+        }
+        r.add_suffix(&go);
+        let done = gtk::Button::from_icon_name("object-select-symbolic");
+        done.set_valign(gtk::Align::Center);
+        done.add_css_class("flat");
+        done.set_tooltip_text(Some(tr!("Mark it done")));
+        {
+            let me = self.clone();
+            let args = vec![
+                "team".into(),
+                "missions".into(),
+                slug.to_string(),
+                "--set".into(),
+                format!("{}=done", m.id),
+                "--env".into(),
+                env.name.clone(),
+            ];
+            done.connect_clicked(move |_| {
+                if let Some(d) = close.borrow().as_ref() {
+                    d.close();
+                }
+                let me = me.clone();
+                run_rovibe(args.clone(), move |r| match r {
+                    Ok(_) => me.reload(true),
+                    Err(e) => (me.act.toast)(&e),
+                });
+            });
+        }
+        r.add_suffix(&done);
+        r
+    }
+
+    /// The name plate: who they are, their folder, letting them go.
+    fn profile_dialog(self: &Rc<Self>, i: usize) {
+        let d = self.data.borrow();
+        let (Some(env), e) = (d.env.clone(), d.people[i].clone()) else {
+            return;
+        };
+        let busy = live_session(&d.agents, &e.profile.slug).is_some();
+        drop(d);
+        let p = &e.profile;
+        let row = |title: &str, sub: &str| -> gtk::Widget {
+            adw::ActionRow::builder()
+                .title(title)
+                .subtitle(glib::markup_escape_text(sub).as_str())
+                .subtitle_selectable(true)
+                .build()
+                .upcast()
+        };
+        let mut rows = vec![
+            row(tr!("Works with"), &cli_name(&p.cli)),
+            row(
+                tr!("Specialty"),
+                p.specialty.as_deref().unwrap_or(tr!("does everything")),
+            ),
+            row(tr!("What you expect from them"), &p.expectation),
+            row(
+                tr!("Playbook"),
+                &tr!(
+                    "{n} lesson(s), {m} waiting for your yes",
+                    n = e.playbook,
+                    m = e.proposed
+                ),
+            ),
+        ];
+        if !p.traits.is_empty() {
+            rows.insert(2, row(tr!("Character"), &p.traits.join(", ")));
+        }
+        if let Some(h) = &p.hired {
+            rows.push(row(tr!("Hired"), h));
+        }
+        let folder = adw::ActionRow::builder()
+            .title(tr!("Their folder"))
+            .subtitle(rovibe_core::util::display_path(&e.dir))
+            .build();
+        let open = gtk::Button::from_icon_name("folder-open-symbolic");
+        open.set_valign(gtk::Align::Center);
+        open.add_css_class("flat");
+        open.set_tooltip_text(Some(tr!(
+            "Profile, playbook, memory, reports and missions: plain files you can edit"
+        )));
+        {
+            let (dir, me) = (e.dir.clone(), self.clone());
+            open.connect_clicked(move |_| {
+                let f = gtk::gio::File::for_path(&dir);
+                if let Err(err) = gtk::gio::AppInfo::launch_default_for_uri(
+                    &f.uri(),
+                    gtk::gio::AppLaunchContext::NONE,
+                ) {
+                    (me.act.toast)(&err.to_string());
+                }
+            });
+        }
+        folder.add_suffix(&open);
+        rows.push(folder.upcast());
+        let fire = gtk::Button::with_label(tr!("Let go…"));
+        fire.add_css_class("destructive-action");
+        fire.add_css_class("pill");
+        fire.set_halign(gtk::Align::Center);
+        let holder: Rc<RefCell<Option<adw::Dialog>>> = Rc::default();
+        {
+            let (me, slug, name, env, holder) = (
+                self.clone(),
+                p.slug.clone(),
+                p.name.clone(),
+                env.name.clone(),
+                holder.clone(),
+            );
+            fire.connect_clicked(move |_| {
+                if busy {
+                    (me.act.toast)(&tr!(
+                        "{name} is in a session: stop it first.",
+                        name = name.as_str()
+                    ));
+                    return;
+                }
+                if let Some(d) = holder.borrow().as_ref() {
+                    d.close();
+                }
+                me.fire_dialog(&slug, &name, &env);
+            });
+        }
+        let d = self.list_dialog(&p.name, rows, "", Some(fire.upcast()));
+        *holder.borrow_mut() = Some(d);
     }
 
     fn start(self: &Rc<Self>, req: AgentRequest) {
@@ -701,10 +1353,13 @@ impl TeamPage {
             err.set_visible(false);
             let (me, d, err, b) = (me.clone(), d.clone(), err.clone(), b.clone());
             run_rovibe(args, move |r| match r {
-                Ok(_) => {
+                Ok(v) => {
                     d.close();
                     (me.act.toast)(&tr!("{n} joined the team", n = n.as_str()));
                     me.reload(true);
+                    if let Some(slug) = v["slug"].as_str() {
+                        me.office.show_person(slug);
+                    }
                 }
                 Err(e) => {
                     err.set_text(&e);
@@ -789,6 +1444,8 @@ impl TeamPage {
                 permission_mode: None,
                 employee: Some(employee.clone()),
                 mission: None,
+                chat: false,
+                open: true,
             };
             b.set_sensitive(false);
             let (me, d, err, b) = (me.clone(), d.clone(), err.clone(), b.clone());

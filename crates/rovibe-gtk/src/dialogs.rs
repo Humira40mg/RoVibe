@@ -181,6 +181,10 @@ pub struct AgentRequest {
     pub employee: Option<String>,
     /// Go on with this mission of the employee.
     pub mission: Option<String>,
+    /// A conversation with the employee, not a mission.
+    pub chat: bool,
+    /// Open the session in a tab once started.
+    pub open: bool,
 }
 
 impl AgentRequest {
@@ -204,6 +208,9 @@ impl AgentRequest {
             if let Some(v) = v {
                 a.extend([flag.to_string(), v.clone()]);
             }
+        }
+        if self.chat {
+            a.push("--chat".into());
         }
         a
     }
@@ -330,6 +337,8 @@ pub fn new_agent(
                 .filter(|s| !s.is_empty()),
             employee: None,
             mission: None,
+            chat: false,
+            open: true,
         };
         b.set_sensitive(false);
         err.set_visible(false);

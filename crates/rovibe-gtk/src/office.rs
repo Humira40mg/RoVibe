@@ -1,0 +1,1144 @@
+//! The office (Team page): the team drawn as a 1970s studio. On the left, the reception (hire) and the
+//! break room, where employees with nothing to do sit; then floors of three offices, one per
+//! employee, with their screen (the CLI), their pile of reports, their mission board and their name
+//! plate; an elevator changes floor.
+//!
+//! Drawn with Cairo in one `DrawingArea` (no web view): the window stays light. Characters are simple
+//! shapes for now; the avatars generated from a description come later and take their place.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Instant;
+
+use gtk::cairo::{Context, FontSlant, FontWeight};
+use gtk::glib;
+use gtk::prelude::*;
+
+/// Offices per floor.
+pub const PER_FLOOR: usize = 3;
+
+// Layout, in logical units (scaled to the widget).
+const TOP: f64 = 44.0;
+const ROOM_H: f64 = 400.0;
+const LOBBY_W: f64 = 140.0;
+const BREAK_W: f64 = 230.0;
+const OFFICE_W: f64 = 290.0;
+const LIFT_W: f64 = 76.0;
+const FLOOR_H: f64 = 46.0;
+const W: f64 = LOBBY_W + BREAK_W + OFFICE_W * PER_FLOOR as f64 + LIFT_W;
+const H: f64 = TOP + ROOM_H;
+
+// Rétro 70 palette.
+type Rgb = (f64, f64, f64);
+const fn rgb(hex: u32) -> Rgb {
+    (
+        ((hex >> 16) & 0xff) as f64 / 255.0,
+        ((hex >> 8) & 0xff) as f64 / 255.0,
+        (hex & 0xff) as f64 / 255.0,
+    )
+}
+const INK: Rgb = rgb(0x2a1a10);
+const WOOD: Rgb = rgb(0x3a2416);
+const WOOD_LIGHT: Rgb = rgb(0x6b3e22);
+const CREAM: Rgb = rgb(0xf3e3c3);
+const ORANGE: Rgb = rgb(0xe8622c);
+const MUSTARD: Rgb = rgb(0xf2b33d);
+const RED: Rgb = rgb(0xc8341c);
+const TEAL: Rgb = rgb(0x2f7f7a);
+const SAGE: Rgb = rgb(0x5d8a8a);
+const WALLS: [Rgb; 3] = [rgb(0xe8a23a), rgb(0xd9643a), rgb(0x8f9a45)];
+const SHIRTS: [Rgb; 6] = [
+    rgb(0xe8622c),
+    rgb(0x2f7f7a),
+    rgb(0xf2b33d),
+    rgb(0xc8341c),
+    rgb(0x8f9a45),
+    rgb(0x5d8a8a),
+];
+const SKINS: [Rgb; 5] = [
+    rgb(0xf1c27d),
+    rgb(0xe0ac69),
+    rgb(0xc68642),
+    rgb(0x8d5524),
+    rgb(0xffdbac),
+];
+const HAIRS: [Rgb; 4] = [rgb(0x2a1a10), rgb(0x6b3e22), rgb(0xa0522d), rgb(0xe8c07d)];
+
+/// What an employee is doing, as the office shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Doing {
+    /// In a session that works: at the desk, typing, screen on.
+    Working,
+    /// Their session waits for the user: at the desk, a question mark.
+    Waiting,
+    /// Finished with a report not read yet: at the desk, the report on top of the pile.
+    Done,
+    /// Nothing to do: in the break room.
+    Free,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Person {
+    pub slug: String,
+    pub name: String,
+    /// Shown on the name plate: the CLI and the specialty.
+    pub role: String,
+    pub doing: Doing,
+    pub unread: usize,
+    /// The open mission on the board.
+    pub mission: Option<String>,
+    /// Their sub-agents at work (interns at the side table): what each one does.
+    pub interns: Vec<String>,
+}
+
+/// What a click hit.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Hit {
+    /// The employee: the chat window.
+    Person(String),
+    /// Their screen: the CLI.
+    Screen(String),
+    /// Their pile of reports.
+    Reports(String),
+    /// Their mission board.
+    Board(String),
+    /// Their name plate: profile and settings.
+    Plate(String),
+    Recruit,
+    Floor(usize),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Rect {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+impl Rect {
+    fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.x && x <= self.x + self.w && y >= self.y && y <= self.y + self.h
+    }
+}
+
+pub struct Office {
+    pub root: gtk::Widget,
+    area: gtk::DrawingArea,
+    people: RefCell<Vec<Person>>,
+    floor: Cell<usize>,
+    hits: RefCell<Vec<(Rect, Hit, String)>>,
+    hover: RefCell<Option<Hit>>,
+    /// Scale and offset of the last drawing (widget = logical * scale + offset).
+    view: Cell<(f64, f64, f64)>,
+    start: Instant,
+    on_hit: Rc<dyn Fn(Hit)>,
+}
+
+fn hash(s: &str) -> usize {
+    s.bytes()
+        .fold(7usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize))
+}
+
+fn set(cr: &Context, c: Rgb) {
+    cr.set_source_rgb(c.0, c.1, c.2);
+}
+
+fn rect(cr: &Context, x: f64, y: f64, w: f64, h: f64, c: Rgb) {
+    set(cr, c);
+    cr.rectangle(x, y, w, h);
+    let _ = cr.fill();
+}
+
+fn rounded(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    let r = r.min(w / 2.0).min(h / 2.0);
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -std::f64::consts::FRAC_PI_2, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, std::f64::consts::FRAC_PI_2);
+    cr.arc(
+        x + r,
+        y + h - r,
+        r,
+        std::f64::consts::FRAC_PI_2,
+        std::f64::consts::PI,
+    );
+    cr.arc(
+        x + r,
+        y + r,
+        r,
+        std::f64::consts::PI,
+        1.5 * std::f64::consts::PI,
+    );
+    cr.close_path();
+}
+
+fn fill_rounded(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64, c: Rgb) {
+    set(cr, c);
+    rounded(cr, x, y, w, h, r);
+    let _ = cr.fill();
+}
+
+fn font(cr: &Context, size: f64, bold: bool) {
+    cr.select_font_face(
+        "Serif",
+        FontSlant::Normal,
+        if bold {
+            FontWeight::Bold
+        } else {
+            FontWeight::Normal
+        },
+    );
+    cr.set_font_size(size);
+}
+
+fn text_w(cr: &Context, t: &str) -> f64 {
+    cr.text_extents(t).map(|e| e.x_advance()).unwrap_or(0.0)
+}
+
+/// Text cut with an ellipsis to fit `max`.
+fn fit(cr: &Context, t: &str, max: f64) -> String {
+    if text_w(cr, t) <= max {
+        return t.to_string();
+    }
+    let mut s: String = t.to_string();
+    while !s.is_empty() && text_w(cr, &format!("{s}…")) > max {
+        s.pop();
+    }
+    format!("{}…", s.trim_end())
+}
+
+fn text(cr: &Context, x: f64, y: f64, t: &str, c: Rgb) {
+    set(cr, c);
+    cr.move_to(x, y);
+    let _ = cr.show_text(t);
+}
+
+fn centered(cr: &Context, cx: f64, y: f64, t: &str, c: Rgb) {
+    let w = text_w(cr, t);
+    text(cr, cx - w / 2.0, y, t, c);
+}
+
+/// Words wrapped on at most `lines` lines of `max` width.
+fn wrap(cr: &Context, t: &str, max: f64, lines: usize) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut cur = String::new();
+    for w in t.split_whitespace() {
+        let cand = if cur.is_empty() {
+            w.to_string()
+        } else {
+            format!("{cur} {w}")
+        };
+        if text_w(cr, &cand) <= max || cur.is_empty() {
+            cur = cand;
+        } else {
+            out.push(std::mem::take(&mut cur));
+            cur = w.to_string();
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    if out.len() > lines {
+        out.truncate(lines);
+        let last = out.pop().unwrap_or_default();
+        out.push(fit(cr, &format!("{last} …"), max));
+    }
+    out.into_iter().map(|l| fit(cr, &l, max)).collect()
+}
+
+/// A simple character: `x` is the middle, `y` the seat (or the floor when standing), `s` the size.
+fn character(cr: &Context, slug: &str, x: f64, y: f64, s: f64, t: f64, typing: bool) {
+    character_in(cr, slug, slug, x, y, s, t, typing);
+}
+
+/// Same, with the shirt of `team` (an intern wears their employee's colour).
+#[allow(clippy::too_many_arguments)]
+fn character_in(
+    cr: &Context,
+    slug: &str,
+    team: &str,
+    x: f64,
+    y: f64,
+    s: f64,
+    t: f64,
+    typing: bool,
+) {
+    let h = hash(slug);
+    let shirt = SHIRTS[hash(team) % SHIRTS.len()];
+    let skin = SKINS[(h / 7) % SKINS.len()];
+    let hair = HAIRS[(h / 13) % HAIRS.len()];
+    let phase = (h % 100) as f64 / 16.0;
+    let bob = ((t * 2.2 + phase).sin() * 1.5).round() * s;
+    // Body.
+    fill_rounded(
+        cr,
+        x - 19.0 * s,
+        y - 44.0 * s + bob,
+        38.0 * s,
+        46.0 * s,
+        12.0 * s,
+        shirt,
+    );
+    // Collar.
+    set(cr, CREAM);
+    cr.move_to(x - 7.0 * s, y - 44.0 * s + bob);
+    cr.line_to(x, y - 36.0 * s + bob);
+    cr.line_to(x + 7.0 * s, y - 44.0 * s + bob);
+    let _ = cr.fill();
+    // Arms: typing moves them in turn.
+    let (la, ra) = if typing {
+        (
+            ((t * 9.0 + phase).sin() * 3.0) * s,
+            ((t * 9.0 + phase + 1.7).sin() * 3.0) * s,
+        )
+    } else {
+        (0.0, 0.0)
+    };
+    fill_rounded(
+        cr,
+        x - 24.0 * s,
+        y - 34.0 * s + bob + la,
+        9.0 * s,
+        26.0 * s,
+        4.5 * s,
+        shirt,
+    );
+    fill_rounded(
+        cr,
+        x + 15.0 * s,
+        y - 34.0 * s + bob + ra,
+        9.0 * s,
+        26.0 * s,
+        4.5 * s,
+        shirt,
+    );
+    // Head.
+    let hy = y - 60.0 * s + bob;
+    set(cr, skin);
+    cr.arc(x, hy, 15.0 * s, 0.0, std::f64::consts::TAU);
+    let _ = cr.fill();
+    // Hair (a cap, sometimes long).
+    set(cr, hair);
+    cr.arc(
+        x,
+        hy - 2.0 * s,
+        16.0 * s,
+        std::f64::consts::PI,
+        std::f64::consts::TAU,
+    );
+    let _ = cr.fill();
+    if h % 3 == 0 {
+        rect(cr, x - 16.0 * s, hy - 2.0 * s, 6.0 * s, 20.0 * s, hair);
+        rect(cr, x + 10.0 * s, hy - 2.0 * s, 6.0 * s, 20.0 * s, hair);
+    }
+    // Eyes, blinking now and then.
+    let blink = ((t + phase) % 4.0) < 0.12;
+    set(cr, INK);
+    if blink {
+        cr.set_line_width(1.6 * s);
+        for dx in [-5.5, 5.5] {
+            cr.move_to(x + (dx - 2.5) * s, hy + 3.0 * s);
+            cr.line_to(x + (dx + 2.5) * s, hy + 3.0 * s);
+        }
+        let _ = cr.stroke();
+    } else {
+        for dx in [-5.5, 5.5] {
+            cr.arc(
+                x + dx * s,
+                hy + 3.0 * s,
+                2.0 * s,
+                0.0,
+                std::f64::consts::TAU,
+            );
+            let _ = cr.fill();
+        }
+    }
+    // Smile.
+    cr.set_line_width(1.6 * s);
+    cr.arc(x, hy + 6.0 * s, 5.0 * s, 0.3, std::f64::consts::PI - 0.3);
+    let _ = cr.stroke();
+}
+
+/// A speech bubble with one sign above a character.
+fn bubble(cr: &Context, x: f64, y: f64, sign: &str, c: Rgb, t: f64) {
+    let lift = (t * 3.0).sin() * 2.0;
+    fill_rounded(cr, x - 14.0, y - 30.0 + lift, 28.0, 24.0, 8.0, CREAM);
+    set(cr, CREAM);
+    cr.move_to(x - 4.0, y - 7.0 + lift);
+    cr.line_to(x, y + 1.0 + lift);
+    cr.line_to(x + 4.0, y - 7.0 + lift);
+    let _ = cr.fill();
+    font(cr, 17.0, true);
+    centered(cr, x, y - 12.0 + lift, sign, c);
+}
+
+impl Office {
+    pub fn new(on_hit: Rc<dyn Fn(Hit)>) -> Rc<Office> {
+        let area = gtk::DrawingArea::new();
+        area.set_hexpand(true);
+        area.set_content_height(260);
+        area.set_has_tooltip(true);
+        // As wide as the page, as tall as the drawing needs (up to a cap,
+        // so a very wide window doesn't push everything else away).
+        area.connect_resize(|a, w, _| {
+            let want = ((w as f64 * H / W) as i32).clamp(200, 620);
+            if a.content_height() != want {
+                // Not during this allocation: GTK would ignore it.
+                let a = a.clone();
+                glib::idle_add_local_once(move || a.set_content_height(want));
+            }
+        });
+        let o = Rc::new(Office {
+            root: area.clone().upcast(),
+            area: area.clone(),
+            people: RefCell::default(),
+            floor: Cell::new(0),
+            hits: RefCell::default(),
+            hover: RefCell::default(),
+            view: Cell::new((1.0, 0.0, 0.0)),
+            start: Instant::now(),
+            on_hit,
+        });
+        let weak = Rc::downgrade(&o);
+        area.set_draw_func(move |_, cr, w, h| {
+            if let Some(o) = weak.upgrade() {
+                o.draw(cr, w as f64, h as f64);
+            }
+        });
+        // Clicks.
+        let click = gtk::GestureClick::new();
+        let weak = Rc::downgrade(&o);
+        click.connect_released(move |_, _, x, y| {
+            if let Some(o) = weak.upgrade() {
+                if let Some(h) = o.hit_at(x, y) {
+                    match h {
+                        Hit::Floor(f) => o.show_floor(f),
+                        h => (o.on_hit)(h),
+                    }
+                }
+            }
+        });
+        area.add_controller(click);
+        // Hover: a hand and a highlight on what can be clicked.
+        let motion = gtk::EventControllerMotion::new();
+        let weak = Rc::downgrade(&o);
+        motion.connect_motion(move |_, x, y| {
+            if let Some(o) = weak.upgrade() {
+                let h = o.hit_at(x, y);
+                o.area
+                    .set_cursor_from_name(if h.is_some() { Some("pointer") } else { None });
+                *o.hover.borrow_mut() = h;
+            }
+        });
+        let weak = Rc::downgrade(&o);
+        motion.connect_leave(move |_| {
+            if let Some(o) = weak.upgrade() {
+                *o.hover.borrow_mut() = None;
+            }
+        });
+        area.add_controller(motion);
+        let weak = Rc::downgrade(&o);
+        area.connect_query_tooltip(move |_, x, y, _, tip| {
+            let Some(o) = weak.upgrade() else {
+                return false;
+            };
+            let hits = o.hits.borrow();
+            let (s, ox, oy) = o.view.get();
+            let (lx, ly) = ((x as f64 - ox) / s, (y as f64 - oy) / s);
+            match hits.iter().rev().find(|(r, _, _)| r.contains(lx, ly)) {
+                Some((_, _, t)) if !t.is_empty() => {
+                    tip.set_text(Some(t));
+                    true
+                }
+                _ => false,
+            }
+        });
+        // Scrolling changes floor.
+        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        let weak = Rc::downgrade(&o);
+        scroll.connect_scroll(move |_, _, dy| {
+            if let Some(o) = weak.upgrade() {
+                let f = o.floor.get();
+                if dy > 0.0 && f + 1 < o.floors() {
+                    o.show_floor(f + 1);
+                } else if dy < 0.0 && f > 0 {
+                    o.show_floor(f - 1);
+                }
+            }
+            glib::Propagation::Stop
+        });
+        area.add_controller(scroll);
+        // A dozen frames a second while shown: enough for breathing and typing.
+        let last = Cell::new(0i64);
+        area.add_tick_callback(move |w, clock| {
+            let t = clock.frame_time();
+            if t - last.get() > 80_000 {
+                last.set(t);
+                w.queue_draw();
+            }
+            glib::ControlFlow::Continue
+        });
+        o
+    }
+
+    /// The team to show.
+    pub fn set_people(&self, people: Vec<Person>) {
+        *self.people.borrow_mut() = people;
+        if self.floor.get() >= self.floors() {
+            self.floor.set(self.floors() - 1);
+        }
+        self.area.queue_draw();
+    }
+
+    pub fn floors(&self) -> usize {
+        self.people.borrow().len().div_ceil(PER_FLOOR).max(1)
+    }
+
+    pub fn show_floor(&self, f: usize) {
+        self.floor.set(f.min(self.floors() - 1));
+        self.area.queue_draw();
+    }
+
+    /// Shows the floor of an employee.
+    pub fn show_person(&self, slug: &str) {
+        if let Some(i) = self.people.borrow().iter().position(|p| p.slug == slug) {
+            self.floor.set(i / PER_FLOOR);
+        }
+        self.area.queue_draw();
+    }
+
+    fn hit_at(&self, x: f64, y: f64) -> Option<Hit> {
+        let (s, ox, oy) = self.view.get();
+        let (lx, ly) = ((x - ox) / s, (y - oy) / s);
+        self.hits
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(r, _, _)| r.contains(lx, ly))
+            .map(|(_, h, _)| h.clone())
+    }
+
+    fn hit(&self, x: f64, y: f64, w: f64, h: f64, what: Hit, tip: String) {
+        self.hits
+            .borrow_mut()
+            .push((Rect { x, y, w, h }, what, tip));
+    }
+
+    fn hovered(&self, h: &Hit) -> bool {
+        self.hover.borrow().as_ref() == Some(h)
+    }
+
+    fn draw(&self, cr: &Context, w: f64, h: f64) {
+        let s = (w / W).min(h / H);
+        let (ox, oy) = ((w - W * s) / 2.0, (h - H * s) / 2.0);
+        self.view.set((s, ox, oy));
+        self.hits.borrow_mut().clear();
+        cr.translate(ox, oy);
+        cr.scale(s, s);
+        let t = self.start.elapsed().as_secs_f64();
+        let people = self.people.borrow();
+        let floors = self.floors();
+        let floor = self.floor.get().min(floors - 1);
+
+        // The building: ink frame, header with the floors.
+        fill_rounded(cr, 0.0, 0.0, W, H, 14.0, INK);
+        font(cr, 19.0, true);
+        text(cr, 18.0, 29.0, tr!("The studio"), CREAM);
+        font(cr, 13.0, false);
+        let fl = tr!("Floor {n} of {m}", n = floor + 1, m = floors);
+        text(cr, 140.0, 28.0, &fl, MUSTARD);
+        // Mini-map: one pill per floor, numbered.
+        let mut px = W - 16.0;
+        for f in (0..floors).rev() {
+            let label = (f + 1).to_string();
+            font(cr, 12.0, true);
+            let pw = text_w(cr, &label) + 18.0;
+            px -= pw + 6.0;
+            let busy = people
+                .iter()
+                .skip(f * PER_FLOOR)
+                .take(PER_FLOOR)
+                .any(|p| p.doing == Doing::Waiting);
+            fill_rounded(
+                cr,
+                px,
+                12.0,
+                pw,
+                22.0,
+                11.0,
+                if f == floor { ORANGE } else { WOOD_LIGHT },
+            );
+            centered(cr, px + pw / 2.0, 27.5, &label, CREAM);
+            if busy {
+                set(cr, RED);
+                cr.arc(px + pw - 3.0, 14.0, 4.0, 0.0, std::f64::consts::TAU);
+                let _ = cr.fill();
+            }
+            self.hit(
+                px,
+                12.0,
+                pw,
+                22.0,
+                Hit::Floor(f),
+                tr!("Floor {n}", n = f + 1),
+            );
+        }
+
+        // Reception.
+        let y0 = TOP;
+        let floor_y = y0 + ROOM_H - FLOOR_H;
+        rect(cr, 0.0, y0, LOBBY_W, ROOM_H, CREAM);
+        for (i, c) in [ORANGE, MUSTARD, RED].iter().enumerate() {
+            rect(cr, 0.0, y0 + 18.0 + i as f64 * 9.0, LOBBY_W, 9.0, *c);
+        }
+        rect(cr, 0.0, floor_y, LOBBY_W + BREAK_W, FLOOR_H, WOOD);
+        font(cr, 15.0, true);
+        centered(cr, LOBBY_W / 2.0, y0 + 76.0, tr!("Reception"), INK);
+        // Counter and the hiring sign.
+        fill_rounded(cr, 14.0, floor_y - 70.0, LOBBY_W - 28.0, 70.0, 6.0, MUSTARD);
+        rect(cr, 14.0, floor_y - 70.0, LOBBY_W - 28.0, 8.0, WOOD_LIGHT);
+        let hov = self.hovered(&Hit::Recruit);
+        fill_rounded(
+            cr,
+            18.0,
+            y0 + 110.0,
+            LOBBY_W - 36.0,
+            46.0,
+            10.0,
+            if hov { ORANGE } else { RED },
+        );
+        font(cr, 15.0, true);
+        centered(cr, LOBBY_W / 2.0, y0 + 139.0, tr!("Recruit +"), CREAM);
+        self.hit(
+            18.0,
+            y0 + 110.0,
+            LOBBY_W - 36.0,
+            46.0,
+            Hit::Recruit,
+            tr!("Hire a new employee").to_string(),
+        );
+        font(cr, 11.0, false);
+        for (i, l) in wrap(
+            cr,
+            tr!("Each hire gets an office upstairs."),
+            LOBBY_W - 30.0,
+            3,
+        )
+        .iter()
+        .enumerate()
+        {
+            centered(cr, LOBBY_W / 2.0, y0 + 180.0 + i as f64 * 14.0, l, WOOD);
+        }
+
+        // Break room: those with nothing to do.
+        let bx = LOBBY_W;
+        rect(cr, bx, y0, BREAK_W, floor_y - y0, SAGE);
+        rect(cr, bx, y0, 4.0, floor_y - y0, INK);
+        font(cr, 15.0, true);
+        centered(cr, bx + BREAK_W / 2.0, y0 + 30.0, tr!("Break room"), CREAM);
+        // Coffee machine.
+        fill_rounded(
+            cr,
+            bx + 16.0,
+            floor_y - 120.0,
+            44.0,
+            120.0,
+            6.0,
+            rgb(0x4a3326),
+        );
+        fill_rounded(cr, bx + 22.0, floor_y - 108.0, 32.0, 26.0, 4.0, INK);
+        set(cr, if (t * 1.3).sin() > 0.0 { RED } else { ORANGE });
+        cr.arc(bx + 38.0, floor_y - 70.0, 4.0, 0.0, std::f64::consts::TAU);
+        let _ = cr.fill();
+        rect(cr, bx + 30.0, floor_y - 40.0, 16.0, 14.0, CREAM);
+        // Plant.
+        rect(cr, bx + BREAK_W - 40.0, floor_y - 34.0, 26.0, 34.0, ORANGE);
+        set(cr, rgb(0x5f7a2a));
+        for (dx, dy, r) in [(-4.0, -50.0, 14.0), (8.0, -60.0, 12.0), (14.0, -44.0, 11.0)] {
+            cr.arc(
+                bx + BREAK_W - 27.0 + dx,
+                floor_y + dy,
+                r,
+                0.0,
+                std::f64::consts::TAU,
+            );
+            let _ = cr.fill();
+        }
+        // Sofa, with up to three on it.
+        let sofa_x = bx + 66.0;
+        let sofa_w = BREAK_W - 112.0;
+        let free: Vec<&Person> = people.iter().filter(|p| p.doing == Doing::Free).collect();
+        fill_rounded(cr, sofa_x, floor_y - 74.0, sofa_w, 40.0, 10.0, ORANGE);
+        let seat_y = floor_y - 34.0;
+        for (i, p) in free.iter().take(3).enumerate() {
+            let cx = sofa_x + sofa_w * (i as f64 + 0.5) / 3.0;
+            character(cr, &p.slug, cx, seat_y, 0.62, t, false);
+            let hit = Hit::Person(p.slug.clone());
+            self.hit(
+                cx - 16.0,
+                seat_y - 52.0,
+                32.0,
+                54.0,
+                hit,
+                tr!("{name}: free. Click to talk.", name = p.name.as_str()),
+            );
+        }
+        fill_rounded(
+            cr,
+            sofa_x - 6.0,
+            seat_y - 6.0,
+            sofa_w + 12.0,
+            26.0,
+            8.0,
+            RED,
+        );
+        rect(cr, sofa_x, seat_y + 20.0, 6.0, 12.0, WOOD);
+        rect(cr, sofa_x + sofa_w - 6.0, seat_y + 20.0, 6.0, 12.0, WOOD);
+        if free.len() > 3 {
+            let more = format!("+{}", free.len() - 3);
+            fill_rounded(
+                cr,
+                sofa_x + sofa_w - 18.0,
+                seat_y - 90.0,
+                34.0,
+                22.0,
+                11.0,
+                CREAM,
+            );
+            font(cr, 12.0, true);
+            centered(cr, sofa_x + sofa_w - 1.0, seat_y - 74.0, &more, INK);
+        }
+        if free.is_empty() {
+            font(cr, 11.0, false);
+            centered(
+                cr,
+                bx + BREAK_W / 2.0,
+                y0 + 52.0,
+                tr!("Everyone is at work"),
+                CREAM,
+            );
+        }
+
+        // The floor's offices.
+        let first = floor * PER_FLOOR;
+        let last_floor = floor + 1 == floors;
+        for i in 0..PER_FLOOR {
+            let x = LOBBY_W + BREAK_W + i as f64 * OFFICE_W;
+            match people.get(first + i) {
+                Some(p) => self.office(cr, x, y0, first + i, p, t),
+                None => self.empty_office(cr, x, y0, last_floor),
+            }
+        }
+
+        // Elevator.
+        let lx = W - LIFT_W;
+        rect(cr, lx, y0, LIFT_W, ROOM_H, rgb(0x4a3326));
+        fill_rounded(
+            cr,
+            lx + 10.0,
+            y0 + 70.0,
+            LIFT_W - 20.0,
+            floor_y - y0 - 70.0,
+            4.0,
+            rgb(0x8a6a4a),
+        );
+        rect(
+            cr,
+            lx + LIFT_W / 2.0 - 1.0,
+            y0 + 70.0,
+            2.0,
+            floor_y - y0 - 70.0,
+            INK,
+        );
+        fill_rounded(cr, lx + 14.0, y0 + 14.0, LIFT_W - 28.0, 26.0, 6.0, INK);
+        font(cr, 15.0, true);
+        centered(
+            cr,
+            lx + LIFT_W / 2.0,
+            y0 + 33.0,
+            &(floor + 1).to_string(),
+            MUSTARD,
+        );
+        rect(cr, lx, floor_y, LIFT_W, FLOOR_H, WOOD);
+        for (up, yy) in [(true, y0 + 160.0), (false, y0 + 220.0)] {
+            let target = if up {
+                (floor + 1 < floors).then_some(floor + 1)
+            } else {
+                floor.checked_sub(1)
+            };
+            let cx = lx + LIFT_W / 2.0;
+            let on = target.is_some();
+            let hov = target.is_some_and(|f| self.hovered(&Hit::Floor(f)));
+            set(cr, INK);
+            cr.arc(cx, yy, 20.0, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+            set(
+                cr,
+                match (on, hov) {
+                    (false, _) => WOOD_LIGHT,
+                    (true, true) => MUSTARD,
+                    (true, false) => ORANGE,
+                },
+            );
+            let d = if up { -1.0 } else { 1.0 };
+            cr.move_to(cx - 9.0, yy - 4.0 * d);
+            cr.line_to(cx, yy + 6.0 * d);
+            cr.line_to(cx + 9.0, yy - 4.0 * d);
+            cr.close_path();
+            let _ = cr.fill();
+            if let Some(f) = target {
+                self.hit(
+                    cx - 22.0,
+                    yy - 22.0,
+                    44.0,
+                    44.0,
+                    Hit::Floor(f),
+                    if up {
+                        tr!("Up to floor {n}", n = f + 1)
+                    } else {
+                        tr!("Down to floor {n}", n = f + 1)
+                    },
+                );
+            }
+        }
+    }
+
+    fn office(&self, cr: &Context, x: f64, y0: f64, index: usize, p: &Person, t: f64) {
+        let wall = WALLS[index % WALLS.len()];
+        let floor_y = y0 + ROOM_H - FLOOR_H;
+        rect(cr, x, y0, OFFICE_W, ROOM_H, wall);
+        rect(cr, x, y0, 4.0, ROOM_H, INK);
+        rect(cr, x, y0 + 8.0, OFFICE_W, 6.0, CREAM);
+        rect(cr, x, floor_y, OFFICE_W, FLOOR_H, WOOD);
+        for k in 0..6 {
+            rect(
+                cr,
+                x + 8.0 + k as f64 * 48.0,
+                floor_y + 10.0,
+                30.0,
+                3.0,
+                WOOD_LIGHT,
+            );
+        }
+
+        // Name plate.
+        let plate = Hit::Plate(p.slug.clone());
+        let hov = self.hovered(&plate);
+        fill_rounded(
+            cr,
+            x + 16.0,
+            y0 + 24.0,
+            150.0,
+            48.0,
+            6.0,
+            if hov { CREAM } else { INK },
+        );
+        font(cr, 16.0, true);
+        let name = fit(cr, &p.name, 132.0);
+        text(
+            cr,
+            x + 26.0,
+            y0 + 45.0,
+            &name,
+            if hov { INK } else { CREAM },
+        );
+        font(cr, 11.0, false);
+        let role = fit(cr, &p.role, 132.0);
+        text(
+            cr,
+            x + 26.0,
+            y0 + 62.0,
+            &role,
+            if hov { WOOD } else { MUSTARD },
+        );
+        self.hit(
+            x + 16.0,
+            y0 + 24.0,
+            150.0,
+            48.0,
+            plate,
+            tr!(
+                "{name}'s profile, folder and settings",
+                name = p.name.as_str()
+            ),
+        );
+
+        // Mission board.
+        let board = Hit::Board(p.slug.clone());
+        let bx = x + 178.0;
+        let hov = self.hovered(&board);
+        fill_rounded(cr, bx, y0 + 24.0, 96.0, 118.0, 4.0, WOOD_LIGHT);
+        fill_rounded(
+            cr,
+            bx + 5.0,
+            y0 + 29.0,
+            86.0,
+            108.0,
+            3.0,
+            if hov { rgb(0xe2bf8e) } else { rgb(0xc49a6c) },
+        );
+        match &p.mission {
+            Some(m) => {
+                fill_rounded(cr, bx + 12.0, y0 + 38.0, 72.0, 88.0, 2.0, CREAM);
+                set(cr, RED);
+                cr.arc(bx + 48.0, y0 + 40.0, 3.5, 0.0, std::f64::consts::TAU);
+                let _ = cr.fill();
+                font(cr, 10.0, false);
+                for (i, l) in wrap(cr, m, 64.0, 6).iter().enumerate() {
+                    text(cr, bx + 16.0, y0 + 58.0 + i as f64 * 12.0, l, INK);
+                }
+            }
+            None => {
+                font(cr, 10.0, false);
+                for (i, l) in wrap(cr, tr!("No mission. Click to give one."), 76.0, 4)
+                    .iter()
+                    .enumerate()
+                {
+                    centered(cr, bx + 48.0, y0 + 70.0 + i as f64 * 13.0, l, INK);
+                }
+            }
+        }
+        self.hit(
+            bx,
+            y0 + 24.0,
+            96.0,
+            118.0,
+            board,
+            tr!("Missions: give one, continue or close it").to_string(),
+        );
+
+        // The employee, behind the desk (unless in the break room).
+        let desk_y = floor_y - 78.0;
+        let cx = x + OFFICE_W / 2.0 - 6.0;
+        if p.doing != Doing::Free {
+            character(
+                cr,
+                &p.slug,
+                cx,
+                desk_y + 6.0,
+                1.0,
+                t,
+                p.doing == Doing::Working,
+            );
+            let me = Hit::Person(p.slug.clone());
+            self.hit(
+                cx - 26.0,
+                desk_y - 80.0,
+                52.0,
+                84.0,
+                me,
+                tr!("Talk to {name}", name = p.name.as_str()),
+            );
+            match p.doing {
+                Doing::Waiting => bubble(cr, cx + 26.0, desk_y - 74.0, "?", RED, t),
+                Doing::Done => bubble(cr, cx + 26.0, desk_y - 74.0, "!", TEAL, t),
+                _ => {}
+            }
+        } else {
+            set(cr, INK);
+            font(cr, 11.0, false);
+            centered(cr, cx, desk_y - 20.0, tr!("on a break"), INK);
+        }
+
+        // Interns (sub-agents) at the side table, on the left.
+        if !p.interns.is_empty() {
+            let tx = x + 14.0;
+            let ty = desk_y - 92.0;
+            fill_rounded(cr, tx, ty, 98.0, 8.0, 3.0, WOOD_LIGHT);
+            rect(cr, tx + 6.0, ty + 8.0, 5.0, 26.0, WOOD_LIGHT);
+            rect(cr, tx + 87.0, ty + 8.0, 5.0, 26.0, WOOD_LIGHT);
+            for (k, what) in p.interns.iter().take(3).enumerate() {
+                let ix = tx + 18.0 + k as f64 * 31.0;
+                let id = format!("{}#{k}", p.slug);
+                character_in(cr, &id, &p.slug, ix, ty + 2.0, 0.5, t + k as f64, true);
+                // Badge.
+                rect(cr, ix - 5.0, ty - 15.0, 10.0, 6.0, MUSTARD);
+                self.hit(
+                    ix - 12.0,
+                    ty - 46.0,
+                    24.0,
+                    48.0,
+                    Hit::Person(p.slug.clone()),
+                    tr!(
+                        "{name}'s intern (a sub-agent): {what}",
+                        name = p.name.as_str(),
+                        what = what.as_str()
+                    ),
+                );
+            }
+            if p.interns.len() > 3 {
+                let more = format!("+{}", p.interns.len() - 3);
+                fill_rounded(cr, tx + 70.0, ty - 64.0, 30.0, 18.0, 9.0, CREAM);
+                font(cr, 11.0, true);
+                centered(cr, tx + 85.0, ty - 51.0, &more, INK);
+            }
+            font(cr, 10.0, true);
+            text(
+                cr,
+                tx,
+                ty + 46.0,
+                &tr!("{n} intern(s)", n = p.interns.len()),
+                INK,
+            );
+        }
+
+        // Desk.
+        fill_rounded(cr, x + 22.0, desk_y, OFFICE_W - 44.0, 18.0, 4.0, WOOD_LIGHT);
+        rect(
+            cr,
+            x + 34.0,
+            desk_y + 18.0,
+            12.0,
+            floor_y - desk_y - 18.0,
+            WOOD_LIGHT,
+        );
+        rect(
+            cr,
+            x + OFFICE_W - 46.0,
+            desk_y + 18.0,
+            12.0,
+            floor_y - desk_y - 18.0,
+            WOOD_LIGHT,
+        );
+        rect(cr, x + 22.0, desk_y + 18.0, OFFICE_W - 44.0, 4.0, WOOD);
+
+        // Screen (the CLI).
+        let screen = Hit::Screen(p.slug.clone());
+        let sx = x + OFFICE_W - 112.0;
+        let hov = self.hovered(&screen);
+        fill_rounded(
+            cr,
+            sx,
+            desk_y - 52.0,
+            70.0,
+            48.0,
+            5.0,
+            if hov { MUSTARD } else { CREAM },
+        );
+        let glow = match p.doing {
+            Doing::Working => TEAL,
+            Doing::Waiting => {
+                if (t * 2.5).sin() > 0.0 {
+                    RED
+                } else {
+                    ORANGE
+                }
+            }
+            Doing::Done => SAGE,
+            Doing::Free => INK,
+        };
+        fill_rounded(cr, sx + 6.0, desk_y - 46.0, 58.0, 34.0, 3.0, glow);
+        if p.doing == Doing::Working {
+            set(cr, CREAM);
+            for k in 0..3 {
+                let len = 18.0 + ((t * 3.0 + k as f64).sin() + 1.0) * 12.0;
+                rect(
+                    cr,
+                    sx + 11.0,
+                    desk_y - 40.0 + k as f64 * 9.0,
+                    len,
+                    3.0,
+                    CREAM,
+                );
+            }
+        }
+        rect(cr, sx + 30.0, desk_y - 4.0, 10.0, 4.0, CREAM);
+        self.hit(
+            sx,
+            desk_y - 52.0,
+            70.0,
+            52.0,
+            screen,
+            tr!("{name}'s screen: the CLI, live", name = p.name.as_str()),
+        );
+
+        // Pile of reports.
+        let reports = Hit::Reports(p.slug.clone());
+        let fx = x + 36.0;
+        let hov = self.hovered(&reports);
+        let n = (p.unread + 2).min(6);
+        for k in 0..n {
+            let dx = if k % 2 == 0 { 0.0 } else { 3.0 };
+            rect(
+                cr,
+                fx + dx,
+                desk_y - 6.0 - k as f64 * 5.0,
+                52.0,
+                5.0,
+                if hov {
+                    MUSTARD
+                } else if k % 2 == 0 {
+                    CREAM
+                } else {
+                    rgb(0xe6d0a8)
+                },
+            );
+            rect(
+                cr,
+                fx + dx,
+                desk_y - 6.0 - k as f64 * 5.0,
+                52.0,
+                1.0,
+                WOOD_LIGHT,
+            );
+        }
+        if p.unread > 0 {
+            set(cr, RED);
+            let by = desk_y - 12.0 - n as f64 * 5.0;
+            cr.arc(fx + 50.0, by, 10.0, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+            font(cr, 11.0, true);
+            centered(cr, fx + 50.0, by + 4.0, &p.unread.to_string(), CREAM);
+        }
+        self.hit(
+            fx - 2.0,
+            desk_y - 14.0 - n as f64 * 5.0,
+            64.0,
+            16.0 + n as f64 * 5.0,
+            reports,
+            if p.unread > 0 {
+                tr!("{n} unread report(s)", n = p.unread)
+            } else {
+                tr!("Reports").to_string()
+            },
+        );
+    }
+
+    fn empty_office(&self, cr: &Context, x: f64, y0: f64, recruit: bool) {
+        let floor_y = y0 + ROOM_H - FLOOR_H;
+        rect(cr, x, y0, OFFICE_W, ROOM_H, rgb(0x6e5038));
+        rect(cr, x, y0, 4.0, ROOM_H, INK);
+        rect(cr, x, floor_y, OFFICE_W, FLOOR_H, WOOD);
+        font(cr, 15.0, true);
+        centered(
+            cr,
+            x + OFFICE_W / 2.0,
+            y0 + 120.0,
+            tr!("Free office"),
+            CREAM,
+        );
+        if recruit {
+            let hov = self.hovered(&Hit::Recruit);
+            let bx = x + OFFICE_W / 2.0 - 70.0;
+            fill_rounded(
+                cr,
+                bx,
+                y0 + 150.0,
+                140.0,
+                40.0,
+                20.0,
+                if hov { ORANGE } else { RED },
+            );
+            font(cr, 14.0, true);
+            centered(cr, x + OFFICE_W / 2.0, y0 + 175.0, tr!("Recruit +"), CREAM);
+            self.hit(
+                bx,
+                y0 + 150.0,
+                140.0,
+                40.0,
+                Hit::Recruit,
+                tr!("Hire a new employee").to_string(),
+            );
+        }
+    }
+}

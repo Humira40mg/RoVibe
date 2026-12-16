@@ -20,6 +20,7 @@ pub mod games;
 pub mod gdd;
 pub mod i18n;
 pub mod instrument;
+pub mod interns;
 pub mod journal;
 pub mod langsetup;
 pub mod live;
