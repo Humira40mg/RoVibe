@@ -497,6 +497,32 @@ pub struct LockSettings {
     /// Refuse Studio tool calls (Claude Code agents started by RoVibe) from an agent that does not hold
     /// the studio lock.
     pub studio_enforce: bool,
+    /// How many may hold the studio lock at once, each with its own Studio (1: Studio is shared in turn).
+    pub studio_holders: u32,
+    /// How many may hold the gpu lock at once (1: one GPU-heavy job at a time).
+    pub gpu_holders: u32,
+}
+
+/// The most holders a lock can be set to (the window's spin buttons stop there too).
+pub const MAX_LOCK_HOLDERS: u32 = 8;
+
+impl LockSettings {
+    /// How many may hold `res` at once (1 to [`MAX_LOCK_HOLDERS`], whatever the file says).
+    pub fn holders(&self, res: crate::locks::Resource) -> usize {
+        let n = match res {
+            crate::locks::Resource::Studio => self.studio_holders,
+            crate::locks::Resource::Gpu => self.gpu_holders,
+        };
+        n.clamp(1, MAX_LOCK_HOLDERS) as usize
+    }
+
+    pub fn set_holders(&mut self, res: crate::locks::Resource, n: u32) {
+        let n = n.clamp(1, MAX_LOCK_HOLDERS);
+        match res {
+            crate::locks::Resource::Studio => self.studio_holders = n,
+            crate::locks::Resource::Gpu => self.gpu_holders = n,
+        }
+    }
 }
 
 impl Default for LockSettings {
@@ -507,6 +533,8 @@ impl Default for LockSettings {
             studio_grace_s: 15,
             studio_idle_min: 5,
             studio_enforce: true,
+            studio_holders: 1,
+            gpu_holders: 1,
         }
     }
 }

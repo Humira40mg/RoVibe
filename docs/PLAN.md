@@ -348,6 +348,9 @@ from the UI or with `--i-am-human` on a TTY). Rules:
 - Expiry of `studio`: `save_place` attempt (10 s timeout) → `SIGTERM` to the Studio process tree → `SIGKILL`
   after 15 s. Expiry of `gpu`: `rovibe gateway free-vram` (§6.4).
 - Every transition is written to `journal` and shown in the status bar.
+- Several holders (added 2026-12-16): `[locks] studio_holders` / `gpu_holders` (default 1, up to 8, set in the window
+  or `rovibe lock holders`). One `lock` row per holder; each studio holder has its own Studio window and session
+  (`studio_session.owner_*`), and two never open the same world (docs/STUDIO.md).
 
 ### 6.2 `studio switch`
 

@@ -711,6 +711,8 @@ impl RovibeServer {
     #[tool(
         description = "Take the `studio` or `gpu` lock. Answers outcome acquired / already_held / queued (with your position). \
 Set wait_seconds to wait in the queue. Take `studio` before any Studio MCP call; renew it while you work, release it when done. \
+The user may let several hold a lock at once: each `studio` holder then works in its own Studio window, through the studio_id \
+that studio_switch gives it. \
 An agent's `studio` lock is also released (work saved, Studio left open) after a few minutes without a Studio call \
 (`idle_s` in the answer), so other agents are not blocked: take it again before your next Studio call."
     )]
@@ -756,15 +758,21 @@ An agent's `studio` lock is also released (work saved, Studio left open) after a
     ) -> Result<String, String> {
         let resource: Resource = a.resource.parse().map_err(err)?;
         let label = holder().label;
-        let r = ops::release(&self.ctx, resource, Some(ProcId::current()), &label)
-            .await
-            .map_err(err)?;
+        let r = ops::release(
+            &self.ctx,
+            resource,
+            locks::Release::Mine(ProcId::current()),
+            &label,
+        )
+        .await
+        .map_err(err)?;
         to_text(&r)
     }
 
     #[tool(
-        description = "Who holds the studio and gpu locks, until when, and who is waiting; and what Studio shows now \
-(studio_open: game, kind world|scratch|cloud, studio_id: use this id, it changes when Studio restarts)."
+        description = "Who holds the studio and gpu locks, until when, and who is waiting; how many may hold each at once \
+(holders_allowed); and what your Studio shows now (studio_open: game, kind world|scratch|cloud, studio_id: use this id, \
+it changes when Studio restarts)."
     )]
     async fn lock_status(&self) -> Result<String, String> {
         ops::reap(&self.ctx).await.map_err(err)?;
@@ -774,21 +782,31 @@ An agent's `studio` lock is also released (work saved, Studio left open) after a
             .map_err(|_| "internal lock poisoned".to_string())?;
         let mut v = serde_json::to_value(locks::status(&ctx.db).map_err(err)?)
             .map_err(|e| e.to_string())?;
-        // What Studio shows now, as RoVibe opened it (its studio_id changes when Studio restarts).
-        let open: Option<(Option<String>, String, String)> = ctx
-            .db
-            .query_row(
-                "SELECT g.slug, s.kind, s.studio_id FROM studio_session s LEFT JOIN game g ON g.id = s.game_id
-                 WHERE s.closed_at IS NULL ORDER BY s.id DESC LIMIT 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .ok();
-        if let (Some(obj), Some((game, kind, studio_id))) = (v.as_object_mut(), open) {
+        // What Studio shows now for the caller (its own place when it holds a studio lock; else the
+        // newest), as RoVibe opened it (its studio_id changes when Studio restarts).
+        let me = ProcId::current();
+        let mine = locks::held(&ctx.db, Resource::Studio, me)
+            .map_err(err)?
+            .map(|_| me);
+        let open = locks::open_session(&ctx.db, mine).map_err(err)?;
+        if let Some(obj) = v.as_object_mut() {
             obj.insert(
-                "studio_open".into(),
-                serde_json::json!({ "game": game, "kind": kind, "studio_id": studio_id }),
+                "holders_allowed".into(),
+                serde_json::json!({
+                    "studio": ctx.lock_holders(Resource::Studio),
+                    "gpu": ctx.lock_holders(Resource::Gpu),
+                }),
             );
+            if let Some(o) = open {
+                let game: Option<String> = o
+                    .game_id
+                    .and_then(|id| games::get(&ctx.db, &id.to_string()).ok())
+                    .map(|g| g.slug);
+                obj.insert(
+                    "studio_open".into(),
+                    serde_json::json!({ "game": game, "kind": o.kind, "studio_id": o.studio_id }),
+                );
+            }
         }
         to_text(&v)
     }
@@ -798,7 +816,9 @@ An agent's `studio` lock is also released (work saved, Studio left open) after a
 target: world (the game's world file, default: where all work on the place is done), scratch (a throwaway copy for \
 tests) or cloud (the place on Roblox: only for Open Cloud calls such as asset uploads and badges, and play tests; \
 RoVibe refuses changes there and never saves it, since every upload is built from the world). \
-Whatever was open is saved first (never published) and closed; if it cannot be saved, nothing is closed and you get an error to relay."
+Whatever you had open is saved first (never published) and closed; if it cannot be saved, nothing is closed and you get an error to relay. \
+When others hold Studio too, their places are left alone: yours opens in another Studio window, and a world (or cloud place) \
+another holder has open is refused: use a scratch copy or wait."
     )]
     async fn studio_switch(
         &self,
@@ -1303,13 +1323,15 @@ version number."
                 .ok_or("give a game (slug): this session was not started for one")?;
             let g = games::get(&ctx.db, &game).map_err(err)?;
             // The studio lock: nobody else is changing the world while it is read.
-            match locks::get(&ctx.db, Resource::Studio).map_err(err)? {
-                Some(l) if l.owner() == ProcId::current() => {}
-                Some(l) => {
+            let mine = locks::held(&ctx.db, Resource::Studio, ProcId::current()).map_err(err)?;
+            let others = locks::holders(&ctx.db, Resource::Studio).map_err(err)?;
+            match mine {
+                Some(_) => {}
+                None if !others.is_empty() => {
                     return Err(format!(
-                        "{} holds the studio lock: the world may have unsaved work. Wait for it with \
+                        "{} holds the studio lock: the world may have unsaved work. Wait for a place with \
                          lock_acquire studio, then publish_saved again",
-                        l.holder_label
+                        locks::labels(&others)
                     ));
                 }
                 None => {

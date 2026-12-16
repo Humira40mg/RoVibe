@@ -128,7 +128,7 @@ fn locks_from_the_command_line() {
     let (ok, _, err) = rovibe(h, &["lock", "acquire", "studio", "--owner-pid", &pb]);
     assert!(!ok && err.contains("held by agent:boat-ui"), "{err}");
     let (ok, _, err) = rovibe(h, &["lock", "release", "studio", "--owner-pid", &pb]);
-    assert!(!ok && err.contains("only its holder"), "{err}");
+    assert!(!ok && err.contains("only a holder"), "{err}");
 
     // b waits in the queue while a dies: b gets the lock within its wait.
     let waiter = Command::new(env!("CARGO_BIN_EXE_rovibe"))
@@ -164,6 +164,23 @@ fn locks_from_the_command_line() {
     // `break` is for people at a terminal: refused here (stdin is not a TTY).
     let (ok, _, err) = rovibe(h, &["lock", "break", "studio", "--i-am-human"]);
     assert!(!ok && err.contains("for people"), "{err}");
+
+    // Two at once: a third process gets a place next to b, and the status shows both.
+    assert_eq!(json(h, &["lock", "holders", "studio"])["holders"], 1);
+    assert_eq!(json(h, &["lock", "holders", "studio", "2"])["holders"], 2);
+    let (ok, _, err) = rovibe(h, &["lock", "holders", "gpu", "9"]);
+    assert!(!ok && err.contains("between 1 and 8"), "{err}");
+    let mut c = Command::new("sleep").arg("60").spawn().unwrap();
+    let pc = c.id().to_string();
+    let r = json(h, &["lock", "acquire", "studio", "--owner-pid", &pc]);
+    assert_eq!(r["outcome"], "acquired", "{r}");
+    let s = json(h, &["lock", "status"]);
+    assert_eq!(s["locks"].as_array().unwrap().len(), 2, "{s}");
+    assert_eq!(s["holders_allowed"]["studio"], 2, "{s}");
+    let r = json(h, &["lock", "release", "studio", "--owner-pid", &pc]);
+    assert_eq!(r["lock"]["owner_pid"].as_u64(), Some(c.id() as u64), "{r}");
+    c.kill().unwrap();
+    c.wait().unwrap();
 
     b.kill().unwrap();
     b.wait().unwrap();

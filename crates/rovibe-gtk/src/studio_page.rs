@@ -1,7 +1,8 @@
-//! "Studio & locks" page: who holds Studio and the GPU, the queue, opening the selected game in Studio,
-//! and the recent lock/Studio events. Actions that talk to Studio run the `rovibe` command in the
+//! "Studio & locks" page: who holds Studio and the GPU, how many may hold each at once, the queue,
+//! opening the selected game in Studio, and the recent lock/Studio events. Actions that talk to Studio run the `rovibe` command in the
 //! background (the window never links the MCP client), so the UI never blocks.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -15,14 +16,20 @@ use rovibe_core::{Ctx, games, journal};
 pub enum StudioAction {
     Take(Resource),
     Release(Resource),
-    Break(Resource),
+    /// Free another holder's lock: the lock as shown (its owner and label).
+    Break(Box<locks::Lock>),
     Open(&'static str),
+    /// How many may hold the resource at once.
+    SetHolders(Resource, u32),
 }
 
 pub struct StudioPage {
     pub root: gtk::Widget,
     on: Rc<dyn Fn(StudioAction)>,
     locks: gtk::ListBox,
+    /// "At once" spin rows (Studio, GPU), kept across refreshes; `quiet` while refresh sets them.
+    at_once: [adw::SpinRow; 2],
+    quiet: Rc<Cell<bool>>,
     queue: gtk::ListBox,
     open_title: gtk::Label,
     open_buttons: gtk::Box,
@@ -81,6 +88,23 @@ impl StudioPage {
         let locks = boxed();
         content.append(&heading(tr!("Locks")));
         content.append(&locks);
+
+        content.append(&heading(tr!("How many at once")));
+        let at_once_box = boxed();
+        let quiet = Rc::new(Cell::new(false));
+        let at_once = [Resource::Studio, Resource::Gpu].map(|res| {
+            let row = holders_row(res, 1);
+            let on = on.clone();
+            let quiet = quiet.clone();
+            row.connect_value_notify(move |r| {
+                if !quiet.get() {
+                    on(StudioAction::SetHolders(res, r.value() as u32));
+                }
+            });
+            at_once_box.append(&row);
+            row
+        });
+        content.append(&at_once_box);
 
         let queue = boxed();
         content.append(&heading(tr!("Waiting")));
@@ -143,6 +167,8 @@ impl StudioPage {
             root: scroll.upcast(),
             on,
             locks,
+            at_once,
+            quiet,
             queue,
             open_title,
             open_buttons,
@@ -166,20 +192,32 @@ impl StudioPage {
         let Ok(st) = locks::status(&ctx.db) else {
             return;
         };
+        let allowed = Resource::ALL.map(|r| ctx.lock_holders(r));
+        self.quiet.set(true);
+        for (row, n) in self.at_once.iter().zip(allowed) {
+            if row.value() as usize != n {
+                row.set_value(n as f64);
+            }
+        }
+        self.quiet.set(false);
         let game_name = |id: Option<i64>| -> Option<String> {
             id.and_then(|i| games::get(&ctx.db, &i.to_string()).ok())
                 .map(|g| g.name)
         };
 
         clear(&self.locks);
-        for res in Resource::ALL {
-            let row = adw::ActionRow::new();
-            row.set_title(match res {
+        for (res, n) in Resource::ALL.into_iter().zip(allowed) {
+            let title = match res {
                 Resource::Studio => tr!("Roblox Studio"),
                 Resource::Gpu => "GPU",
-            });
-            match st.locks.iter().find(|l| l.resource == res) {
-                Some(l) => {
+            };
+            let held: Vec<&locks::Lock> = st.locks.iter().filter(|l| l.resource == res).collect();
+            let i_hold = held.iter().any(|l| l.owner_pid == me);
+            let full = held.len() >= n && n > 1;
+            for (i, l) in held.iter().enumerate() {
+                let row = adw::ActionRow::new();
+                row.set_title(title);
+                {
                     let mine = l.owner_pid == me;
                     let game = game_name(l.game_id)
                         .map(|g| format!(" · {g}"))
@@ -189,7 +227,7 @@ impl StudioPage {
                         .filter(|d| *d < l.expires_at)
                         .map(|d| tr!(", freed at {v1} if Studio stays unused", v1 = clock(d)))
                         .unwrap_or_default();
-                    row.set_subtitle(&tr!(
+                    let mut sub = tr!(
                         "{holder_label}{v2}{game} · {v3} (until {v4}, hard cap {v5}{idle})",
                         holder_label = l.holder_label,
                         v2 = if mine { tr!(" (this window)") } else { "" },
@@ -198,7 +236,11 @@ impl StudioPage {
                         v4 = clock(l.expires_at),
                         v5 = clock(l.max_until),
                         idle
-                    ));
+                    );
+                    if full && i + 1 == held.len() {
+                        sub = format!("{sub}\n{}", tr!("all {n} places taken", n));
+                    }
+                    row.set_subtitle(&sub);
                     if mine {
                         row.add_suffix(&self.button(
                             tr!("Release"),
@@ -208,17 +250,25 @@ impl StudioPage {
                     } else {
                         row.add_suffix(&self.button(
                             tr!("Break"),
-                            StudioAction::Break(res),
+                            StudioAction::Break(Box::new((*l).clone())),
                             Some("destructive-action"),
                         ));
                     }
                 }
-                None => {
-                    row.set_subtitle(tr!("free"));
-                    row.add_suffix(&self.button(tr!("Take"), StudioAction::Take(res), None));
-                }
+                self.locks.append(&row);
             }
-            self.locks.append(&row);
+            // A free place: one row to take it (one is enough: the window holds at most one).
+            if held.len() < n && !i_hold {
+                let row = adw::ActionRow::new();
+                row.set_title(title);
+                row.set_subtitle(&if n > 1 {
+                    tr!("free · {v1} of {n} places taken", v1 = held.len(), n)
+                } else {
+                    tr!("free").to_string()
+                });
+                row.add_suffix(&self.button(tr!("Take"), StudioAction::Take(res), None));
+                self.locks.append(&row);
+            }
         }
 
         clear(&self.queue);
@@ -280,6 +330,35 @@ impl StudioPage {
             self.recent.append(&r);
         }
     }
+}
+
+/// A spin row for how many may hold `res` at once (also in Settings).
+pub fn holders_row(res: Resource, value: usize) -> adw::SpinRow {
+    let (title, subtitle) = match res {
+        Resource::Studio => (
+            tr!("Studios open at once"),
+            tr!("Agents holding the studio lock at the same time, each in its own Studio window"),
+        ),
+        Resource::Gpu => (
+            tr!("GPU jobs at once"),
+            tr!(
+                "Holders of the GPU lock at the same time (music, voices, 3D…): raise it only if your GPU has the memory"
+            ),
+        ),
+    };
+    adw::SpinRow::builder()
+        .title(title)
+        .subtitle(subtitle)
+        .adjustment(&gtk::Adjustment::new(
+            value as f64,
+            1.0,
+            f64::from(rovibe_core::config::MAX_LOCK_HOLDERS),
+            1.0,
+            1.0,
+            0.0,
+        ))
+        .numeric(true)
+        .build()
 }
 
 /// The `rovibe` command next to this executable, else on PATH.

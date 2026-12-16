@@ -483,8 +483,14 @@ pub fn busy(
             Ok(format!("{} (working)", r.get::<_, String>(0)?))
         })?
         .collect::<Result<_, _>>()?;
-    if let Some(l) = crate::locks::get(conn, crate::locks::Resource::Studio)? {
-        if l.game_id == Some(game_id)
+    let sessions = crate::locks::open_sessions(conn)?;
+    for l in crate::locks::holders(conn, crate::locks::Resource::Studio)? {
+        // Its lock names the game, or its Studio has the game open.
+        let on_game = l.game_id == Some(game_id)
+            || sessions
+                .iter()
+                .any(|s| s.owner == Some(l.owner()) && s.game_id == Some(game_id));
+        if on_game
             && l.deadline() > crate::util::now()
             && (except.is_none() || l.holder_agent != except)
             && Some(l.holder_label.as_str()) != except_holder

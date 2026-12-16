@@ -3,7 +3,8 @@
 ## Why locks
 
 One Roblox Studio and one GPU are shared by several agents. Two agents driving Studio at once overwrite each
-other; two GPU-heavy generations at once run out of VRAM. RoVibe gives each resource to one holder at a time.
+other; two GPU-heavy generations at once run out of VRAM. RoVibe gives each resource to one holder at a time, or to
+as many as you allow (see [Several holders at once](#several-holders-at-once)).
 
 | | `studio` | `gpu` |
 | --- | --- | --- |
@@ -39,7 +40,31 @@ place (the agent must `studio_switch` back). `lock_status` gives what Studio sho
 [locks]
 studio_idle_min = 5
 studio_enforce = true
+studio_holders = 1   # how many hold the studio lock at once, each with its own Studio window (1 to 8)
+gpu_holders = 1      # how many hold the gpu lock at once
 ```
+
+### Several holders at once
+
+By default one agent at a time holds `studio`, and one `gpu`. Raise `studio_holders` (or `gpu_holders`) to let
+several work at once: on the Studio & locks page (*How many at once*), in Settings (*Locks*), or with
+`rovibe lock holders studio 2`. The queue stays FIFO: when a place frees up, the first in line takes it; raising
+the number lets the waiters in at their next try. Lowering it takes nothing from the current holders: newcomers wait
+until fewer hold it than allowed. Agents already running read the number again at each `lock_acquire`.
+
+With several studio holders, each one works in **its own Studio window**:
+
+- `studio_switch` leaves the other holders' places alone: it saves and leaves only the caller's own place, and opens
+  the new one in another Studio window (Studio is never closed while others hold it).
+- Two Studios never open the same world (or the same cloud place): the second holder is refused and told to use a
+  scratch copy or wait. Their saves would overwrite each other.
+- A Studio call that names another holder's `studio_id` is refused (Claude Code agents), like a call without the lock.
+- A release, an idle release or an expiry saves and backs up only that holder's place; an expiry closes Studio only
+  when nobody else holds it.
+- `publish_saved` still refuses while another holder works on the same game.
+
+A place an agent left stays open in its window (saved) until Studio is closed, and is reused if someone opens the
+same world again. `lock_status` gives `holders_allowed` and the caller's own `studio_open`.
 
 **Studio is never closed with unsaved work**: if a save needs the user, the lock is freed but Studio stays open,
 and the journal says why.
@@ -50,6 +75,8 @@ rovibe lock acquire studio --game boat-game --ttl 20m --wait 10m
 rovibe lock renew studio --ttl 20m
 rovibe lock release studio
 rovibe lock break studio --i-am-human      # you only, in a terminal (or the Break button in the window)
+rovibe lock break studio --holder agent:boat-ui --i-am-human   # one of several holders
+rovibe lock holders studio 2               # let two hold Studio at once (no number: print it)
 ```
 
 A `rovibe lock …` command run by an agent belongs to that agent's Claude Code session (its nearest `claude`
