@@ -439,7 +439,7 @@ fn compute(
         Metric::Players | Metric::Playtime | Metric::Sessions | Metric::Session => {
             let cte = sessions_cte();
             let mut q = conn.prepare(&format!(
-                "{cte} SELECT user_id, start, fin, (end IS NOT NULL OR fin < ?2) FROM ss WHERE start < ?5 AND fin > ?4"
+                "{cte} SELECT user_id, start, fin, over FROM ss WHERE start < ?5 AND fin > ?4"
             ))?;
             let rows = q.query_map(params![game_id, now, SERVER_FRESH_S, from, to], |r| {
                 Ok((
@@ -527,8 +527,7 @@ fn compute(
             let mut q = conn.prepare(&format!(
                 "{cte} SELECT p.first_seen, ss.fin - ss.start
                  FROM live_player p JOIN ss ON ss.user_id = p.user_id AND ss.start = p.first_seen
-                 WHERE p.game_id = ?1 AND p.first_seen >= ?4 AND p.first_seen < ?5
-                   AND (ss.end IS NOT NULL OR ss.fin < ?2)"
+                 WHERE p.game_id = ?1 AND p.first_seen >= ?4 AND p.first_seen < ?5 AND ss.over"
             ))?;
             let rows = q.query_map(params![game_id, now, SERVER_FRESH_S, from, to], |r| {
                 Ok((r.get::<_, f64>(0)?, r.get::<_, f64>(1)?))

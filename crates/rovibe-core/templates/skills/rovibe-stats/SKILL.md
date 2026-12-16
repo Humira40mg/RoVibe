@@ -19,6 +19,11 @@ retention from them, in real time. Roblox also records retention, playtime, dail
 revenue and traffic sources. Never log any of these again, and never call `Live` directly from game
 code: go through `Stats`.
 
+A player teleported to another server or place of the game (lobby → match) stays in the same session:
+RoVibe joins their stays, so nothing is needed for teleports. But every place the game sends players to
+must run `Live` (the same code, or `rovibe stats instrument` in that place's code): a place without it
+loses those players, and RoVibe lists it on the Stats page.
+
 ## What to measure
 
 1. **Onboarding funnel** (one per game): the first things a new player does, in order, in

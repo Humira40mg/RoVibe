@@ -42,7 +42,7 @@ rovibe stats instrument --print --language luau   # just print the files, to add
 - A memory note **`<game>/Stats instrumentation`** lists what is measured and where; agents keep it up to date.
 
 `Stats` and `StatsAuto` are written once and never overwritten (agents edit `Stats`). `Live`, `LiveAuto` and
-`Feedback` are RoVibe's: when RoVibe ships a newer `Live` (a higher `VERSION`, now 2), the window rewrites the three
+`Feedback` are RoVibe's: when RoVibe ships a newer `Live` (a higher `VERSION`, now 3), the window rewrites the three
 in every game's code folder when it starts (`stats.update_live_module`), and adds `Feedback` to games that predate
 it. Running `instrument` again does the same for one game, restores missing files and refreshes the skill. In the
 window: Stats page › **Add Stats module** (**Stats module ✓** once it is there). The game runs a new module from its
@@ -52,6 +52,7 @@ next upload or publish; the page says while the published game still runs an old
 |---|---|
 | v1 | Sessions, players online, a copy of every `Stats` call |
 | v2 | Players' feedback (`Feedback` next to it, started by `LiveAuto`); D30 needs no module change |
+| v3 | Games with several servers or places: marks a player who arrived by teleport, and lists the game's places so RoVibe tells which ones lack the module ([LIVE.md](LIVE.md#lobbies-matches-and-other-places)) |
 
 ## What the agents set up
 
