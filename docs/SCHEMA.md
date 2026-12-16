@@ -9,8 +9,8 @@ Migrations live in `crates/rovibe-core/src/db.rs` (`MIGRATIONS`) and are applied
 | `game` | Game registry: slug, name, environment, `folder_name` (the `{game}` of folder templates), per-game folder overrides (JSON), repo, universe/place ids, world file, notes | 1 |
 | `journal` | Every action on games, Studio, locks and uploads: time, actor (`user`, `system`, `agent:<id>`), action, JSON detail | 1 |
 | `agent` | Agent sessions (Claude Code background sessions): game, task, state, waiting reason, last message | 4 |
-| `lock`, `lock_queue` | `studio` / `gpu` locks: holder, owner pid + `/proc` start time, expiry, hard cap, systemd timer unit; FIFO queue | 2 |
-| `studio_session`, `world_backup` | What Studio has open and for whom (`holder`: who held the studio lock, migration 12); timestamped world backups | 2, 12 |
+| `lock`, `lock_queue` | `studio` / `gpu` locks: one row per holder (several when `[locks] studio_holders` / `gpu_holders` > 1, migration 17), owner pid + `/proc` start time, expiry, hard cap, systemd timer unit; FIFO queue | 2, 17 |
+| `studio_session`, `world_backup` | What Studio has open and for whom (`holder`: who held the studio lock, migration 12; `owner_pid` + `owner_starttime`: that lock's owner, so each holder has its own place, migration 17); timestamped world backups | 2, 12, 17 |
 | `asset`, `asset_fts`, `asset_game`, `asset_upload` | Asset library (files live in the environment's library folders), FTS5 index kept in sync by triggers, links to games, Roblox uploads and permission state | 3 |
 | `generation_override` | "Generate anyway" tickets of the anti-regeneration barrier | 3 |
 | `gateway_instance` | MCP servers started by `rovibe gateway` (pid + start time, VRAM), used by `liberer_vram` | 3 |

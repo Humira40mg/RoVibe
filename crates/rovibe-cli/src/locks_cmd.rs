@@ -48,8 +48,19 @@ pub enum LockCmd {
     /// Free a lock someone else holds. For people only: needs a terminal and --i-am-human.
     Break {
         resource: String,
+        /// Whose lock, when several hold it: its label (`agent:boat-ui`, `user`) or owner pid.
+        #[arg(long)]
+        holder: Option<String>,
         #[arg(long)]
         i_am_human: bool,
+    },
+    /// How many may hold a lock at once (each studio holder gets its own Studio window). Without a
+    /// number, prints it. Default 1.
+    Holders {
+        /// studio or gpu
+        resource: String,
+        /// 1 to 8
+        count: Option<u32>,
     },
     /// Free expired or orphaned locks and run their effects (run by the systemd timers).
     Reap,
@@ -109,7 +120,7 @@ impl Who {
 #[derive(Subcommand)]
 pub enum StudioCmd {
     /// Open a game in Studio (saving and closing what was open) and print its studio_id.
-    /// You must hold the studio lock.
+    /// You must hold the studio lock. When several hold it, the others' places are left open.
     Switch {
         #[arg(long)]
         game: String,
@@ -132,7 +143,14 @@ pub enum StudioCmd {
     /// Backups of a game's world.
     Backups { game: String },
     /// End the open Studio session: save, back up the world, check its size.
-    End,
+    End {
+        /// The studio lock owner whose session ends (default: the newest session).
+        #[arg(long)]
+        owner_pid: Option<u32>,
+        /// That owner's start time (`/proc` ticks), when it may have exited already (the window).
+        #[arg(long, hide = true, requires = "owner_pid")]
+        owner_start: Option<u64>,
+    },
 }
 
 fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
@@ -200,11 +218,22 @@ pub fn lock_cmd(c: LockCmd, json: bool) -> anyhow::Result<()> {
                     left(lock.expires_at)
                 ),
                 Acquire::Queued { position, held_by } => {
-                    let by = held_by
-                        .map(|l| {
-                            format!("held by {} ({} left)", l.holder_label, left(l.deadline()))
-                        })
-                        .unwrap_or_else(|| "free, but others are first in line".into());
+                    let by = if held_by.is_empty() {
+                        "free, but others are first in line".to_string()
+                    } else {
+                        format!(
+                            "held by {}",
+                            held_by
+                                .iter()
+                                .map(|l| format!(
+                                    "{} ({} left)",
+                                    l.holder_label,
+                                    left(l.deadline())
+                                ))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    };
                     bail!("{resource} is {by}; you would be #{position} in the queue (use --wait)");
                 }
             }
@@ -231,7 +260,7 @@ pub fn lock_cmd(c: LockCmd, json: bool) -> anyhow::Result<()> {
             let r = rt.block_on(ops::release(
                 &ctx,
                 resource.parse()?,
-                Some(who.owner()?),
+                locks::Release::Mine(who.owner()?),
                 &label,
             ))?;
             if json {
@@ -243,18 +272,30 @@ pub fn lock_cmd(c: LockCmd, json: bool) -> anyhow::Result<()> {
         }
         LockCmd::Status => {
             rt.block_on(ops::reap(&ctx))?;
-            let s = {
+            let (s, allowed) = {
                 let c = ctx.lock().unwrap();
-                locks::status(&c.db)?
+                (
+                    locks::status(&c.db)?,
+                    Resource::ALL.map(|r| c.lock_holders(r)),
+                )
             };
             if json {
-                return print_json(&s);
+                let mut v = serde_json::to_value(&s)?;
+                v["holders_allowed"] =
+                    serde_json::json!({ "studio": allowed[0], "gpu": allowed[1] });
+                return print_json(&v);
             }
-            for r in Resource::ALL {
-                match s.locks.iter().find(|l| l.resource == r) {
-                    Some(l) => println!(
+            for (r, n) in Resource::ALL.into_iter().zip(allowed) {
+                let held: Vec<&locks::Lock> = s.locks.iter().filter(|l| l.resource == r).collect();
+                if n > 1 {
+                    println!("{:<7} {}/{n} held", r.as_str(), held.len());
+                } else if held.is_empty() {
+                    println!("{:<7} free", r.as_str());
+                }
+                for l in held {
+                    println!(
                         "{:<7} {} — {} left (until {} UTC, cap {} UTC{}), pid {}",
-                        r.as_str(),
+                        if n > 1 { "" } else { r.as_str() },
                         l.holder_label,
                         left(l.deadline()),
                         fmt_time(l.expires_at),
@@ -266,8 +307,7 @@ pub fn lock_cmd(c: LockCmd, json: bool) -> anyhow::Result<()> {
                             ))
                             .unwrap_or_default(),
                         l.owner_pid
-                    ),
-                    None => println!("{:<7} free", r.as_str()),
+                    );
                 }
                 for (i, w) in s.queue.iter().filter(|w| w.resource == r).enumerate() {
                     println!(
@@ -282,6 +322,7 @@ pub fn lock_cmd(c: LockCmd, json: bool) -> anyhow::Result<()> {
         }
         LockCmd::Break {
             resource,
+            holder,
             i_am_human,
         } => {
             if !i_am_human || !procs::stdin_is_tty() || procs::run_by_agent() {
@@ -289,12 +330,46 @@ pub fn lock_cmd(c: LockCmd, json: bool) -> anyhow::Result<()> {
                     "`lock break` is for people: run it yourself in a terminal with --i-am-human (or use the window)"
                 );
             }
-            let r = rt.block_on(ops::release(&ctx, resource.parse()?, None, "user"))?;
+            let resource: Resource = resource.parse()?;
+            let target = {
+                let c = ctx.lock().unwrap();
+                pick_holder(
+                    &locks::holders(&c.db, resource)?,
+                    holder.as_deref(),
+                    resource,
+                )?
+            };
+            let r = rt.block_on(ops::release(
+                &ctx,
+                resource,
+                locks::Release::Break(target),
+                "user",
+            ))?;
             if json {
                 return print_json(&r);
             }
             println!("{resource} lock of {} broken", r.lock.holder_label);
             print_session_end(r.session_end.as_ref());
+            Ok(())
+        }
+        LockCmd::Holders { resource, count } => {
+            let resource: Resource = resource.parse()?;
+            let mut c = ctx.lock().unwrap();
+            if let Some(n) = count {
+                anyhow::ensure!(
+                    (1..=rovibe_core::config::MAX_LOCK_HOLDERS).contains(&n),
+                    "between 1 and {}",
+                    rovibe_core::config::MAX_LOCK_HOLDERS
+                );
+                c.config = rovibe_core::Config::load_or_default(&c.paths.config_file())?;
+                c.config.locks.set_holders(resource, n);
+                c.save_config()?;
+            }
+            let n = c.lock_holders(resource);
+            if json {
+                return print_json(&serde_json::json!({ "resource": resource, "holders": n }));
+            }
+            println!("{resource}: {n} at once");
             Ok(())
         }
         LockCmd::Reap => {
@@ -310,6 +385,37 @@ pub fn lock_cmd(c: LockCmd, json: bool) -> anyhow::Result<()> {
             }
             Ok(())
         }
+    }
+}
+
+/// The holder `lock break` frees: the only one, or the one named by label or pid.
+fn pick_holder(held: &[locks::Lock], which: Option<&str>, res: Resource) -> anyhow::Result<ProcId> {
+    let found: Vec<&locks::Lock> = match which {
+        Some(w) => held
+            .iter()
+            .filter(|l| {
+                l.holder_label == w
+                    || l.holder_label == format!("agent:{w}")
+                    || l.owner_pid.to_string() == w
+            })
+            .collect(),
+        None => held.iter().collect(),
+    };
+    match found.as_slice() {
+        [l] => Ok(l.owner()),
+        [] if held.is_empty() => bail!("the {res} lock is not held"),
+        [] => bail!(
+            "no holder « {} » (held by {})",
+            which.unwrap_or(""),
+            locks::labels(held)
+        ),
+        _ => bail!(
+            "several hold {res} ({}): say whose with --holder <label or pid>",
+            held.iter()
+                .map(|l| format!("{} pid {}", l.holder_label, l.owner_pid))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     }
 }
 
@@ -421,8 +527,18 @@ pub fn studio_cmd(c: StudioCmd, json: bool) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        StudioCmd::End => {
-            let r = rt.block_on(ops::end_session(&ctx, "ended"))?;
+        StudioCmd::End {
+            owner_pid,
+            owner_start,
+        } => {
+            let owner = match (owner_pid, owner_start) {
+                (Some(pid), Some(starttime)) => Some(ProcId { pid, starttime }),
+                (Some(pid), None) => {
+                    Some(ProcId::of(pid).with_context(|| format!("no process {pid}"))?)
+                }
+                _ => None,
+            };
+            let r = rt.block_on(ops::end_session(&ctx, owner, "ended"))?;
             if json {
                 return print_json(&r);
             }

@@ -1,5 +1,7 @@
-//! Studio and GPU locks (plan §6.1): one holder per resource, a FIFO queue, a lifetime renewed by the
-//! holder, a hard cap renewals cannot pass, and an owner process whose death frees the lock.
+//! Studio and GPU locks (plan §6.1): up to N holders per resource (`[locks] studio_holders`,
+//! `gpu_holders`, 1 by default), a FIFO queue, a lifetime renewed by the holder, a hard cap renewals
+//! cannot pass, and an owner process whose death frees the lock. Each holder is its own row, keyed by
+//! its owner process.
 //!
 //! Everything here is plain SQL inside `BEGIN IMMEDIATE` transactions, so several `rovibe` processes
 //! (CLI calls, one `rovibe mcp` per agent, the window) can race safely on the same database.
@@ -185,10 +187,11 @@ pub enum Acquire {
     AlreadyHeld {
         lock: Lock,
     },
-    /// Someone else holds it, or is ahead in the queue. `position` starts at 1.
+    /// Every place is taken, or others are ahead in the queue. `position` starts at 1; `held_by`: the
+    /// current holders (empty when a place is free but others are first in line).
     Queued {
         position: usize,
-        held_by: Option<Lock>,
+        held_by: Vec<Lock>,
     },
 }
 
@@ -208,6 +211,8 @@ pub struct Request<'a> {
     pub max_hold_s: i64,
     /// Release after this many seconds without use (0: never; see `touch`).
     pub idle_s: i64,
+    /// How many may hold the resource at once (`LockSettings::holders`; at least 1).
+    pub holders: usize,
 }
 
 /// Runs `f` in a `BEGIN IMMEDIATE` transaction (the write lock is taken up front, so two
@@ -229,14 +234,119 @@ fn immediate<T>(
     }
 }
 
-pub fn get(conn: &Connection, res: Resource) -> anyhow::Result<Option<Lock>> {
+/// Everyone holding `res`, first taken first.
+pub fn holders(conn: &Connection, res: Resource) -> anyhow::Result<Vec<Lock>> {
+    let mut st = conn.prepare("SELECT * FROM lock WHERE resource = ?1 ORDER BY acquired_at, id")?;
+    let rows = st.query_map([res.as_str()], Lock::from_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The lock on `res` that `owner` holds, if any.
+pub fn held(conn: &Connection, res: Resource, owner: ProcId) -> anyhow::Result<Option<Lock>> {
     Ok(conn
         .query_row(
-            "SELECT * FROM lock WHERE resource = ?1",
-            [res.as_str()],
+            "SELECT * FROM lock WHERE resource = ?1 AND owner_pid = ?2 AND owner_starttime = ?3",
+            params![res.as_str(), owner.pid, owner.starttime as i64],
             Lock::from_row,
         )
         .optional()?)
+}
+
+/// The studio lock held for agent `agent_id` (its session), if any.
+pub fn studio_lock_of_agent(conn: &Connection, agent_id: i64) -> anyhow::Result<Option<Lock>> {
+    Ok(conn
+        .query_row(
+            "SELECT * FROM lock WHERE resource = 'studio' AND holder_agent = ?1 ORDER BY acquired_at DESC LIMIT 1",
+            [agent_id],
+            Lock::from_row,
+        )
+        .optional()?)
+}
+
+fn delete(conn: &Connection, l: &Lock) -> anyhow::Result<()> {
+    conn.execute(
+        "DELETE FROM lock WHERE resource = ?1 AND owner_pid = ?2 AND owner_starttime = ?3",
+        params![l.resource.as_str(), l.owner_pid, l.owner_starttime as i64],
+    )?;
+    Ok(())
+}
+
+/// Names of the holders, for messages: `agent:a, user`.
+pub fn labels(locks: &[Lock]) -> String {
+    locks
+        .iter()
+        .map(|l| l.holder_label.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// A Studio session RoVibe opened (`studio_switch`) and has not ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OpenSession {
+    pub id: i64,
+    pub game_id: Option<i64>,
+    pub kind: String,
+    pub studio_id: String,
+    pub holder: Option<String>,
+    /// The studio lock owner that opened it (None: opened before several holders existed).
+    #[serde(skip)]
+    pub owner: Option<ProcId>,
+}
+
+impl OpenSession {
+    fn from_row(r: &Row) -> rusqlite::Result<OpenSession> {
+        let pid: Option<u32> = r.get("owner_pid")?;
+        let start: Option<i64> = r.get("owner_starttime")?;
+        Ok(OpenSession {
+            id: r.get("id")?,
+            game_id: r.get("game_id")?,
+            kind: r.get::<_, Option<String>>("kind")?.unwrap_or_default(),
+            studio_id: r.get::<_, Option<String>>("studio_id")?.unwrap_or_default(),
+            holder: r.get("holder")?,
+            owner: pid.zip(start).map(|(pid, s)| ProcId {
+                pid,
+                starttime: s as u64,
+            }),
+        })
+    }
+}
+
+/// Studio sessions still open, newest first.
+pub fn open_sessions(conn: &Connection) -> anyhow::Result<Vec<OpenSession>> {
+    let mut st =
+        conn.prepare("SELECT * FROM studio_session WHERE closed_at IS NULL ORDER BY id DESC")?;
+    let rows = st.query_map([], OpenSession::from_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The open Studio session of the lock owner `owner` (a session without an owner counts as anyone's).
+/// `None`: the newest open session.
+pub fn open_session(
+    conn: &Connection,
+    owner: Option<ProcId>,
+) -> anyhow::Result<Option<OpenSession>> {
+    Ok(open_sessions(conn)?
+        .into_iter()
+        .find(|s| owner.is_none() || s.owner.is_none() || s.owner == owner))
+}
+
+/// Open sessions of the other studio holders (alive, before their deadline): the places that are theirs.
+pub fn others_sessions(
+    conn: &Connection,
+    me: Option<ProcId>,
+    now: i64,
+) -> anyhow::Result<Vec<(Lock, OpenSession)>> {
+    let others: Vec<Lock> = holders(conn, Resource::Studio)?
+        .into_iter()
+        .filter(|l| Some(l.owner()) != me && l.deadline() > now)
+        .collect();
+    let mut out = Vec::new();
+    for s in open_sessions(conn)? {
+        if let Some(l) = others.iter().find(|l| s.owner == Some(l.owner())) {
+            out.push((l.clone(), s));
+        }
+    }
+    Ok(out)
 }
 
 fn queue_of(conn: &Connection, res: Resource) -> anyhow::Result<Vec<Waiter>> {
@@ -249,7 +359,7 @@ pub fn status(conn: &Connection) -> anyhow::Result<Status> {
     let mut locks = Vec::new();
     let mut queue = Vec::new();
     for r in Resource::ALL {
-        locks.extend(get(conn, r)?);
+        locks.extend(holders(conn, r)?);
         queue.extend(queue_of(conn, r)?);
     }
     Ok(Status { locks, queue })
@@ -280,7 +390,7 @@ fn reap_in(
 ) -> anyhow::Result<Vec<Reaped>> {
     let mut out = Vec::new();
     for r in Resource::ALL {
-        if let Some(l) = get(conn, r)? {
+        for l in holders(conn, r)? {
             let reason = if now >= l.max_until {
                 Some(ReapReason::HardCap)
             } else if now >= l.expires_at {
@@ -293,7 +403,7 @@ fn reap_in(
                 None
             };
             if let Some(reason) = reason {
-                conn.execute("DELETE FROM lock WHERE resource = ?1", [r.as_str()])?;
+                delete(conn, &l)?;
                 journal::log(
                     conn,
                     "system",
@@ -316,8 +426,9 @@ fn reap_in(
     Ok(out)
 }
 
-/// One non-blocking attempt. Reaps first (returned alongside), then takes the lock if it is free and
-/// the caller is first in line, otherwise (re)joins the queue. Waiting is the caller's loop.
+/// One non-blocking attempt. Reaps first (returned alongside), then takes the lock if a place is free
+/// (fewer than `req.holders` hold it) and the caller is within the first waiters who fit, otherwise
+/// (re)joins the queue. Waiting is the caller's loop.
 pub fn try_acquire(
     conn: &Connection,
     req: &Request,
@@ -329,16 +440,19 @@ pub fn try_acquire(
         let reaped = reap_in(c, now, alive)?;
         let res = req.resource;
         let me = req.holder.owner;
-        if let Some(l) = get(c, res)? {
-            if l.owner() == me {
-                return Ok((Acquire::AlreadyHeld { lock: l }, reaped));
-            }
+        let held = holders(c, res)?;
+        if let Some(l) = held.iter().find(|l| l.owner() == me) {
+            return Ok((Acquire::AlreadyHeld { lock: l.clone() }, reaped));
         }
-        let held = get(c, res)?;
         let queue = queue_of(c, res)?;
         let mine = queue.iter().position(|w| w.owner() == me);
-        let first_in_line = queue.is_empty() || mine == Some(0);
-        if held.is_none() && first_in_line {
+        let free = req.holders.max(1).saturating_sub(held.len());
+        // The first `free` waiters may take a place; a newcomer only if they do not fill them all.
+        let my_turn = match mine {
+            Some(i) => i < free,
+            None => queue.len() < free,
+        };
+        if my_turn {
             let max_until = now + req.max_hold_s.max(1);
             let lock = Lock {
                 resource: res,
@@ -380,7 +494,8 @@ pub fn try_acquire(
                 &actor(&lock.holder_label),
                 lock.game_id,
                 "lock.acquired",
-                &serde_json::json!({ "resource": res, "ttl_s": req.ttl_s, "max_until": max_until, "idle_s": lock.idle_s }),
+                &serde_json::json!({ "resource": res, "ttl_s": req.ttl_s, "max_until": max_until, "idle_s": lock.idle_s,
+                                     "holders": held.len() + 1, "of": req.holders.max(1) }),
             )?;
             return Ok((Acquire::Acquired { lock }, reaped));
         }
@@ -441,14 +556,14 @@ pub fn renew(
 ) -> anyhow::Result<Lock> {
     anyhow::ensure!(ttl_s > 0, "the lifetime must be positive");
     immediate(conn, |c| {
-        let Some(mut l) = get(c, res)? else {
-            anyhow::bail!("the {res} lock is not held");
+        let Some(mut l) = held(c, res, owner)? else {
+            let others = holders(c, res)?;
+            anyhow::ensure!(!others.is_empty(), "the {res} lock is not held");
+            anyhow::bail!(
+                "you do not hold the {res} lock (held by {}) — only a holder can renew it",
+                labels(&others)
+            );
         };
-        anyhow::ensure!(
-            l.owner() == owner,
-            "the {res} lock is held by {} — only its holder can renew it",
-            l.holder_label
-        );
         anyhow::ensure!(
             now < l.max_until && now < l.expires_at,
             "the {res} lock has already expired"
@@ -456,8 +571,15 @@ pub fn renew(
         l.expires_at = (now + ttl_s).min(l.max_until);
         l.last_used_at = Some(now);
         c.execute(
-            "UPDATE lock SET expires_at = ?2, last_used_at = ?3 WHERE resource = ?1",
-            params![res.as_str(), l.expires_at, now],
+            "UPDATE lock SET expires_at = ?4, last_used_at = ?5
+             WHERE resource = ?1 AND owner_pid = ?2 AND owner_starttime = ?3",
+            params![
+                res.as_str(),
+                owner.pid,
+                owner.starttime as i64,
+                l.expires_at,
+                now
+            ],
         )?;
         journal::log(
             c,
@@ -470,33 +592,50 @@ pub fn renew(
     })
 }
 
-/// Releases the caller's lock. `owner = None` is a forced release (`lock break`, user only).
+/// Whose lock a release frees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Release {
+    /// The caller's own lock.
+    Mine(ProcId),
+    /// A forced release (`lock break`, the user only) of the lock this owner holds.
+    Break(ProcId),
+}
+
+/// Releases a lock: the caller's own, or another's when the user breaks it.
 pub fn release(
     conn: &Connection,
     res: Resource,
-    owner: Option<ProcId>,
+    who: Release,
     actor_label: &str,
 ) -> anyhow::Result<Lock> {
+    let (owner, forced) = match who {
+        Release::Mine(o) => (o, false),
+        Release::Break(o) => (o, true),
+    };
     immediate(conn, |c| {
-        let Some(l) = get(c, res)? else {
-            anyhow::bail!("the {res} lock is not held");
-        };
-        if let Some(o) = owner {
-            anyhow::ensure!(
-                l.owner() == o,
-                "the {res} lock is held by {} — only its holder can release it (the user can break it)",
-                l.holder_label
+        let Some(l) = held(c, res, owner)? else {
+            let others = holders(c, res)?;
+            anyhow::ensure!(!others.is_empty(), "the {res} lock is not held");
+            if forced {
+                anyhow::bail!(
+                    "that holder no longer holds the {res} lock (held by {})",
+                    labels(&others)
+                );
+            }
+            anyhow::bail!(
+                "you do not hold the {res} lock (held by {}) — only a holder can release it (the user can break it)",
+                labels(&others)
             );
-        }
-        c.execute("DELETE FROM lock WHERE resource = ?1", [res.as_str()])?;
+        };
+        delete(c, &l)?;
         journal::log(
             c,
             &actor(actor_label),
             l.game_id,
-            if owner.is_some() {
-                "lock.released"
-            } else {
+            if forced {
                 "lock.broken"
+            } else {
+                "lock.released"
             },
             &serde_json::json!({ "resource": res, "holder": l.holder_label, "held_s": crate::util::now() - l.acquired_at }),
         )?;
@@ -505,10 +644,15 @@ pub fn release(
 }
 
 /// Records the transient timer that will reap this lock, so a renewal or release can cancel it.
-pub fn set_timer_unit(conn: &Connection, res: Resource, unit: Option<&str>) -> anyhow::Result<()> {
+pub fn set_timer_unit(conn: &Connection, lock: &Lock, unit: Option<&str>) -> anyhow::Result<()> {
     conn.execute(
-        "UPDATE lock SET timer_unit = ?2 WHERE resource = ?1",
-        params![res.as_str(), unit],
+        "UPDATE lock SET timer_unit = ?4 WHERE resource = ?1 AND owner_pid = ?2 AND owner_starttime = ?3",
+        params![
+            lock.resource.as_str(),
+            lock.owner_pid,
+            lock.owner_starttime as i64,
+            unit
+        ],
     )?;
     Ok(())
 }
@@ -523,7 +667,7 @@ pub fn arm_timer(
 ) -> anyhow::Result<Option<String>> {
     disarm_timer(lock);
     if !crate::timers::enabled() {
-        set_timer_unit(conn, lock.resource, None)?;
+        set_timer_unit(conn, lock, None)?;
         return Ok(None);
     }
     let name = format!("rovibe-lock-{}-{}-{}", lock.resource, lock.owner_pid, now);
@@ -533,7 +677,7 @@ pub fn arm_timer(
         rovibe,
         &["lock", "reap"],
     )?;
-    set_timer_unit(conn, lock.resource, Some(&unit))?;
+    set_timer_unit(conn, lock, Some(&unit))?;
     Ok(Some(unit))
 }
 
@@ -591,7 +735,12 @@ mod tests {
             ttl_s: 600,
             max_hold_s: 3600,
             idle_s: 0,
+            holders: 1,
         }
+    }
+
+    fn get(c: &Connection, res: Resource) -> anyhow::Result<Option<Lock>> {
+        Ok(holders(c, res)?.into_iter().next())
     }
 
     struct World {
@@ -669,17 +818,14 @@ mod tests {
         assert!(matches!(r, Acquire::Acquired { .. }));
 
         // Only the holder releases.
-        assert!(release(&c, Resource::Studio, Some(b.owner), "agent:b").is_err());
-        release(&c, Resource::Studio, Some(a.owner), "agent:a").unwrap();
+        assert!(release(&c, Resource::Studio, Release::Mine(b.owner), "agent:b").is_err());
+        release(&c, Resource::Studio, Release::Mine(a.owner), "agent:a").unwrap();
         // d asks first after the release, but b is first in line.
         let (r, _) = try_acquire(&c, &req(&d, Resource::Studio), 105, &w.alive()).unwrap();
-        assert!(matches!(
-            r,
-            Acquire::Queued {
-                position: 2,
-                held_by: None
-            }
-        ));
+        assert!(
+            matches!(&r, Acquire::Queued { position: 2, held_by } if held_by.is_empty()),
+            "{r:?}"
+        );
         let (r, _) = try_acquire(&c, &req(&b, Resource::Studio), 106, &w.alive()).unwrap();
         assert!(matches!(r, Acquire::Acquired { .. }));
         let (r, _) = try_acquire(&c, &req(&d, Resource::Studio), 107, &w.alive()).unwrap();
@@ -766,7 +912,7 @@ mod tests {
             },
             ..a.clone()
         };
-        assert!(release(&c, Resource::Gpu, Some(reused.owner), "agent:a").is_err());
+        assert!(release(&c, Resource::Gpu, Release::Mine(reused.owner), "agent:a").is_err());
         assert!(renew(&c, Resource::Gpu, reused.owner, 60, 1).is_err());
         let (r, _) = try_acquire(&c, &req(&reused, Resource::Gpu), 1, &w.alive()).unwrap();
         assert!(matches!(r, Acquire::Queued { .. }));
@@ -778,7 +924,7 @@ mod tests {
         let w = World::new();
         let a = holder("agent:a", 1);
         try_acquire(&c, &req(&a, Resource::Studio), 0, &w.alive()).unwrap();
-        release(&c, Resource::Studio, None, "user").unwrap();
+        release(&c, Resource::Studio, Release::Break(a.owner), "user").unwrap();
         assert!(get(&c, Resource::Studio).unwrap().is_none());
         let actions: Vec<String> = journal::recent(&c, None, 0, 10)
             .unwrap()
@@ -787,6 +933,103 @@ mod tests {
             .collect();
         assert!(actions.contains(&"lock.acquired".to_string()));
         assert!(actions.contains(&"lock.broken".to_string()));
+    }
+
+    #[test]
+    fn several_holders_share_the_places_in_queue_order() {
+        let c = db::open_in_memory().unwrap();
+        let w = World::new();
+        let hs: Vec<Holder> = (1..=5).map(|i| holder(&format!("agent:{i}"), i)).collect();
+        fn two(h: &Holder) -> Request<'_> {
+            let mut r = req(h, Resource::Studio);
+            r.holders = 2;
+            r
+        }
+        let (r, _) = try_acquire(&c, &two(&hs[0]), 100, &w.alive()).unwrap();
+        assert!(matches!(r, Acquire::Acquired { .. }));
+        let (r, _) = try_acquire(&c, &two(&hs[1]), 101, &w.alive()).unwrap();
+        assert!(matches!(r, Acquire::Acquired { .. }), "{r:?}");
+        let (r, _) = try_acquire(&c, &two(&hs[1]), 102, &w.alive()).unwrap();
+        assert!(matches!(r, Acquire::AlreadyHeld { .. }));
+        // Both places taken: the third waits and sees both holders.
+        let (r, _) = try_acquire(&c, &two(&hs[2]), 103, &w.alive()).unwrap();
+        assert!(
+            matches!(&r, Acquire::Queued { position: 1, held_by } if held_by.len() == 2),
+            "{r:?}"
+        );
+        try_acquire(&c, &two(&hs[3]), 104, &w.alive()).unwrap();
+        // Each holder renews and releases only its own lock.
+        let l = renew(&c, Resource::Studio, hs[1].owner, 900, 110).unwrap();
+        assert_eq!((l.holder_label.as_str(), l.expires_at), ("agent:2", 1010));
+        assert_eq!(get(&c, Resource::Studio).unwrap().unwrap().expires_at, 700);
+        let e = renew(&c, Resource::Studio, hs[2].owner, 900, 110).unwrap_err();
+        assert!(e.to_string().contains("agent:1, agent:2"), "{e}");
+        release(&c, Resource::Studio, Release::Mine(hs[0].owner), "agent:1").unwrap();
+        assert_eq!(holders(&c, Resource::Studio).unwrap().len(), 1);
+        // One place freed: the first in line takes it, the second still waits.
+        let (r, _) = try_acquire(&c, &two(&hs[3]), 111, &w.alive()).unwrap();
+        assert!(matches!(r, Acquire::Queued { position: 2, .. }), "{r:?}");
+        let (r, _) = try_acquire(&c, &two(&hs[2]), 112, &w.alive()).unwrap();
+        assert!(matches!(r, Acquire::Acquired { .. }), "{r:?}");
+        // Raised to three: the next in line gets in at once; a newcomer then waits.
+        let mut three = two(&hs[3]);
+        three.holders = 3;
+        let (r, _) = try_acquire(&c, &three, 113, &w.alive()).unwrap();
+        assert!(matches!(r, Acquire::Acquired { .. }), "{r:?}");
+        let mut late = two(&hs[4]);
+        late.holders = 3;
+        let (r, _) = try_acquire(&c, &late, 114, &w.alive()).unwrap();
+        assert!(matches!(r, Acquire::Queued { position: 1, .. }), "{r:?}");
+        // Lowered back to one: the three keep their locks, nobody new gets in until one is left.
+        let mut one = two(&hs[4]);
+        one.holders = 1;
+        release(&c, Resource::Studio, Release::Mine(hs[1].owner), "agent:2").unwrap();
+        let (r, _) = try_acquire(&c, &one, 115, &w.alive()).unwrap();
+        assert!(matches!(r, Acquire::Queued { .. }), "{r:?}");
+        // The user breaks one holder's lock among several; the others keep theirs.
+        let broken = release(&c, Resource::Studio, Release::Break(hs[2].owner), "user").unwrap();
+        assert_eq!(broken.holder_label, "agent:3");
+        assert!(release(&c, Resource::Studio, Release::Break(hs[2].owner), "user").is_err());
+        assert_eq!(labels(&holders(&c, Resource::Studio).unwrap()), "agent:4");
+        // A dead holder is reaped alone.
+        w.dead.borrow_mut().insert(4);
+        let (r, reaped) = try_acquire(&c, &one, 116, &w.alive()).unwrap();
+        assert_eq!(reaped.len(), 1);
+        assert_eq!(reaped[0].lock.holder_label, "agent:4");
+        assert!(matches!(r, Acquire::Acquired { .. }), "{r:?}");
+    }
+
+    #[test]
+    fn sessions_belong_to_their_holder() {
+        let c = db::open_in_memory().unwrap();
+        let w = World::new();
+        let (a, b) = (holder("agent:a", 1), holder("agent:b", 2));
+        for h in [&a, &b] {
+            let mut r = req(h, Resource::Studio);
+            r.holders = 2;
+            try_acquire(&c, &r, 100, &w.alive()).unwrap();
+        }
+        for (h, sid) in [(&a, "s-a"), (&b, "s-b")] {
+            c.execute(
+                "INSERT INTO studio_session (kind, studio_id, opened_at, holder, owner_pid, owner_starttime)
+                 VALUES ('world', ?1, 100, ?2, ?3, 7)",
+                params![sid, h.label, h.owner.pid],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            open_session(&c, Some(a.owner)).unwrap().unwrap().studio_id,
+            "s-a"
+        );
+        assert_eq!(
+            open_session(&c, Some(b.owner)).unwrap().unwrap().studio_id,
+            "s-b"
+        );
+        assert_eq!(open_session(&c, None).unwrap().unwrap().studio_id, "s-b");
+        let theirs = others_sessions(&c, Some(a.owner), 101).unwrap();
+        assert_eq!(theirs.len(), 1);
+        assert_eq!(theirs[0].1.studio_id, "s-b");
+        assert_eq!(others_sessions(&c, None, 101).unwrap().len(), 2);
     }
 
     #[test]

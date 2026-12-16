@@ -406,6 +406,35 @@ CREATE TABLE feedback_rewards (
   t REAL NOT NULL
 );
 "#,
+    // 17 — several holders per lock (`[locks] studio_holders`, `gpu_holders`): one row per holder, keyed
+    // by its owner process; each Studio session remembers the lock owner that opened it, so every
+    // holder has its own Studio place.
+    r#"
+CREATE TABLE lock_new (
+  id INTEGER PRIMARY KEY,
+  resource TEXT NOT NULL CHECK (resource IN ('studio','gpu')),
+  holder_agent INTEGER REFERENCES agent(id) ON DELETE SET NULL,
+  holder_label TEXT NOT NULL,
+  game_id INTEGER REFERENCES game(id) ON DELETE SET NULL,
+  owner_pid INTEGER NOT NULL,
+  owner_starttime INTEGER NOT NULL,
+  acquired_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  max_until INTEGER NOT NULL,
+  timer_unit TEXT,
+  last_used_at INTEGER,
+  idle_s INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (resource, owner_pid, owner_starttime)
+);
+INSERT INTO lock_new (resource, holder_agent, holder_label, game_id, owner_pid, owner_starttime, acquired_at,
+                      expires_at, max_until, timer_unit, last_used_at, idle_s)
+  SELECT resource, holder_agent, holder_label, game_id, owner_pid, owner_starttime, acquired_at, expires_at,
+         max_until, timer_unit, last_used_at, idle_s FROM lock;
+DROP TABLE lock;
+ALTER TABLE lock_new RENAME TO lock;
+ALTER TABLE studio_session ADD COLUMN owner_pid INTEGER;
+ALTER TABLE studio_session ADD COLUMN owner_starttime INTEGER;
+"#,
 ];
 
 /// Opens the database, sets the connection pragmas and runs pending migrations.
