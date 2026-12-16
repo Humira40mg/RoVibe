@@ -1872,6 +1872,9 @@ pub fn briefing(
             "\n\nWhat the user expects from you, in their words:\n\n> {}\n",
             p.expectation.replace('\n', "\n> ")
         ));
+        if is_tester(p.specialty.as_deref()) {
+            out.push_str(&tester_text(env, &p.slug, &p.games));
+        }
         let bullets: Vec<Bullet> = playbook_at(&e.dir)
             .unwrap_or_default()
             .into_iter()
@@ -1923,6 +1926,71 @@ pub fn briefing(
     Some(out)
 }
 
+/// Whether a specialty makes the employee the team's tester (tester, testeur, QA…): they check the others'
+/// finished work instead of writing features. Someone who checks their own work finds it good.
+pub fn is_tester(specialty: Option<&str>) -> bool {
+    let Some(s) = specialty else { return false };
+    let s = s.to_lowercase();
+    s.split(|c: char| !c.is_alphanumeric())
+        .any(|w| w == "qa" || w.starts_with("test") || w == "tests")
+}
+
+/// How many finished missions of the others a tester's briefing lists.
+const TESTER_MISSIONS: usize = 6;
+
+/// The tester's part of the briefing: the role, and the others' latest finished missions on the tester's
+/// games, newest first, with their verification report when there is one.
+fn tester_text(env: &Environment, me: &str, games: &[String]) -> String {
+    let mut out = String::from(
+        "\n\n## Your role: tester\n\nYou do not write features. You check the work the others say is done: \
+         read their mission and VERIFICATION.md, run `code_check`, play it with `studio_test` (write a scenario in \
+         the code folder's tests/ when none covers it), look with `studio_views`, and try what a player would do \
+         wrong (twice in a row, with no money, leaving in the middle). Fix nothing yourself beyond a typo: report \
+         each problem in your report with the steps to see it, the file and line, and who should fix it. Say \
+         plainly when the work is good.\n",
+    );
+    let mut done: Vec<(String, String, Mission)> = vec![];
+    for e in list(env, false).unwrap_or_default() {
+        if e.profile.slug == me {
+            continue;
+        }
+        for m in missions(env, &e.profile.slug).unwrap_or_default() {
+            if m.state != "done" {
+                continue;
+            }
+            if !games.is_empty() && !m.game.as_ref().is_some_and(|g| games.contains(g)) {
+                continue;
+            }
+            done.push((e.profile.slug.clone(), e.profile.name.clone(), m));
+        }
+    }
+    // Mission ids start with their date: newest first.
+    done.sort_by(|a, b| b.2.id.cmp(&a.2.id));
+    if !done.is_empty() {
+        out.push_str("\nLatest finished missions of the team:\n\n");
+        for (slug, name, m) in done.iter().take(TESTER_MISSIONS) {
+            let dir = mission_dir(env, slug, &m.id).ok();
+            let proof = dir
+                .as_ref()
+                .map(|d| d.join("VERIFICATION.md"))
+                .filter(|f| f.is_file());
+            out.push_str(&format!(
+                "- {name}: {} ({}{}){}\n",
+                m.title,
+                m.game.as_deref().unwrap_or("no game"),
+                dir.map(|d| format!(", {}", d.display()))
+                    .unwrap_or_default(),
+                if proof.is_some() {
+                    ", has VERIFICATION.md"
+                } else {
+                    ", never verified"
+                }
+            ));
+        }
+    }
+    out
+}
+
 /// Seconds since the Unix epoch of a file's last change, 0 when unknown.
 pub fn mtime_s(p: &Path) -> i64 {
     std::fs::metadata(p)
@@ -1935,6 +2003,17 @@ pub fn mtime_s(p: &Path) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn testers_are_recognised() {
+        for s in ["Tester", "testeuse", "QA", "Tests et QA", "Testeur UI"] {
+            assert!(is_tester(Some(s)), "{s}");
+        }
+        for s in ["UI", "Contest maps", "Latest"] {
+            assert!(!is_tester(Some(s)), "{s}");
+        }
+        assert!(!is_tester(None));
+    }
+
     #[test]
     fn a_team_per_game() {
         let mut p = Profile::default();
@@ -2251,6 +2330,53 @@ mod tests {
         assert!(set_mission_state(&e, "lea", &m.id, "fini", false).is_err());
         assert!(missions(&e, "lea").unwrap()[0].has_relay);
         assert!(write_relay(&e, "lea", "../x", "", false).is_err());
+    }
+
+    #[test]
+    fn the_tester_sees_the_others_finished_work() {
+        let d = tempfile::tempdir().unwrap();
+        let e = env(d.path());
+        lea(&e);
+        let m = create_mission(
+            &e,
+            "lea",
+            &NewMission {
+                title: "Shop v2".into(),
+                game: Some("boat".into()),
+                instruction: "Refais la boutique".into(),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+        set_mission_state(&e, "lea", &m.id, "done", false).unwrap();
+        std::fs::write(
+            mission_dir(&e, "lea", &m.id)
+                .unwrap()
+                .join("VERIFICATION.md"),
+            "# Verification\n",
+        )
+        .unwrap();
+        hire(
+            &e,
+            &Hire {
+                name: "Tom".into(),
+                cli: "claude".into(),
+                specialty: Some("Testeur".into()),
+                games: vec!["boat".into()],
+                expectation: "Teste tout.".into(),
+                ..Default::default()
+            },
+            "fr",
+            false,
+        )
+        .unwrap();
+        let b = briefing(&e, Some("tom"), false, 20_000).unwrap();
+        assert!(b.contains("Your role: tester"), "{b}");
+        assert!(b.contains("Léa: Shop v2 (boat"), "{b}");
+        assert!(b.contains("has VERIFICATION.md"), "{b}");
+        let b = briefing(&e, Some("lea"), false, 20_000).unwrap();
+        assert!(!b.contains("Your role: tester"));
     }
 
     #[test]

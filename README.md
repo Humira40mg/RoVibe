@@ -67,6 +67,9 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 - checks: agents hear about the type and lint errors they add as they edit (luau-lsp, selene, StyLua, Rojo),
   cannot stop while they broke something, run play tests with scenarios, read Studio's errors with the file and line,
   and capture saved camera views; each mission says what must pass ([`docs/CHECKS.md`](docs/CHECKS.md));
+- the game map: what each game's code and world hold (scripts and their modules, remotes and whether the server
+  checks them, saved data, tags and attributes) and the problems they show, in every agent's briefing, plus a world
+  check without Studio and the Roblox API at hand ([`docs/GAME_MAP.md`](docs/GAME_MAP.md));
 - the library: every agent skill (RoVibe's, added from GitHub, per game, your own) as a book on a shelf, lent to
   every employee unless you take it back, retouched or written by an employee and accepted by you, with its history
   ([`docs/LIBRARY.md`](docs/LIBRARY.md));

@@ -51,6 +51,12 @@ roblox-ts is TypeScript **syntax** for Roblox, not a JavaScript runtime:
   same rule.
 - Arrays are 0-indexed in TypeScript; the compiler converts. Use `array.size()` for the length.
 
+## Write less code
+
+Before writing anything, stop at the first rung that works: 1. does it need to exist? 2. does this game already do
+it (`game_map`, grep)? 3. does a Roblox service do it? 4. the standard library? 5. a package already in
+`node_modules/@rbxts`? 6. one line? 7. otherwise the minimum. For features and bugs, follow the `roblox-method` skill.
+
 ## When unsure
 
 Check the API in the type definitions (`node_modules/@rbxts/types`) or https://roblox-ts.com/docs before using it.

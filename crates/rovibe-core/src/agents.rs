@@ -867,13 +867,16 @@ pub fn guard_hook(cfg: &Config, rovibe: &Path) -> Value {
 /// agent's own state, asset cards and reuse, and players' feedback (the developer hands it to agents; `stats.feedback_agent_replies =
 /// "draft"` keeps their replies for the developer's yes). Locks, `studio_switch` and asset changes still
 /// ask (permission mode permitting).
-pub const ROVIBE_ALLOWED: [&str; 31] = [
+pub const ROVIBE_ALLOWED: [&str; 34] = [
     "game_list",
     "game_show",
     "lock_status",
     "cloud_check",
     "code_check",
     "studio_errors",
+    "game_map",
+    "place_lint",
+    "roblox_api",
     "assets_search",
     "assets_get",
     "assets_use",
@@ -1889,6 +1892,14 @@ pub fn start(
             };
             // The game's context documents come with it.
             let memory = match (memory, crate::docs::briefing(cfg, g)) {
+                (Some(m), Some(d)) => Some(format!("{}\n\n{}", m.trim_end(), d.trim_end())),
+                (m, d) => m.or(d),
+            };
+            // And the game map.
+            let memory = match (
+                memory,
+                crate::gamemap::briefing(cfg, paths, g, crate::gamemap::BRIEFING_CHARS),
+            ) {
                 (Some(m), Some(d)) => Some(format!("{}\n\n{}", m.trim_end(), d.trim_end())),
                 (m, d) => m.or(d),
             };

@@ -84,6 +84,11 @@ const BUNDLED: &[(&str, &str, Option<&str>)] = &[
         Some("licenses/roblox-dev-skills-LICENSE"),
     ),
     (
+        "roblox-method",
+        "https://github.com/addyosmani/agent-skills",
+        Some("licenses/agent-skills-LICENSE"),
+    ),
+    (
         "blender-",
         "https://github.com/EL4CTEO/blender-skills",
         Some("licenses/blender-skills-LICENSE"),

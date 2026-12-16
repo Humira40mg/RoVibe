@@ -16,6 +16,8 @@ libc.workspace = true
 rbx_binary = "3.0"
 rbx_xml = "3.0"
 rbx_dom_weak = "4.2"
+# Luau syntax for the game map (gamemap.rs).
+full_moon = { version = "3.2", features = ["luau", "roblox"] }
 sha2 = "0.10"
 flate2 = "1"
 tar = "0.4"

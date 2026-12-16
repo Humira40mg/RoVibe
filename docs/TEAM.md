@@ -31,6 +31,14 @@ dialog, `--check types,lint,build,playtest` on the command line (default `[check
 employee cannot stop while its change has new errors or a proof is missing; what passed is written in
 `VERIFICATION.md` next to the mission ([`CHECKS.md`](CHECKS.md)).
 
+## A tester
+
+Give an employee the specialty **Tester** (or QA, Testeur…) and they check the others' work instead of writing
+features: their briefing lists the team's latest finished missions on their games, with or without a
+`VERIFICATION.md`, and tells them to run `code_check`, play it with `studio_test` (writing a scenario when none
+covers it), look with `studio_views`, try what a player would do wrong, and report each problem with the steps,
+the file and line and who should fix it. Someone who checks their own work finds it good.
+
 ## Handover notes (RELAIS.md)
 
 When a Claude Code session on a mission gets long, Claude Code shortens (compacts) the conversation. Just before,

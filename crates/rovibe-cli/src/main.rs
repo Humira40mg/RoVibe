@@ -22,6 +22,7 @@ mod feedback_cmd;
 mod gdd_cmd;
 mod live_cmd;
 mod locks_cmd;
+mod map_cmd;
 mod memory_cmd;
 mod skills_cmd;
 mod stats_cmd;
@@ -73,6 +74,11 @@ enum Cmd {
     /// Check a game's code the way agents must before saying they are done: types (luau-lsp), lint
     /// (selene), format (stylua), build (rojo).
     Check(check_cmd::CheckArgs),
+    /// The game map: scripts, remotes, saved data, tags and attributes, and the problems they show;
+    /// `rovibe map lint` checks the world file.
+    Map(map_cmd::MapArgs),
+    /// Look up the Roblox API: a class, a member, an enum.
+    Api(map_cmd::ApiArgs),
     /// The library: agent skills as books on shelves, lent to employees, retouched by them.
     #[command(subcommand)]
     Skills(skills_cmd::SkillsCmd),
@@ -522,6 +528,8 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::Team(c) => team_cmd::team_cmd(c, json),
         Cmd::Skills(c) => skills_cmd::skills_cmd(c, json),
         Cmd::Check(c) => check_cmd::check_cmd(c, json),
+        Cmd::Map(c) => map_cmd::map_cmd(c, json),
+        Cmd::Api(c) => map_cmd::api_cmd(c),
         Cmd::Stats(c) => stats_cmd::stats_cmd(c, json),
         Cmd::Cloud(c) => cloud_cmd::cloud_cmd(c, json),
         Cmd::Live(c) => live_cmd::live_cmd(c, json),

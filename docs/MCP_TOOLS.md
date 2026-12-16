@@ -145,6 +145,33 @@ Answers the errors and warnings with `file:line`, and which checks were skipped 
 { "name": "code_check", "arguments": { "files": ["src/server/Shop.server.luau"], "checks": ["types", "lint"] } }
 ```
 
+### `game_map`
+
+The game map, built from the Rojo project, the Luau code and the world file, without Studio or AI: scripts and what
+they require, remotes (who fires, who listens, whether the server checks the client's values), DataStore and
+MemoryStore names, tags and attributes (with the objects that carry them), and the problems this shows. Arguments:
+`game` (default: yours), `section` (`scripts`, `remotes`, `data`, `tags`, `attributes`, `problems`), `filter`.
+Without them: the one-page summary agents also get at the start of each session. See [`GAME_MAP.md`](GAME_MAP.md).
+
+### `place_lint`
+
+Checks the game's world file without Studio: unanchored parts that will fall, scripts where they never run, scripts
+living only in the world, empty asset ids, parts too large, too many shadow lights, streaming off on a big map.
+Argument: `game`. Needs no lock.
+
+### `roblox_api`
+
+Looks up Roblox's API dump: `query` is a class (`Humanoid`), a member (`Humanoid.MoveTo`), an enum
+(`Enum.Material.Wood`) or a member name alone. Answers the signature, deprecation (and the replacement when known),
+plugin-only security, enum items, or the close names when nothing matches.
+
+```json
+{ "name": "roblox_api", "arguments": { "query": "Humanoid:MoveTo" } }
+```
+```text
+Humanoid:MoveTo(location: Vector3, part: Instance = nil) -> nil (Function)
+```
+
 ## Assets
 
 Search before making anything and take what fits (`assets_use`); what your MCP tools make is added for you, then

@@ -33,6 +33,13 @@ lock), and code in `src/`.
 - Keep behaviour identical when restructuring: move code, then test in a scratch copy (`studio_switch` with
   `target: scratch`) before touching the real world.
 
+## Write less code
+
+Before writing anything, stop at the first rung that works: 1. does it need to exist? 2. does this game already do
+it (`game_map`, grep)? 3. does a Roblox service do it? 4. the Luau standard library? 5. a package in `Packages/`?
+6. one line? 7. otherwise the minimum, with no options nobody asked for. For features and bugs, follow the
+`roblox-method` skill (spec, small steps, scenario first, debugging).
+
 ## Checks
 
 You are not done until you have checked your work. Fix every problem you added; old ones are not yours.

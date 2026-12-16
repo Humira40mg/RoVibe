@@ -111,6 +111,7 @@ mod tests {
             "roblox-vfx-animation",
             "building-maps",
             "building-3d-objects",
+            "roblox-method",
             "blender-core",
             "blender-asset-qa",
             "blender-export-pipelines",

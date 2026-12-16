@@ -22,7 +22,7 @@ the place from `rojo sourcemap`, so `game.ReplicatedStorage.Shared.Util` is know
 imposes a style. A missing program is skipped and named in the report.
 
 ```sh
-rovibe check setup                 # which tools are found, and how to install the missing ones
+rovibe check setup                 # which tools are found, how to install the missing ones, Roblox API types (works anywhere)
 rovibe check setup --game boat-race   # also adds a selene.toml (std = "roblox") to the game's code folder
 rovibe check --game boat-race      # check the whole project: exit 1 on errors
 rovibe check src/shared/Util.luau --only types,lint

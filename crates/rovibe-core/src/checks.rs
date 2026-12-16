@@ -304,10 +304,7 @@ pub fn ensure_defs(tools: &Tools, refresh: bool) -> anyhow::Result<PathBuf> {
             .with_config()
             .limit(20 * 1024 * 1024)
             .read_to_string()?;
-        anyhow::ensure!(
-            text.contains("declare class"),
-            "not a Luau definitions file"
-        );
+        anyhow::ensure!(is_definitions(&text), "not a Luau definitions file");
         Ok(text)
     })();
     match got {
@@ -324,6 +321,12 @@ pub fn ensure_defs(tools: &Tools, refresh: bool) -> anyhow::Result<PathBuf> {
         }
         Err(e) => Err(e).context(format!("downloading the Roblox API types ({DEFS_URL})")),
     }
+}
+
+/// Whether a downloaded file is a Luau definitions file (`declare class` before luau-lsp 1.6x, `declare
+/// extern type` since).
+fn is_definitions(text: &str) -> bool {
+    text.contains("declare class") || text.contains("declare extern type")
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1406,6 +1409,15 @@ src/server/Main.server.luau(9,7): LocalUnused: Variable 'unused' is never used; 
         assert_eq!(n.len(), 2);
         assert_eq!(n[0].message, "twice");
         assert_eq!(n[1].message, "fresh");
+    }
+
+    #[test]
+    fn both_definition_syntaxes() {
+        assert!(is_definitions("declare class Part extends BasePart\nend"));
+        assert!(is_definitions(
+            "declare extern type Part extends BasePart with\nend"
+        ));
+        assert!(!is_definitions("<html>404</html>"));
     }
 
     #[test]
