@@ -10,6 +10,7 @@
 pub mod gateway;
 pub mod ops;
 pub mod orchestrator;
+pub mod playtest;
 pub mod studio_client;
 
 use std::sync::{Arc, Mutex};
@@ -117,6 +118,52 @@ pub struct StudioSwitchArgs {
     /// `world` (the game's world file, default), `scratch` (a throwaway copy of it) or `cloud`
     /// (the place on Roblox).
     pub target: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CodeCheckArgs {
+    /// The game (slug, id or name; default: yours).
+    pub game: Option<String>,
+    /// Files to check (relative to the code folder, or absolute); default: the whole project.
+    pub files: Option<Vec<String>>,
+    /// Which checks: types, lint, format, build (default: all four).
+    pub checks: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StudioErrorsArgs {
+    /// Everything in the Output, not only what came since your last call.
+    pub all: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StudioTestArgs {
+    /// A scenario file of the code folder (`tests/buy.scenario.luau`, or just `buy`). It runs on the
+    /// server during the play test; it may wait (task.wait), and `return { ok = false, message = "…" }`
+    /// or raise an error to fail.
+    pub scenario: Option<String>,
+    /// A scenario given as Luau code instead of a file.
+    pub code: Option<String>,
+    /// Without a scenario: how long to play, in seconds (default 10, max 120).
+    pub seconds: Option<u64>,
+    /// Take a screenshot during the play test (default true).
+    pub capture: Option<bool>,
+    /// Put the code folder's scripts into the open place first (default true; never in the cloud place).
+    pub sync_code: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StudioViewsArgs {
+    /// list, save (the current Studio camera, or position + look_at), remove, capture.
+    pub action: String,
+    /// The view to save or remove.
+    pub name: Option<String>,
+    /// Views to capture (default: all of the game's views, at most 8).
+    pub names: Option<Vec<String>>,
+    /// Camera position [x, y, z] to save instead of the current camera.
+    pub position: Option<[f64; 3]>,
+    /// Point the camera looks at [x, y, z].
+    pub look_at: Option<[f64; 3]>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -585,6 +632,24 @@ fn holder() -> Holder {
     }
 }
 
+/// How this session appears in the journal.
+pub(crate) fn agent_label() -> String {
+    holder().label
+}
+
+/// Text first, then the images (so the model sees them).
+fn with_images(text: String, images: &[(Vec<u8>, String)]) -> rmcp::model::CallToolResult {
+    use base64::Engine;
+    let mut content = vec![rmcp::model::ContentBlock::text(text)];
+    for (bytes, mime) in images {
+        content.push(rmcp::model::ContentBlock::image(
+            base64::engine::general_purpose::STANDARD.encode(bytes),
+            mime.as_str(),
+        ));
+    }
+    rmcp::model::CallToolResult::success(content)
+}
+
 fn err(e: anyhow::Error) -> String {
     format!("{e:#}")
 }
@@ -871,6 +936,151 @@ another holder has open is refused: use a scratch copy or wait."
             .await
             .map_err(err)?;
         to_text(&r)
+    }
+
+    #[tool(
+        description = "Check the game's code like RoVibe does before you may say you are done: types (luau-lsp, with the \
+Roblox API and the Rojo instance tree), lint (selene), format (stylua), build (rojo). Returns the problems with file:line. \
+Run it after a change instead of guessing; RoVibe's own checks only block on problems you added."
+    )]
+    async fn code_check(&self, Parameters(a): Parameters<CodeCheckArgs>) -> Result<String, String> {
+        let (cfg, paths, code) = {
+            let ctx = self
+                .ctx
+                .lock()
+                .map_err(|_| "internal lock poisoned".to_string())?;
+            let key = a
+                .game
+                .clone()
+                .or_else(own_game)
+                .ok_or_else(|| "which game? (game)".to_string())?;
+            let g = games::get(&ctx.db, &key).map_err(err)?;
+            let code = games::folders(&ctx.config, &g)
+                .get("code")
+                .cloned()
+                .ok_or_else(|| "this game has no code folder".to_string())?;
+            (ctx.config.clone(), ctx.paths.clone(), code)
+        };
+        let which = match &a.checks {
+            Some(l) if !l.is_empty() => rovibe_core::checks::parse_list(l).map_err(err)?,
+            _ => rovibe_core::checks::CODE_CHECKS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+        };
+        let r = blocking(move || {
+            let root =
+                rovibe_core::checks::project_root(&code, code.parent()).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "no Rojo project (default.project.json) in {}",
+                        code.display()
+                    )
+                })?;
+            let files: Option<Vec<std::path::PathBuf>> = a.files.map(|fs| {
+                fs.iter()
+                    .map(|f| {
+                        let p = rovibe_core::util::expand_tilde(f);
+                        if p.is_absolute() { p } else { root.join(p) }
+                    })
+                    .collect()
+            });
+            let tools = rovibe_core::checks::tools(&cfg, &paths);
+            Ok(rovibe_core::checks::run(
+                &tools,
+                &paths,
+                &root,
+                &which,
+                files.as_deref(),
+            ))
+        })
+        .await?;
+        Ok(r.text(60))
+    }
+
+    #[tool(
+        description = "Errors and warnings of Roblox Studio's Output for the place you opened (studio_switch), deduplicated, \
+each with its file and line in the code folder when it comes from a script there. During a play test: the server's and \
+the client's. By default only what came since your last call (all: true for everything). Needs the studio lock."
+    )]
+    async fn studio_errors(
+        &self,
+        Parameters(a): Parameters<StudioErrorsArgs>,
+    ) -> Result<String, String> {
+        let v = playtest::studio_errors(&self.ctx, a.all.unwrap_or(false))
+            .await
+            .map_err(err)?;
+        to_text(&v)
+    }
+
+    #[tool(
+        description = "Play-test your game in one call and get a short report: puts the code folder's scripts into the place you \
+opened (studio_switch: world or scratch), starts a play test, runs a scenario on the server (a file in the code folder's \
+tests/, or code; it may wait, and returns { ok = false, message = \"...\" } or errors to fail) or just plays a few seconds, \
+collects server and client errors with file:line, takes a screenshot, stops, and saves the report in the game's captures \
+folder. Missions that ask for a play test need one that passed after your last change. Needs the studio lock."
+    )]
+    async fn studio_test(
+        &self,
+        Parameters(a): Parameters<StudioTestArgs>,
+    ) -> Result<rmcp::model::CallToolResult, String> {
+        let (r, images) = playtest::studio_test(
+            &self.ctx,
+            playtest::TestArgs {
+                scenario: a.scenario,
+                code: a.code,
+                seconds: a.seconds,
+                capture: a.capture,
+                sync_code: a.sync_code,
+            },
+        )
+        .await
+        .map_err(err)?;
+        let mut text = r.summary.clone();
+        if let Some(s) = &r.synced {
+            text.push_str(&format!(
+                "\nScripts put into the place: {} updated, {} created{}.",
+                s.updated,
+                s.created,
+                if s.skipped.is_empty() {
+                    String::new()
+                } else {
+                    format!(", {} skipped ({})", s.skipped.len(), s.skipped.join(", "))
+                }
+            ));
+        }
+        text.push_str(&format!(
+            "\nReport: {}",
+            r.folder.join("report.json").display()
+        ));
+        Ok(with_images(text, &images))
+    }
+
+    #[tool(
+        description = "Camera views saved for your game, to SEE your visual work the same way before and after a change. \
+action: list; save (name; the current Studio camera, or position + look_at); remove (name); capture (all views, or names): \
+returns the screenshots and where the previous ones are, for comparison. Missions that ask for screenshots need a capture \
+after your last change. Needs the studio lock and your place open (studio_switch)."
+    )]
+    async fn studio_views(
+        &self,
+        Parameters(a): Parameters<StudioViewsArgs>,
+    ) -> Result<rmcp::model::CallToolResult, String> {
+        let (v, images) = playtest::studio_views(
+            &self.ctx,
+            playtest::ViewArgs {
+                action: a.action,
+                name: a.name,
+                names: a.names.unwrap_or_default(),
+                position: a.position,
+                look_at: a.look_at,
+            },
+        )
+        .await
+        .map_err(err)?;
+        Ok(with_images(
+            serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?,
+            &images,
+        ))
     }
 
     #[tool(

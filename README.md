@@ -64,6 +64,9 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
   done, failed) from Claude Code hooks, sessions opened in tabs, desktop notifications, four sub-agents
   (checker, playtester, 3D artist, audio) and bundled skills for VFX and animation, map building and Blender
   ([`docs/ADD_AGENT.md`](docs/ADD_AGENT.md#bundled-skills));
+- checks: agents hear about the type and lint errors they add as they edit (luau-lsp, selene, StyLua, Rojo),
+  cannot stop while they broke something, run play tests with scenarios, read Studio's errors with the file and line,
+  and capture saved camera views; each mission says what must pass ([`docs/CHECKS.md`](docs/CHECKS.md));
 - the library: every agent skill (RoVibe's, added from GitHub, per game, your own) as a book on a shelf, lent to
   every employee unless you take it back, retouched or written by an employee and accepted by you, with its history
   ([`docs/LIBRARY.md`](docs/LIBRARY.md));

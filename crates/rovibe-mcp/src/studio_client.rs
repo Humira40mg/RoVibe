@@ -67,6 +67,14 @@ impl SaveResult {
     }
 }
 
+/// The text items of a tool answer.
+pub fn texts(r: &rmcp::model::CallToolResult) -> Vec<String> {
+    r.content
+        .iter()
+        .filter_map(|c| c.as_text().map(|t| t.text.clone()))
+        .collect()
+}
+
 pub struct StudioMcp {
     client: RunningService<RoleClient, ()>,
     timeout: Duration,
@@ -111,23 +119,8 @@ impl StudioMcp {
         tool: &'static str,
         args: serde_json::Value,
     ) -> anyhow::Result<serde_json::Value> {
-        let mut p = CallToolRequestParams::new(tool);
-        if let serde_json::Value::Object(m) = args {
-            if !m.is_empty() {
-                p = p.with_arguments(m);
-            }
-        }
-        let r = tokio::time::timeout(self.timeout, self.client.call_tool(p))
-            .await
-            .with_context(|| format!("{tool}: no answer from Studio in time"))??;
-        let items: Vec<String> = r
-            .content
-            .iter()
-            .filter_map(|c| c.as_text().map(|t| t.text.clone()))
-            .collect();
-        if r.is_error == Some(true) {
-            bail!("{tool}: {}", items.join(" "));
-        }
+        let r = self.call_raw(tool, args, self.timeout).await?;
+        let items = texts(&r);
         if let Some(v) = r.structured_content.clone() {
             return Ok(v);
         }
@@ -139,6 +132,83 @@ impl StudioMcp {
                     .filter(|v| v.is_object())
             })
             .with_context(|| format!("unexpected {tool} answer: {}", items.join(" | ")))
+    }
+
+    /// Calls a tool and returns its whole answer (texts and images). A tool error is an `Err`.
+    pub async fn call_raw(
+        &self,
+        tool: &'static str,
+        args: serde_json::Value,
+        timeout: Duration,
+    ) -> anyhow::Result<rmcp::model::CallToolResult> {
+        let mut p = CallToolRequestParams::new(tool);
+        if let serde_json::Value::Object(m) = args {
+            if !m.is_empty() {
+                p = p.with_arguments(m);
+            }
+        }
+        let r = tokio::time::timeout(timeout, self.client.call_tool(p))
+            .await
+            .with_context(|| format!("{tool}: no answer from Studio in time"))??;
+        if r.is_error == Some(true) {
+            bail!("{tool}: {}", texts(&r).join(" "));
+        }
+        Ok(r)
+    }
+
+    /// Runs Luau in one of a Studio's data models (`Edit`, or `Server` / `Client` during a play test)
+    /// and returns the answer's texts.
+    pub async fn execute_luau(
+        &self,
+        studio_id: &str,
+        datamodel: &str,
+        code: &str,
+        timeout: Duration,
+    ) -> anyhow::Result<Vec<String>> {
+        let r = self
+            .call_raw(
+                "execute_luau",
+                serde_json::json!({ "studio_id": studio_id, "datamodel_type": datamodel, "code": code }),
+                timeout,
+            )
+            .await?;
+        Ok(texts(&r))
+    }
+
+    /// Starts or stops a play test.
+    pub async fn play(&self, studio_id: &str, start: bool) -> anyhow::Result<()> {
+        self.call_raw(
+            "start_stop_play",
+            serde_json::json!({ "studio_id": studio_id, "is_start": start }),
+            self.timeout.max(Duration::from_secs(60)),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// A screenshot of Studio's viewport: the images of the answer (bytes, MIME type), and its texts.
+    pub async fn capture(
+        &self,
+        studio_id: &str,
+        label: &str,
+    ) -> anyhow::Result<(Vec<(Vec<u8>, String)>, Vec<String>)> {
+        use base64::Engine;
+        let r = self
+            .call_raw(
+                "screen_capture",
+                serde_json::json!({ "studio_id": studio_id, "capture_id": label }),
+                self.timeout.max(Duration::from_secs(60)),
+            )
+            .await?;
+        let mut images = vec![];
+        for c in &r.content {
+            if let Some(i) = c.as_image() {
+                if let Ok(b) = base64::engine::general_purpose::STANDARD.decode(i.data.as_bytes()) {
+                    images.push((b, i.mime_type.clone()));
+                }
+            }
+        }
+        Ok((images, texts(&r)))
     }
 
     pub async fn list(&self) -> anyhow::Result<Vec<StudioInstance>> {

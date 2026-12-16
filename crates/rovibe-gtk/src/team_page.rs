@@ -561,6 +561,7 @@ impl TeamPage {
                     mission: None,
                     chat: false,
                     open: true,
+                    checks: vec![],
                 }),
                 None => me.mission_dialog(&slug, &gs, true),
             });
@@ -629,6 +630,7 @@ impl TeamPage {
                         mission: Some(id.clone()),
                         chat: false,
                         open: true,
+                        checks: vec![],
                     }),
                     (None, None) => (me.act.toast)(tr!("Add a game first.")),
                 });
@@ -873,6 +875,7 @@ impl TeamPage {
                         mission: None,
                         chat: false,
                         open: true,
+                        checks: vec![],
                     }),
                     None => (self.act.toast)(tr!("Add a game first.")),
                 },
@@ -1093,6 +1096,7 @@ impl TeamPage {
                         mission: Some(id.clone()),
                         chat: false,
                         open: true,
+                        checks: vec![],
                     }),
                     (None, None) => (me.act.toast)(tr!("Add a game first.")),
                 }
@@ -1410,8 +1414,8 @@ impl TeamPage {
             .build();
         group.add(&game_row);
         body.append(&group);
-        let (task, task_frame, done_when) = if talk {
-            (None, None, None)
+        let (task, task_frame, done_when, check_rows) = if talk {
+            (None, None, None, vec![])
         } else {
             let g = adw::PreferencesGroup::builder()
                 .title(tr!("The mission"))
@@ -1425,7 +1429,37 @@ impl TeamPage {
                 .build();
             more.add(&dw);
             body.append(&more);
-            (Some(v), Some(f), Some(dw))
+            // What must pass before the employee may say it is done (checks.rs).
+            let checks = adw::PreferencesGroup::builder()
+                .title(tr!("Before saying it is done"))
+                .build();
+            let default = self.ctx.borrow().config.checks.default.clone();
+            let mut rows = vec![];
+            for (key, title, sub) in [
+                ("types", tr!("Types"), tr!("No new type errors (luau-lsp)")),
+                ("lint", tr!("Lint"), tr!("No new lint errors (selene)")),
+                ("build", tr!("Build"), tr!("The Rojo project builds")),
+                (
+                    "playtest",
+                    tr!("Play test"),
+                    tr!("A play test passed after the last change"),
+                ),
+                (
+                    "views",
+                    tr!("Screenshots"),
+                    tr!("The saved views were captured after the last change"),
+                ),
+            ] {
+                let row = adw::SwitchRow::builder()
+                    .title(title)
+                    .subtitle(sub)
+                    .active(default.iter().any(|d| d == key))
+                    .build();
+                checks.add(&row);
+                rows.push((key, row));
+            }
+            body.append(&checks);
+            (Some(v), Some(f), Some(dw), rows)
         };
         let _ = task_frame;
         let err = error_label();
@@ -1463,6 +1497,24 @@ impl TeamPage {
             {
                 text.push_str(&format!("\n\n{}", tr!("Done when: {w}", w)));
             }
+            let checks: Vec<String> = check_rows
+                .iter()
+                .filter(|(_, r)| r.is_active())
+                .map(|(k, _)| k.to_string())
+                .collect();
+            // Same as the default: say nothing, so a later change of the default applies.
+            let default = me.ctx.borrow().config.checks.default.clone();
+            let checks = if !check_rows.is_empty()
+                && (checks.len() != default.len() || checks.iter().any(|c| !default.contains(c)))
+            {
+                if checks.is_empty() {
+                    vec!["none".to_string()]
+                } else {
+                    checks
+                }
+            } else {
+                vec![]
+            };
             let req = AgentRequest {
                 game: slugs[game_row.selected() as usize].clone(),
                 task: text,
@@ -1473,6 +1525,7 @@ impl TeamPage {
                 mission: None,
                 chat: false,
                 open: true,
+                checks,
             };
             b.set_sensitive(false);
             let (me, d, err, b) = (me.clone(), d.clone(), err.clone(), b.clone());

@@ -2,6 +2,11 @@
 //! State lives in `$FAKE_STUDIO_DIR`: `opened` holds the file open in "Studio" (written by the fake
 //! launcher; a `roblox-studio:` link is a cloud place), `needs_user` makes `save_place` answer
 //! NeedsUserAction, `saves` counts saves (`cloud_saves` those of a cloud place).
+//!
+//! Play tests (`tests/playtest.rs`): `playing` exists during a play test; `execute_luau` appends each
+//! script to `luau.log` and answers like the real server would for RoVibe's scripts (a log history from
+//! `logs_<Server|Client|Edit>.json`, the scenario's result from `scenario.json`); `screen_capture` returns
+//! a tiny PNG.
 
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -22,8 +27,97 @@ struct Id {
     studio_id: String,
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct Luau {
+    studio_id: String,
+    datamodel_type: String,
+    code: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct Play {
+    studio_id: String,
+    is_start: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct Capture {
+    studio_id: String,
+    capture_id: String,
+}
+
+/// A 1×1 PNG.
+const PNG: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0,
+    0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99, 0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
 #[tool_router]
 impl Fake {
+    #[tool(description = "run luau")]
+    fn execute_luau(&self, Parameters(a): Parameters<Luau>) -> CallToolResult {
+        use std::io::Write;
+        let _ = a.studio_id;
+        let mut log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("luau.log"))
+            .unwrap();
+        let _ = writeln!(log, "--- {}\n{}", a.datamodel_type, a.code);
+        let playing = self.dir.join("playing").exists();
+        if a.datamodel_type != "Edit" && !playing {
+            return CallToolResult::error(vec![ContentBlock::text("not in a play test")]);
+        }
+        let v = if a.code.contains("IsRunning") {
+            serde_json::json!(true)
+        } else if a.code.contains("GetLogHistory") {
+            std::fs::read_to_string(self.dir.join(format!("logs_{}.json", a.datamodel_type)))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or(serde_json::json!([]))
+        } else if a.code.contains("__ITEMS") {
+            serde_json::json!({ "updated": a.code.matches("\"p\":").count(), "created": 0, "skipped": [] })
+        } else if a.code.contains("__scenario") {
+            std::fs::read_to_string(self.dir.join("scenario.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or(serde_json::json!({ "ok": true, "message": "" }))
+        } else if a.code.contains("LookVector") {
+            serde_json::json!({ "p": [1, 2, 3], "l": [0, 0, 0] })
+        } else {
+            serde_json::json!(true)
+        };
+        // Like the real server, the return value comes as a quoted string.
+        CallToolResult::success(vec![ContentBlock::text(
+            serde_json::to_string(&format!("<<RV>>{v}<</RV>>")).unwrap(),
+        )])
+    }
+
+    #[tool(description = "play")]
+    fn start_stop_play(&self, Parameters(a): Parameters<Play>) -> String {
+        let _ = a.studio_id;
+        let f = self.dir.join("playing");
+        if a.is_start {
+            std::fs::write(&f, "1").unwrap();
+        } else {
+            let _ = std::fs::remove_file(&f);
+        }
+        "ok".into()
+    }
+
+    #[tool(description = "capture")]
+    fn screen_capture(&self, Parameters(a): Parameters<Capture>) -> CallToolResult {
+        use base64::Engine;
+        let _ = (a.studio_id, a.capture_id);
+        CallToolResult::success(vec![ContentBlock::image(
+            base64::engine::general_purpose::STANDARD.encode(PNG),
+            "image/png",
+        )])
+    }
+
     #[tool(description = "list")]
     fn list_roblox_studios(&self) -> String {
         let opened = std::fs::read_to_string(self.dir.join("opened")).unwrap_or_default();

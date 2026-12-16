@@ -299,6 +299,7 @@ impl App {
                         mission: None,
                         chat: false,
                         open: true,
+                        checks: vec![],
                     };
                     app.start_agent(req, Rc::new(|_| {}));
                 }
@@ -1895,6 +1896,7 @@ impl App {
             mission: None,
             chat: false,
             open: true,
+            checks: vec![],
         };
         self.start_agent(req, Rc::new(|_| {}));
     }

@@ -185,6 +185,8 @@ pub struct AgentRequest {
     pub chat: bool,
     /// Open the session in a tab once started.
     pub open: bool,
+    /// Checks a new mission must pass before it is done (empty: the config's default).
+    pub checks: Vec<String>,
 }
 
 impl AgentRequest {
@@ -211,6 +213,9 @@ impl AgentRequest {
         }
         if self.chat {
             a.push("--chat".into());
+        }
+        if !self.checks.is_empty() {
+            a.extend(["--check".into(), self.checks.join(",")]);
         }
         a
     }
@@ -339,6 +344,7 @@ pub fn new_agent(
             mission: None,
             chat: false,
             open: true,
+            checks: vec![],
         };
         b.set_sensitive(false);
         err.set_visible(false);

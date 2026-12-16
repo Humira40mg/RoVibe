@@ -1132,6 +1132,8 @@ pub struct Mission {
     pub game: Option<String>,
     pub state: String,
     pub done_when: Option<String>,
+    /// What must pass before the work is done (checks.rs); empty: `[checks] default`.
+    pub checks: Vec<String>,
     pub created: Option<String>,
     pub instruction: String,
     pub has_relay: bool,
@@ -1143,6 +1145,8 @@ pub struct NewMission {
     pub game: Option<String>,
     pub instruction: String,
     pub done_when: Option<String>,
+    /// Checks the work must pass (checks.rs); empty: `[checks] default`.
+    pub checks: Vec<String>,
 }
 
 fn mission_at(d: &Path) -> anyhow::Result<Mission> {
@@ -1158,13 +1162,15 @@ fn mission_at(d: &Path) -> anyhow::Result<Mission> {
         game: fm.scalar("game"),
         state: fm.scalar("state").unwrap_or_else(|| "open".into()),
         done_when: fm.scalar("done_when"),
+        checks: fm.list("checks"),
         created: fm.scalar("created"),
         instruction: body.trim().to_string(),
         has_relay: d.join("RELAIS.md").is_file(),
     })
 }
 
-fn mission_dir(env: &Environment, slug: &str, id: &str) -> anyhow::Result<PathBuf> {
+/// The folder of a current employee's mission (`missions/<id>`).
+pub fn mission_dir(env: &Environment, slug: &str, id: &str) -> anyhow::Result<PathBuf> {
     anyhow::ensure!(
         !id.is_empty() && !id.contains(['/', '.']),
         "« {id} » is not a mission id"
@@ -1210,6 +1216,9 @@ pub fn create_mission(
     set_opt(&mut fm, "game", &m.game);
     fm.set("state", FmValue::Scalar("open".into()));
     set_opt(&mut fm, "done_when", &opt(m.done_when.clone()));
+    if !m.checks.is_empty() {
+        fm.set("checks", FmValue::List(m.checks.clone()));
+    }
     fm.set("created", FmValue::Scalar(today()));
     crate::util::write_atomic(
         &d.join("MISSION.md"),
@@ -1319,6 +1328,12 @@ pub fn mission_briefing(env: &Environment, slug: &str, id: &str) -> Option<Strin
     );
     if let Some(w) = &m.done_when {
         out.push_str(&format!("\nDone when: {w}\n"));
+    }
+    if !m.checks.is_empty() {
+        out.push_str(&format!(
+            "\nChecks this mission must pass before you finish: {} (see `code_check`, `studio_test`, `studio_views`).\n",
+            m.checks.join(", ")
+        ));
     }
     out.push_str(
         "\nThis session works on this mission only. When it is done, say so plainly in your last answer: the \
@@ -2196,6 +2211,7 @@ mod tests {
                 game: Some("boat".into()),
                 instruction: "Refais la boutique".into(),
                 done_when: Some("testée".into()),
+                checks: vec!["types".into(), "playtest".into()],
             },
             false,
         )

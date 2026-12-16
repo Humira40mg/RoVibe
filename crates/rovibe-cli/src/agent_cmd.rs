@@ -13,6 +13,8 @@ use serde_json::json;
 use crate::{fmt_time, print_json};
 
 #[derive(Subcommand)]
+// Parsed once per run: the size of the `Start` variant does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum AgentCmd {
     /// Start an agent on a game: a Claude Code background session in the game's code folder.
     Start {
@@ -54,6 +56,10 @@ pub enum AgentCmd {
         /// A conversation with the employee, not a mission: the task is just the first message.
         #[arg(long, requires = "employee", conflicts_with = "mission")]
         chat: bool,
+        /// Checks the new mission must pass before it is done (types, lint, format, build, playtest,
+        /// views; repeat or separate with commas). Default: the config's `[checks] default`.
+        #[arg(long = "check", value_delimiter = ',')]
+        checks: Vec<String>,
         /// Open the session in this terminal right away.
         #[arg(long)]
         attach: bool,
@@ -209,6 +215,7 @@ pub fn agent_cmd(c: AgentCmd, json: bool) -> anyhow::Result<()> {
             employee,
             mission,
             chat,
+            checks,
             attach,
         } => {
             let g = games::get(&ctx.db, &game)?;
@@ -231,6 +238,7 @@ pub fn agent_cmd(c: AgentCmd, json: bool) -> anyhow::Result<()> {
                     mission,
                     extra_dirs: vec![],
                     chat,
+                    checks: rovibe_core::checks::parse_list(&checks)?,
                 },
                 &rovibe_exe(),
             )?;

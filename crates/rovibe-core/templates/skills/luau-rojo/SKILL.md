@@ -35,7 +35,19 @@ lock), and code in `src/`.
 
 ## Checks
 
-- `rojo build -o /tmp/check.rbxl` must succeed.
-- Use `selene` and `stylua` if they are configured in this folder.
+You are not done until you have checked your work. Fix every problem you added; old ones are not yours.
+
+- `code_check` (rovibe MCP) runs `luau-lsp` (types, with the Roblox API and this project's instance tree),
+  `selene`, `stylua` and `rojo build` and answers with `file:line`. Run it after a change and before you finish.
+  (`rovibe check` does the same from a shell.) Claude Code sessions are also checked after each edit and before
+  they stop.
+- A feature is only done when it ran. With the studio lock and a session open (`studio_switch`, `scratch` for
+  risky tests): `studio_test` puts this folder's scripts in the place, plays, runs a scenario, returns the server
+  and client errors with a screenshot, and stops. Write scenarios in `tests/<name>.scenario.luau`: server code that
+  exercises the feature and raises an error or returns `{ ok = false, message = "…" }` when it is wrong.
+- `studio_errors` lists what went wrong in Studio's Output since your last call, with the file and line here.
+- For anything visible, save a camera view once (`studio_views` action `save`) and `capture` after your change: you
+  get the image and the previous one to compare.
+- Your mission lists the checks it needs; do the ones it names.
 
 Never invent an API: check https://create.roblox.com/docs when unsure.

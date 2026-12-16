@@ -137,6 +137,7 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
             "cloud_thumbnail_add",
             "cloud_thumbnails_list",
             "cloud_thumbnails_set",
+            "code_check",
             "feedback_list",
             "feedback_reply",
             "feedback_triage",
@@ -153,7 +154,10 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
             "memory_search",
             "memory_write",
             "publish_saved",
-            "studio_switch"
+            "studio_errors",
+            "studio_switch",
+            "studio_test",
+            "studio_views"
         ]
     );
 
