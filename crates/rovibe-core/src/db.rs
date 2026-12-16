@@ -448,6 +448,43 @@ ALTER TABLE lock_new RENAME TO lock;
 ALTER TABLE studio_session ADD COLUMN owner_pid INTEGER;
 ALTER TABLE studio_session ADD COLUMN owner_starttime INTEGER;
 "#,
+    // 19 — memory v2 (memory.rs, team.rs): the employee an agent works as, dated facts (a note's
+    // `status`), how often notes are read or recalled, and the word-for-word archive of past sessions
+    // (`_equipe/<employee>/archives/*.txt`, indexed like the notes: the files are the source of truth).
+    // Every note is read again once, to pick up `status`.
+    r#"
+ALTER TABLE agent ADD COLUMN employee TEXT;
+ALTER TABLE memory_note ADD COLUMN status TEXT;
+ALTER TABLE memory_note ADD COLUMN reads INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE memory_note ADD COLUMN recalls INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE memory_note ADD COLUMN last_used INTEGER;
+UPDATE memory_note SET mtime = 0;
+CREATE TABLE memory_archive (
+  id INTEGER PRIMARY KEY,
+  environment TEXT NOT NULL,
+  path TEXT NOT NULL,                    -- relative to the vault, '/' separated, with .txt
+  employee TEXT,                         -- folder under _equipe (`_commun`: agents without one)
+  game TEXT,
+  session TEXT,
+  mtime INTEGER NOT NULL, size INTEGER NOT NULL,
+  body TEXT NOT NULL,
+  UNIQUE (environment, path)
+);
+CREATE VIRTUAL TABLE memory_archive_fts USING fts5(
+  body, content='memory_archive', content_rowid='id',
+  tokenize = 'unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER memory_archive_ai AFTER INSERT ON memory_archive BEGIN
+  INSERT INTO memory_archive_fts(rowid, body) VALUES (new.id, new.body);
+END;
+CREATE TRIGGER memory_archive_ad AFTER DELETE ON memory_archive BEGIN
+  INSERT INTO memory_archive_fts(memory_archive_fts, rowid, body) VALUES ('delete', old.id, old.body);
+END;
+CREATE TRIGGER memory_archive_au AFTER UPDATE ON memory_archive BEGIN
+  INSERT INTO memory_archive_fts(memory_archive_fts, rowid, body) VALUES ('delete', old.id, old.body);
+  INSERT INTO memory_archive_fts(rowid, body) VALUES (new.id, new.body);
+END;
+"#,
 ];
 
 /// Opens the database, sets the connection pragmas and runs pending migrations.

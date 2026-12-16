@@ -60,6 +60,8 @@ pub struct Agent {
     pub ended_at: Option<i64>,
     /// When it was archived (by hand, or idle for `[agents] archive_after_h`); `None`: in the list.
     pub archived_at: Option<i64>,
+    /// The employee it works as (team.rs), whose memory and playbook it gets.
+    pub employee: Option<String>,
 }
 
 impl Agent {
@@ -79,7 +81,7 @@ impl Agent {
 
 const SELECT: &str = "SELECT a.id, a.name, a.game_id, g.slug, a.task, a.cwd, a.worktree, a.backend, \
      a.handle, a.claude_session_id, a.model, a.state, a.waiting_for, a.last_message, a.started_at, \
-     a.updated_at, a.ended_at, a.archived_at FROM agent a LEFT JOIN game g ON g.id = a.game_id";
+     a.updated_at, a.ended_at, a.archived_at, a.employee FROM agent a LEFT JOIN game g ON g.id = a.game_id";
 
 fn from_row(r: &Row) -> rusqlite::Result<Agent> {
     Ok(Agent {
@@ -101,6 +103,7 @@ fn from_row(r: &Row) -> rusqlite::Result<Agent> {
         updated_at: r.get(15)?,
         ended_at: r.get(16)?,
         archived_at: r.get(17)?,
+        employee: r.get(18)?,
     })
 }
 
@@ -222,12 +225,13 @@ pub struct NewAgent {
     pub backend: String,
     pub model: Option<String>,
     pub session_id: Option<String>,
+    pub employee: Option<String>,
 }
 
 pub fn create(conn: &Connection, n: &NewAgent, at: i64) -> anyhow::Result<Agent> {
     conn.execute(
         "INSERT INTO agent (name, game_id, task, cwd, backend, model, claude_session_id, state, \
-         started_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,'working',?8,?8)",
+         started_at, updated_at, employee) VALUES (?1,?2,?3,?4,?5,?6,?7,'working',?8,?8,?9)",
         params![
             n.name,
             n.game_id,
@@ -236,7 +240,8 @@ pub fn create(conn: &Connection, n: &NewAgent, at: i64) -> anyhow::Result<Agent>
             n.backend,
             n.model,
             n.session_id,
-            at
+            at,
+            n.employee
         ],
     )
     .with_context(|| format!("creating agent « {} »", n.name))?;
@@ -536,7 +541,7 @@ pub fn change_for_hook(a: &Agent, input: &Value) -> Option<(Change, Option<Strin
 
 /// The agent a hook input is about: `agent_id` from `--agent`, else its session id. None for sessions
 /// RoVibe did not start.
-fn hook_agent(
+pub fn hook_agent(
     conn: &Connection,
     input: &Value,
     agent_id: Option<i64>,
@@ -857,7 +862,7 @@ pub fn guard_hook(cfg: &Config, rovibe: &Path) -> Value {
 /// agent's own state, and players' feedback (the developer hands it to agents; `stats.feedback_agent_replies =
 /// "draft"` keeps their replies for the developer's yes). Locks, `studio_switch` and asset changes still
 /// ask (permission mode permitting).
-pub const ROVIBE_ALLOWED: [&str; 21] = [
+pub const ROVIBE_ALLOWED: [&str; 26] = [
     "game_list",
     "game_show",
     "lock_status",
@@ -869,6 +874,11 @@ pub const ROVIBE_ALLOWED: [&str; 21] = [
     "memory_read",
     "memory_related",
     "memory_write",
+    "memory_recall",
+    "carnet_add",
+    "carnet_edit",
+    "carnet_remove",
+    "carnet_vote",
     "live_summary",
     "feedback_list",
     "feedback_triage",
@@ -919,12 +929,20 @@ pub fn session_settings(
         "matcher": STUDIO_TOOLS,
         "hooks": [{ "type": "command", "command": cmd, "timeout": 5 }],
     });
+    // The memory recall answers each message with notes: Claude waits for it (it is quick).
+    let prompt = if cfg.memory.recall {
+        sync.clone()
+    } else {
+        quick(None)
+    };
     json!({
         "env": env,
         "permissions": { "allow": ROVIBE_ALLOWED.iter().map(|t| format!("mcp__rovibe__{t}")).collect::<Vec<_>>() },
         "hooks": {
             "SessionStart": sync,
-            "UserPromptSubmit": quick(None),
+            "UserPromptSubmit": prompt,
+            // Before a compaction: the session goes into the archive, and the summary keeps what matters.
+            "PreCompact": sync,
             "PermissionRequest": quick(None),
             "PostToolUse": quick(None),
             "Notification": quick(Some(&NEEDS_YOU.join("|"))),
@@ -1106,6 +1124,8 @@ pub struct StartOptions {
     /// Continue this Claude Code session (`--resume`) instead of starting a new conversation; `task` is
     /// then the next message.
     pub resume: Option<String>,
+    /// Work as this employee (team.rs): their CLI, model, playbook and memory.
+    pub employee: Option<String>,
 }
 
 /// A command line: program, arguments, folder, and the session's environment (`ROVIBE_*`), which goes
@@ -1200,17 +1220,30 @@ pub fn plan_launch(
     env.insert("ROVIBE_AGENT".into(), a.name.clone());
     env.insert("ROVIBE_AGENT_ID".into(), a.id.to_string());
     env.insert("ROVIBE_AGENT_LABEL".into(), a.label());
+    if let Some(e) = &a.employee {
+        env.insert("ROVIBE_EMPLOYEE".into(), e.clone());
+    }
     if let Some(h) = std::env::var_os("ROVIBE_HOME").filter(|v| !v.is_empty()) {
         env.insert("ROVIBE_HOME".into(), h.to_string_lossy().into_owned());
     }
     let settings = dir.join("settings.json");
     let mut s = session_settings(cfg, rovibe, a.id, &env);
+    let mut extra_dirs = vec![];
     // The game's context documents are outside the code folder: reading them needs no permission prompt.
     if let Some(d) = crate::games::folders(cfg, g)
         .remove("docs")
         .filter(|d| d.is_dir())
     {
-        s["permissions"]["additionalDirectories"] = json!([d]);
+        extra_dirs.push(d);
+    }
+    // Claude Code's auto memory goes to the employee's folder (or the common one of agents without an
+    // employee) inside the vault, instead of a folder of its own nobody else sees.
+    if let Some(mem) = auto_memory_dir(cfg, g, a.employee.as_deref()) {
+        s["autoMemoryDirectory"] = json!(mem);
+        extra_dirs.push(mem);
+    }
+    if !extra_dirs.is_empty() {
+        s["permissions"]["additionalDirectories"] = json!(extra_dirs);
     }
     crate::util::write_atomic(&settings, serde_json::to_string_pretty(&s)?.as_bytes())?;
 
@@ -1300,6 +1333,16 @@ pub fn plan_launch(
             }
         }
     })
+}
+
+/// Where an agent's Claude Code auto memory goes: its employee's folder, else the common folder of the
+/// game's vault (created). `None` when the game has no environment.
+pub fn auto_memory_dir(cfg: &Config, g: &Game, employee: Option<&str>) -> Option<PathBuf> {
+    let env = cfg.environment(&g.environment)?;
+    match employee {
+        Some(e) => crate::team::current(env, e).ok().map(|e| e.dir),
+        None => crate::team::ensure_common(env).ok(),
+    }
 }
 
 /// A TOML value for a `-c key=value` override (JSON strings and arrays are valid TOML).
@@ -1455,7 +1498,7 @@ pub fn plan_cli_launch(
 }
 
 /// Runs `c` and returns (success, stdout + stderr), killing it after `limit`.
-fn run_with_timeout(mut c: Command, limit: Duration) -> anyhow::Result<(bool, String)> {
+pub(crate) fn run_with_timeout(mut c: Command, limit: Duration) -> anyhow::Result<(bool, String)> {
     let mut child = c
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1538,6 +1581,37 @@ pub fn start(
     } else {
         o
     };
+    // An employee brings their CLI, model and name, unless the options say otherwise.
+    let employee = match &o.employee {
+        Some(slug) => {
+            let env = cfg
+                .environment(&g.environment)
+                .with_context(|| format!("« {} » has no environment", g.slug))?;
+            let e = crate::team::current(env, slug)?;
+            anyhow::ensure!(
+                e.profile.games.is_empty() || e.profile.games.iter().any(|x| x == &g.slug),
+                "{} does not work on « {} » (their games: {})",
+                e.profile.name,
+                g.slug,
+                e.profile.games.join(", ")
+            );
+            Some(e.profile)
+        }
+        None => None,
+    };
+    let with_employee;
+    let o = match &employee {
+        Some(p) => {
+            with_employee = StartOptions {
+                cli: o.cli.clone().or(Some(p.cli.clone())),
+                model: o.model.clone().or(p.model.clone()),
+                name: o.name.clone().or(Some(p.slug.clone())),
+                ..o.clone()
+            };
+            &with_employee
+        }
+        None => o,
+    };
     let cli = o.cli.clone().unwrap_or(cfg.agents.cli.clone());
     let profile = if cli == "claude" {
         None
@@ -1583,15 +1657,29 @@ pub fn start(
             } else {
                 None
             },
+            employee: employee.as_ref().map(|p| p.slug.clone()),
         },
         at,
     )?;
     let launch = match &profile {
         Some(p) => {
             let memory = if cfg.memory.briefing {
-                crate::memory::briefing(conn, cfg, &g.slug, cfg.memory.briefing_chars)
+                // The team part first (who they are, their playbook and index: no auto memory here).
+                let team = cfg.environment(&g.environment).and_then(|env| {
+                    crate::team::briefing(
+                        env,
+                        a.employee.as_deref(),
+                        true,
+                        cfg.memory.briefing_chars,
+                    )
+                });
+                let game = crate::memory::briefing(conn, cfg, &g.slug, cfg.memory.briefing_chars)
                     .ok()
-                    .flatten()
+                    .flatten();
+                match (team, game) {
+                    (Some(t), Some(m)) => Some(format!("{}\n\n{}", t.trim_end(), m.trim_end())),
+                    (t, m) => t.or(m),
+                }
             } else {
                 None
             };

@@ -601,6 +601,7 @@ mod tests {
             updated_at: None,
             ended_at: None,
             archived_at: None,
+            employee: None,
         }
     }
 

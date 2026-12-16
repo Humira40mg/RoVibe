@@ -22,6 +22,9 @@ pub enum MemoryCmd {
         kind: Option<String>,
         #[arg(long, default_value_t = 20)]
         limit: usize,
+        /// Also notes a newer one replaced.
+        #[arg(long)]
+        include_outdated: bool,
         #[arg(long)]
         env: Option<String>,
     },
@@ -61,6 +64,38 @@ pub enum MemoryCmd {
         /// Asset ids, comma-separated.
         #[arg(long, value_delimiter = ',')]
         assets: Option<Vec<i64>>,
+        /// A note this one replaces (a fact that changed): it is kept, marked outdated, and no longer
+        /// comes up in searches.
+        #[arg(long)]
+        replaces: Option<String>,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Search past agent sessions, word for word (the archives of the team and of other agents).
+    Recall {
+        words: Vec<String>,
+        /// Only this employee's sessions (`_commun`: agents without one).
+        #[arg(long)]
+        employee: Option<String>,
+        #[arg(long)]
+        game: Option<String>,
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// The latest changes of the vault (git), or those of one file or folder.
+    Log {
+        /// A file or folder of the vault, e.g. `_equipe/lea` or `boat-race/Shop.md`.
+        path: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Undo one change of the vault (its id from `memory log`); later changes stay.
+    Undo {
+        change: String,
         #[arg(long)]
         env: Option<String>,
     },
@@ -125,6 +160,7 @@ pub fn memory_cmd(c: MemoryCmd, json: bool) -> anyhow::Result<()> {
             game,
             kind,
             limit,
+            include_outdated,
             env,
         } => {
             let e = env_for(&ctx, env.as_deref(), game.as_deref())?;
@@ -140,6 +176,7 @@ pub fn memory_cmd(c: MemoryCmd, json: bool) -> anyhow::Result<()> {
                     game,
                     kind,
                     limit,
+                    include_outdated,
                 },
             )?;
             if json {
@@ -225,6 +262,7 @@ pub fn memory_cmd(c: MemoryCmd, json: bool) -> anyhow::Result<()> {
             tags,
             files,
             assets,
+            replaces,
             env,
         } => {
             let e = env_for(&ctx, env.as_deref(), game.as_deref())?.clone();
@@ -254,6 +292,7 @@ pub fn memory_cmd(c: MemoryCmd, json: bool) -> anyhow::Result<()> {
                     files,
                     assets,
                     author: author(),
+                    replaces,
                 },
             )?;
             journal::log(
@@ -271,6 +310,78 @@ pub fn memory_cmd(c: MemoryCmd, json: bool) -> anyhow::Result<()> {
                 if w.created { "created" } else { "updated" },
                 display_path(&w.file)
             );
+            Ok(())
+        }
+        MemoryCmd::Recall {
+            words,
+            employee,
+            game,
+            limit,
+            env,
+        } => {
+            let e = env_for(&ctx, env.as_deref(), game.as_deref())?;
+            let game = match game {
+                Some(g) => Some(games::get(&ctx.db, &g)?.slug),
+                None => None,
+            };
+            let hits = rovibe_core::team::recall_archives(
+                &ctx.db,
+                e,
+                &words.join(" "),
+                employee.as_deref(),
+                game.as_deref(),
+                limit,
+            )?;
+            if json {
+                return print_json(&hits);
+            }
+            if hits.is_empty() {
+                println!("nothing found");
+            }
+            for h in hits {
+                println!(
+                    "{}  [{}{}]\n  {}",
+                    h.path,
+                    h.employee.unwrap_or_default(),
+                    h.game.map(|g| format!(", {g}")).unwrap_or_default(),
+                    h.snippet
+                );
+            }
+            Ok(())
+        }
+        MemoryCmd::Log { path, limit, env } => {
+            let e = env_for(&ctx, env.as_deref(), None)?;
+            let l = rovibe_core::vaultgit::log(&memory::vault(e), path.as_deref(), limit)?;
+            if json {
+                return print_json(&l);
+            }
+            if l.is_empty() {
+                println!("no history yet ([memory] git, and git installed)");
+            }
+            for c in l {
+                let (y, mo, d, h, mi, _) = rovibe_core::util::civil(c.at);
+                println!(
+                    "{}  {y:04}-{mo:02}-{d:02} {h:02}:{mi:02}  {}",
+                    c.id, c.message
+                );
+            }
+            Ok(())
+        }
+        MemoryCmd::Undo { change, env } => {
+            let e = env_for(&ctx, env.as_deref(), None)?;
+            let id = rovibe_core::vaultgit::undo(&memory::vault(e), &change)?;
+            memory::sync(&ctx.db, e)?;
+            journal::log(
+                &ctx.db,
+                &author(),
+                None,
+                "memory.undo",
+                &json!({ "change": change, "commit": id }),
+            )?;
+            if json {
+                return print_json(&json!({ "undone": change, "commit": id }));
+            }
+            println!("undone ({id})");
             Ok(())
         }
         MemoryCmd::Rm { note, yes, env } => {
