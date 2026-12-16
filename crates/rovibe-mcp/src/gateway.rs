@@ -316,6 +316,7 @@ impl Gw {
                     ttl_s: c.config.locks.default_ttl_min * 60,
                     max_hold_s: c.config.locks.max_hold_min * 60,
                     idle_s: 0,
+                    holders: c.lock_holders(Resource::Gpu),
                 };
                 locks::try_acquire(&c.db, &req, now(), &|p| p.is_alive())
                     .map_err(|e| format!("{e:#}"))?
@@ -343,7 +344,7 @@ impl Gw {
                 Acquire::AlreadyHeld { .. } => return Ok(()),
                 Acquire::Queued { position, held_by } => {
                     // Held by the same agent session (e.g. its `rovibe mcp` took it with lock_acquire).
-                    let mine = held_by.as_ref().is_some_and(|l| {
+                    let mine = held_by.iter().any(|l| {
                         let o = self.holder.owner.pid;
                         l.owner_pid == o
                             || procs::ancestors(l.owner_pid).iter().any(|(p, _)| *p == o)
@@ -356,11 +357,21 @@ impl Gw {
                     if started.elapsed() >= wait {
                         let c = self.ctx.lock().unwrap();
                         let _ = locks::leave_queue(&c.db, Resource::Gpu, self.holder.owner);
-                        let who = held_by
-                            .map(|l| {
-                                format!("{} (expires {})", l.holder_label, fmt_clock(l.expires_at))
-                            })
-                            .unwrap_or_else(|| "someone ahead in the queue".into());
+                        let who = if held_by.is_empty() {
+                            "someone ahead in the queue".to_string()
+                        } else {
+                            held_by
+                                .iter()
+                                .map(|l| {
+                                    format!(
+                                        "{} (expires {})",
+                                        l.holder_label,
+                                        fmt_clock(l.expires_at)
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        };
                         return Err(format!(
                             "{} needs the GPU, which is in use by {who}; you were #{position} in the queue after \
                              waiting {} s. Try again later, or ask the user (lock_status shows who holds it).",
@@ -394,7 +405,7 @@ impl Gw {
         if let Ok(l) = locks::release(
             &c.db,
             Resource::Gpu,
-            Some(self.holder.owner),
+            locks::Release::Mine(self.holder.owner),
             &self.holder.label,
         ) {
             locks::disarm_timer(&l);

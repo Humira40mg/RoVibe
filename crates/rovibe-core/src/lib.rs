@@ -73,4 +73,12 @@ impl Ctx {
     pub fn save_config(&self) -> anyhow::Result<()> {
         self.config.save(&self.paths.config_file())
     }
+
+    /// How many may hold `res` at once, read from the config file now, so a change made in the window
+    /// reaches agents' long-running `rovibe mcp` processes at their next acquisition.
+    pub fn lock_holders(&self, res: locks::Resource) -> usize {
+        Config::load_or_default(&self.paths.config_file())
+            .map(|c| c.locks.holders(res))
+            .unwrap_or_else(|_| self.config.locks.holders(res))
+    }
 }

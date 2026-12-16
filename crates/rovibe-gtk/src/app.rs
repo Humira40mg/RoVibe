@@ -1953,7 +1953,11 @@ impl App {
         dialogs::settings(
             self.window.upcast_ref(),
             self.ctx.clone(),
-            move |m| me.toast(&m),
+            move |m| {
+                me.toast(&m);
+                me.refresh_status();
+                me.after_status();
+            },
             move || {
                 crate::RESTART.store(true, std::sync::atomic::Ordering::SeqCst);
                 let app = window.application();
@@ -2169,28 +2173,33 @@ impl App {
             ),
             None => tr!("Env: none").into(),
         });
-        let holder = |res: &str| -> String {
-            ctx.db
-                .query_row(
-                    "SELECT holder_label, MIN(expires_at, CASE WHEN idle_s > 0 \
-                     THEN COALESCE(last_used_at, acquired_at) + idle_s ELSE expires_at END) \
-                     FROM lock WHERE resource = ?1",
-                    [res],
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
-                )
-                .map(|(h, exp)| {
+        let holder = |res: Resource| -> String {
+            let held = rovibe_core::locks::holders(&ctx.db, res).unwrap_or_default();
+            if held.is_empty() {
+                return tr!("free").into();
+            }
+            let n = ctx.lock_holders(res);
+            let names = held
+                .iter()
+                .map(|l| {
                     tr!(
                         "{h} ({v1} min left)",
-                        h,
-                        v1 = ((exp - rovibe_core::util::now()).max(0) + 59) / 60
+                        h = l.holder_label,
+                        v1 = ((l.deadline() - rovibe_core::util::now()).max(0) + 59) / 60
                     )
                 })
-                .unwrap_or_else(|_| "free".into())
+                .collect::<Vec<_>>()
+                .join(", ");
+            if n > 1 {
+                format!("{names} · {}/{n}", held.len())
+            } else {
+                names
+            }
         };
         self.status_studio
-            .set_text(&tr!("Studio: {v1}", v1 = holder("studio")));
+            .set_text(&tr!("Studio: {v1}", v1 = holder(Resource::Studio)));
         self.status_gpu
-            .set_text(&tr!("GPU: {v1}", v1 = holder("gpu")));
+            .set_text(&tr!("GPU: {v1}", v1 = holder(Resource::Gpu)));
         let queued: i64 = ctx
             .db
             .query_row("SELECT count(*) FROM lock_queue", [], |r| r.get(0))
@@ -2316,7 +2325,31 @@ impl App {
                     },
                 );
             }
-            StudioAction::Break(res) => self.confirm_break(res),
+            StudioAction::Break(lock) => self.confirm_break(*lock),
+            StudioAction::SetHolders(res, n) => {
+                let r = {
+                    let mut ctx = self.ctx.borrow_mut();
+                    // From the file: a change made meanwhile from the command line is kept.
+                    if let Ok(c) = rovibe_core::Config::load_or_default(&ctx.paths.config_file()) {
+                        ctx.config = c;
+                    }
+                    ctx.config.locks.set_holders(res, n);
+                    ctx.save_config()
+                };
+                match r {
+                    Ok(()) => self.toast(&match res {
+                        Resource::Studio => tr!("Studio: {n} at once", n),
+                        Resource::Gpu => tr!("GPU: {n} at once", n),
+                    }),
+                    Err(e) => self.toast(&format!("{e:#}")),
+                }
+                // Not from inside the spin row's own signal: the page is rebuilt.
+                let me = self.clone();
+                glib::idle_add_local_once(move || {
+                    me.refresh_status();
+                    me.after_status();
+                });
+            }
             StudioAction::Open(target) => {
                 let Some(game) = game else {
                     self.toast(tr!("Select a game first"));
@@ -2383,9 +2416,14 @@ impl App {
         }
     }
 
-    fn confirm_break(self: &Rc<Self>, res: Resource) {
+    fn confirm_break(self: &Rc<Self>, lock: rovibe_core::locks::Lock) {
+        let res = lock.resource;
         let d = adw::AlertDialog::new(
-            Some(&tr!("Break the {res} lock?", res)),
+            Some(&tr!(
+                "Break the {res} lock of {holder_label}?",
+                res,
+                holder_label = lock.holder_label
+            )),
             Some(if res == Resource::Studio {
                 tr!(
                     "The agent holding it loses Studio at once. The open place is saved and the world backed up; Studio stays open."
@@ -2402,9 +2440,15 @@ impl App {
             if r != "break" {
                 return;
             }
+            let owner = lock.owner();
             let done = {
                 let ctx = me.ctx.borrow();
-                rovibe_core::locks::release(&ctx.db, res, None, "user")
+                rovibe_core::locks::release(
+                    &ctx.db,
+                    res,
+                    rovibe_core::locks::Release::Break(owner),
+                    "user",
+                )
             };
             match done {
                 Ok(l) => {
@@ -2416,9 +2460,17 @@ impl App {
                     ));
                     if res == Resource::Studio {
                         let me2 = me.clone();
-                        run_rovibe(vec!["studio".into(), "end".into()], move |_| {
-                            me2.refresh_status()
-                        });
+                        run_rovibe(
+                            vec![
+                                "studio".into(),
+                                "end".into(),
+                                "--owner-pid".into(),
+                                owner.pid.to_string(),
+                                "--owner-start".into(),
+                                owner.starttime.to_string(),
+                            ],
+                            move |_| me2.refresh_status(),
+                        );
                     }
                 }
                 Err(e) => me.toast(&format!("{e:#}")),
