@@ -50,6 +50,7 @@ async fn overview_queue_and_stop() -> anyhow::Result<()> {
             model: None,
             session_id: Some("s-1".into()),
             employee: None,
+            mission: None,
         },
         1,
     )?;

@@ -332,6 +332,9 @@ pub fn builtin_cli(name: &str) -> Option<CliProfile> {
     match name {
         "codex" => Some(p("codex", "arg", "codex")),
         "opencode" => Some(p("opencode", "flag:--prompt", "opencode")),
+        // Antigravity CLI: `-i` runs the first prompt and stays interactive. It has no flag for MCP
+        // servers: add RoVibe's with `agy mcp add` (docs/AGENT_CLIS.md).
+        "agy" => Some(p("agy", "flag:-i", "none")),
         _ => None,
     }
 }
@@ -348,7 +351,9 @@ impl AgentSettings {
 
     /// Every CLI name agents can run.
     pub fn cli_names(&self) -> Vec<String> {
-        let mut v: Vec<String> = ["claude", "codex", "opencode"].map(String::from).to_vec();
+        let mut v: Vec<String> = ["claude", "codex", "opencode", "agy"]
+            .map(String::from)
+            .to_vec();
         for k in self.clis.keys() {
             if !v.contains(k) {
                 v.push(k.clone());

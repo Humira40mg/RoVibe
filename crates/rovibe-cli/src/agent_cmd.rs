@@ -47,6 +47,10 @@ pub enum AgentCmd {
         /// and memory, unless other options say otherwise.
         #[arg(long)]
         employee: Option<String>,
+        /// Go on with this mission of the employee (`rovibe team missions <employee>`): a fresh session
+        /// that reads its handover note. Without it, a task given to an employee becomes a new mission.
+        #[arg(long, requires = "employee")]
+        mission: Option<String>,
         /// Open the session in this terminal right away.
         #[arg(long)]
         attach: bool,
@@ -79,6 +83,9 @@ pub enum AgentCmd {
     /// Delete an agent for good: stop it, take it off Claude Code's background list (`claude rm`) and
     /// remove it from RoVibe. Claude Code keeps the transcript (`claude --resume`).
     Delete { agent: String },
+    /// Delete every agent of the old list, from before the team (the window does it once, after the
+    /// update that brought the team). Claude Code keeps their transcripts.
+    RetireOld,
     /// Remove an agent from RoVibe only (Claude Code keeps its session and conversation).
     Forget {
         agent: String,
@@ -190,6 +197,7 @@ pub fn agent_cmd(c: AgentCmd, json: bool) -> anyhow::Result<()> {
             cli,
             cwd,
             employee,
+            mission,
             attach,
         } => {
             let g = games::get(&ctx.db, &game)?;
@@ -209,6 +217,7 @@ pub fn agent_cmd(c: AgentCmd, json: bool) -> anyhow::Result<()> {
                     cwd,
                     resume: None,
                     employee,
+                    mission,
                 },
                 &rovibe_exe(),
             )?;
@@ -348,6 +357,17 @@ pub fn agent_cmd(c: AgentCmd, json: bool) -> anyhow::Result<()> {
                 return print_json(&json!({ "deleted": a.id, "name": a.name, "notes": notes }));
             }
             println!("« {} » deleted", a.name);
+            for n in notes {
+                println!("  note: {n}");
+            }
+            Ok(())
+        }
+        AgentCmd::RetireOld => {
+            let (n, notes) = agents::retire_legacy(&ctx.db, &ctx.paths)?;
+            if json {
+                return print_json(&json!({ "deleted": n, "notes": notes }));
+            }
+            println!("{n} agent(s) of the old list deleted");
             for n in notes {
                 println!("  note: {n}");
             }
@@ -513,6 +533,16 @@ fn session_briefing(ctx: &Ctx, input: &serde_json::Value, id: Option<i64>, agent
     };
     let Some(game) = game else { return };
     let mut parts: Vec<String> = vec![];
+    // The mission and its handover note first: after a compaction (`source: compact`) it is what the
+    // shortened conversation needs most.
+    let row = agent
+        .cloned()
+        .or_else(|| id.and_then(|id| agents::get(&ctx.db, id).ok()));
+    if let (Some(a), Ok(g)) = (&row, games::get(&ctx.db, &game)) {
+        if let Some(m) = agents::mission_briefing(&ctx.config, &g, a) {
+            parts.push(m.trim_end().to_string());
+        }
+    }
     // A broken vault must never stop the session from starting.
     // The team part first: who the employee is, their playbook, the user's preferences (Claude Code
     // loads their MEMORY.md itself, as its auto memory).

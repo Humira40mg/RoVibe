@@ -25,6 +25,9 @@ pub enum MemoryCmd {
         /// Also notes a newer one replaced.
         #[arg(long)]
         include_outdated: bool,
+        /// Only this employee's own notes (their folder in _equipe).
+        #[arg(long)]
+        employee: Option<String>,
         #[arg(long)]
         env: Option<String>,
     },
@@ -177,6 +180,7 @@ pub fn memory_cmd(c: MemoryCmd, json: bool) -> anyhow::Result<()> {
             kind,
             limit,
             include_outdated,
+            employee,
             env,
         } => {
             let e = env_for(&ctx, env.as_deref(), game.as_deref())?;
@@ -194,6 +198,7 @@ pub fn memory_cmd(c: MemoryCmd, json: bool) -> anyhow::Result<()> {
                     kind,
                     limit,
                     include_outdated,
+                    employee,
                 },
             )?;
             if json {
@@ -406,10 +411,18 @@ pub fn memory_cmd(c: MemoryCmd, json: bool) -> anyhow::Result<()> {
 server: {} ({}){}
 model: {} ({} numbers){}
 vectors: {} notes, {} passages, {} waiting",
-                if st.enabled { "on" } else { "off ([memory] semantic)" },
+                if st.enabled {
+                    "on"
+                } else {
+                    "off ([memory] semantic)"
+                },
                 st.server,
                 st.api,
-                if st.reachable { ", answers" } else { ", does not answer" },
+                if st.reachable {
+                    ", answers"
+                } else {
+                    ", does not answer"
+                },
                 st.model,
                 st.dims,
                 match st.installed {

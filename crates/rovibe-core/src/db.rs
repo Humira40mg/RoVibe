@@ -485,7 +485,14 @@ CREATE TRIGGER memory_archive_au AFTER UPDATE ON memory_archive BEGIN
   INSERT INTO memory_archive_fts(rowid, body) VALUES (new.id, new.body);
 END;
 "#,
-    // 20 — search by meaning (semantic.rs): one vector per memory note or archive passage (a byte
+    // 20 — the team (team.rs): the mission a session works on (`missions/<id>` of its employee), and
+    // the agents of the old one-agent-per-task list, which the window removes once (agents::retire_legacy).
+    r#"
+ALTER TABLE agent ADD COLUMN mission TEXT;
+ALTER TABLE agent ADD COLUMN legacy INTEGER NOT NULL DEFAULT 0;
+UPDATE agent SET legacy = 1 WHERE employee IS NULL;
+"#,
+    // 21 — search by meaning (semantic.rs): one vector per memory note or archive passage (a byte
     // range of the archive), keyed by a hash of the text it stands for and by model (`name@dims`).
     r#"
 CREATE TABLE memory_vec (

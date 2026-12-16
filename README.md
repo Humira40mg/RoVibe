@@ -154,7 +154,7 @@ rovibe feedback list --game my-game --summaries    # players' feedback, as agent
 ```
 
 See [`docs/ADD_GAME.md`](docs/ADD_GAME.md), [`docs/STUDIO.md`](docs/STUDIO.md), [`docs/ASSETS.md`](docs/ASSETS.md),
-[`docs/GATEWAY.md`](docs/GATEWAY.md), [`docs/ADD_AGENT.md`](docs/ADD_AGENT.md), [`docs/MEMORY.md`](docs/MEMORY.md),
+[`docs/GATEWAY.md`](docs/GATEWAY.md), [`docs/ADD_AGENT.md`](docs/ADD_AGENT.md), [`docs/MEMORY.md`](docs/MEMORY.md), [`docs/TEAM.md`](docs/TEAM.md),
 [`docs/STATS.md`](docs/STATS.md), [`docs/LIVE.md`](docs/LIVE.md), [`docs/FEEDBACK.md`](docs/FEEDBACK.md), [`docs/INSTRUMENT.md`](docs/INSTRUMENT.md) and [`docs/MCP_TOOLS.md`](docs/MCP_TOOLS.md).
 
 ## Keyboard

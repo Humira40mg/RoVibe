@@ -758,6 +758,8 @@ pub struct Query {
     pub limit: usize,
     /// Also notes a newer one replaced.
     pub include_outdated: bool,
+    /// Only the notes of this employee's folder (`_equipe/<slug>/`: their notes, index, reports).
+    pub employee: Option<String>,
 }
 
 /// One line of a note's text for result lists: no HTML comments (RoVibe's block markers), no
@@ -838,11 +840,22 @@ pub fn search_with(
         .collect::<Vec<_>>()
         .join(" OR ");
     let base = format!(
-        "n.environment = ?1 AND (?2 IS NULL OR n.game = ?2) AND (?3 IS NULL OR n.kind = ?3){}",
+        "n.environment = ?1 AND (?2 IS NULL OR n.game = ?2) AND (?3 IS NULL OR n.kind = ?3){}{}",
         if q.include_outdated {
             ""
         } else {
             " AND coalesce(n.status, '') <> 'outdated'"
+        },
+        match &q.employee {
+            // Slugs are [a-z0-9-]; anything else is dropped rather than quoted.
+            Some(e) => format!(
+                " AND n.path LIKE '{}/{}/%'",
+                crate::team::TEAM,
+                e.chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                    .collect::<String>()
+            ),
+            None => String::new(),
         }
     );
     let sql = if terms.is_empty() {
@@ -1535,7 +1548,8 @@ pub fn recall_with(
     min: f32,
 ) -> anyhow::Result<Vec<Hit>> {
     let terms = crate::assets::query_terms(text);
-    let near: Vec<crate::semantic::Near> = near.iter().filter(|n| n.score >= min).cloned().collect();
+    let near: Vec<crate::semantic::Near> =
+        near.iter().filter(|n| n.score >= min).cloned().collect();
     if (terms.is_empty() && near.is_empty()) || max == 0 {
         return Ok(vec![]);
     }

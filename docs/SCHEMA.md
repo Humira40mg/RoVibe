@@ -15,6 +15,7 @@ Migrations live in `crates/rovibe-core/src/db.rs` (`MIGRATIONS`) and are applied
 | `generation_override` | "Generate anyway" tickets of the anti-regeneration barrier | 3 |
 | `gateway_instance` | MCP servers started by `rovibe gateway` (pid + start time, VRAM), used by `liberer_vram` | 3 |
 | `memory_note`, `memory_fts`, `memory_link` | Index of the game memory vault (the Markdown files are the source of truth): one row per note with its front matter and body, file mtime and size; FTS5 over title, tags and body (triggers); wikilinks with their resolved target (`dst`, NULL when no note matches yet) | 5 |
+| `memory_vec` | Vectors of search by meaning (notes and archive passages) | 21 |
 | `memory_archive`, `memory_archive_fts` | Session transcripts of `_equipe/*/archives/` and `_commun/archives/` (environment, path, employee, game, session, text), FTS5 for `memory_recall` | 19 |
 | `agent_outbox` | Messages the Discord orchestrator gave a Claude Code background agent while it was working, delivered when its turn ends ([DISCORD.md](DISCORD.md)) | 13 |
 | `stat_point`, `annotation`, `stat_fetch` | Daily Open Cloud analytics values per game, metric, day and breakdown (`AcquisitionSource=Search`…) with their status (empty, `Projected` or `NotStatisticallySignificant`); chart annotations; the last fetch of each game and the series that failed | 6 |
@@ -40,6 +41,14 @@ days it reads again. Funnels are stored as one snapshot of the last 28 days per 
 Migration 19 (memory v2) adds `agent.employee` (the `_equipe/` folder of the employee the agent works as),
 `memory_note.status` (`outdated` for replaced facts), `reads`, `recalls` and `last_used` (how often a note is read
 or recalled), and the archive index. Employees themselves are files, not rows.
+
+Migration 20 (the team) adds `agent.mission` (the `missions/<id>` folder of the employee that the session works
+on) and `agent.legacy`, set on every agent of the old one-agent-per-task list (no employee). The window deletes
+those once (`rovibe agent retire-old`): the Team page replaces that list.
+
+Migration 21 (search by meaning) adds `memory_vec`: one vector per memory note or archive passage (`source`,
+`ref_id`, byte range `start`/`end` of the archive), keyed by a hash of the embedded text and by model
+(`embeddinggemma@256`), stored as little-endian `f32` ([MEMORY.md](MEMORY.md#search-by-meaning)).
 
 The exact columns are in the migration source; `sqlite3 ~/.local/share/rovibe/rovibe.db .schema` prints them.
 

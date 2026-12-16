@@ -88,7 +88,11 @@ fn doc_text(m: &MemorySettings, title: &str, body: &str) -> String {
 }
 
 /// Asks the server for the vectors of `texts`, cut to `embed_dims` and of length 1.
-pub fn embed(m: &MemorySettings, texts: &[String], timeout_s: u64) -> anyhow::Result<Vec<Vec<f32>>> {
+pub fn embed(
+    m: &MemorySettings,
+    texts: &[String],
+    timeout_s: u64,
+) -> anyhow::Result<Vec<Vec<f32>>> {
     if texts.is_empty() {
         return Ok(vec![]);
     }
@@ -119,7 +123,10 @@ pub fn embed(m: &MemorySettings, texts: &[String], timeout_s: u64) -> anyhow::Re
         bail!("embedding server {}: HTTP {status}: {msg}", base(m));
     }
     let raw: Vec<&Value> = if openai(m) {
-        let mut data: Vec<&Value> = v["data"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
+        let mut data: Vec<&Value> = v["data"]
+            .as_array()
+            .map(|a| a.iter().collect())
+            .unwrap_or_default();
         data.sort_by_key(|d| d["index"].as_u64().unwrap_or(0));
         data.into_iter().map(|d| &d["embedding"]).collect()
     } else {
@@ -195,10 +202,7 @@ fn cut_chars(s: &str, max: usize) -> &str {
 /// Passages of an archive: whole messages (`## user …`, `## assistant …`) gathered up to
 /// ~1 500 characters; a longer message is cut. Byte ranges into `body`.
 pub fn passages(body: &str) -> Vec<(usize, usize)> {
-    let mut starts: Vec<usize> = body
-        .match_indices("\n## ")
-        .map(|(i, _)| i + 1)
-        .collect();
+    let mut starts: Vec<usize> = body.match_indices("\n## ").map(|(i, _)| i + 1).collect();
     starts.insert(0, 0);
     starts.push(body.len());
     starts.dedup();
@@ -248,7 +252,11 @@ struct Todo {
 }
 
 /// What still needs a vector, and the vectors of texts that are gone (removed here).
-fn todo(conn: &Connection, m: &MemorySettings, env: &Environment) -> anyhow::Result<(Vec<Todo>, usize)> {
+fn todo(
+    conn: &Connection,
+    m: &MemorySettings,
+    env: &Environment,
+) -> anyhow::Result<(Vec<Todo>, usize)> {
     let model = model_key(m);
     let mut have: HashMap<(String, i64), BTreeSet<i64>> = HashMap::new();
     {
@@ -256,7 +264,11 @@ fn todo(conn: &Connection, m: &MemorySettings, env: &Environment) -> anyhow::Res
             "SELECT source, ref_id, hash FROM memory_vec WHERE environment = ?1 AND model = ?2",
         )?;
         let rows = st.query_map(params![env.name, model], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
         })?;
         for r in rows {
             let (s, id, h) = r?;
@@ -272,31 +284,58 @@ fn todo(conn: &Connection, m: &MemorySettings, env: &Environment) -> anyhow::Res
             NOT_EMBEDDED.map(|k| format!("'{k}'")).join(", ")
         ))?;
         let rows = st.query_map([&env.name], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
         })?;
         for r in rows {
             let (id, title, body) = r?;
             let text = doc_text(m, &title, cut_chars(body.trim(), NOTE_CHARS));
             let h = hash(&text);
             want.entry(("note".into(), id)).or_default().insert(h);
-            if !have.get(&("note".into(), id)).is_some_and(|s| s.contains(&h)) {
-                out.push(Todo { source: "note", ref_id: id, start: 0, end: 0, hash: h, text });
+            if !have
+                .get(&("note".into(), id))
+                .is_some_and(|s| s.contains(&h))
+            {
+                out.push(Todo {
+                    source: "note",
+                    ref_id: id,
+                    start: 0,
+                    end: 0,
+                    hash: h,
+                    text,
+                });
             }
         }
     }
     {
-        let mut st = conn.prepare("SELECT id, path, body FROM memory_archive WHERE environment = ?1")?;
+        let mut st =
+            conn.prepare("SELECT id, path, body FROM memory_archive WHERE environment = ?1")?;
         let rows = st.query_map([&env.name], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
         })?;
         for r in rows {
             let (id, path, body) = r?;
-            let title = path.rsplit('/').next().unwrap_or(&path).trim_end_matches(".txt").to_string();
+            let title = path
+                .rsplit('/')
+                .next()
+                .unwrap_or(&path)
+                .trim_end_matches(".txt")
+                .to_string();
             for (a, b) in passages(&body) {
                 let text = doc_text(m, &title, body[a..b].trim());
                 let h = hash(&text);
                 want.entry(("archive".into(), id)).or_default().insert(h);
-                if !have.get(&("archive".into(), id)).is_some_and(|s| s.contains(&h)) {
+                if !have
+                    .get(&("archive".into(), id))
+                    .is_some_and(|s| s.contains(&h))
+                {
                     out.push(Todo {
                         source: "archive",
                         ref_id: id,
@@ -341,7 +380,10 @@ pub fn embed_pending(
     crate::memory::sync(conn, env)?;
     crate::team::sync_archives(conn, env)?;
     let (todo, removed) = todo(conn, m, env)?;
-    let mut r = EmbedReport { removed, ..Default::default() };
+    let mut r = EmbedReport {
+        removed,
+        ..Default::default()
+    };
     let t0 = Instant::now();
     let model = model_key(m);
     let mut ins = conn.prepare(
@@ -526,7 +568,10 @@ pub fn recall_archives(
 // Background runs: after agent turns, at most every two minutes, one at a time per environment.
 
 fn state_file(paths: &crate::paths::Paths, env: &Environment) -> std::path::PathBuf {
-    paths.state_dir.join("embed").join(format!("{}.last", crate::util::slugify(&env.name)))
+    paths
+        .state_dir
+        .join("embed")
+        .join(format!("{}.last", crate::util::slugify(&env.name)))
 }
 
 /// Starts `rovibe memory embed` in the background when search by meaning is on and the last run is
@@ -633,7 +678,11 @@ pub fn status(conn: &Connection, cfg: &Config, env: &Environment) -> anyhow::Res
     let mut st = Status {
         enabled: m.semantic,
         server: base(m),
-        api: if openai(m) { "openai".into() } else { "ollama".into() },
+        api: if openai(m) {
+            "openai".into()
+        } else {
+            "ollama".into()
+        },
         model: m.embed_model.clone(),
         dims: m.embed_dims,
         reachable: false,
@@ -718,7 +767,14 @@ pub(crate) mod tests {
                     let topics = [
                         ["boutique", "shop", "prix", "price", "robux", "acheter"],
                         ["bateau", "boat", "course", "race", "vitesse", "tour"],
-                        ["sauvegarde", "datastore", "save", "données", "data", "profil"],
+                        [
+                            "sauvegarde",
+                            "datastore",
+                            "save",
+                            "données",
+                            "data",
+                            "profil",
+                        ],
                     ];
                     let embs: Vec<Vec<f32>> = v["input"]
                         .as_array()
@@ -751,7 +807,9 @@ pub(crate) mod tests {
     #[test]
     fn passages_follow_messages() {
         let long = "x".repeat(4000);
-        let body = format!("header\n\n## user 2026-12-16 10:00\nhello\n\n## assistant 2026-12-16 10:01\n{long}\n\n## user 2026-12-16 10:02\nbye\n");
+        let body = format!(
+            "header\n\n## user 2026-12-16 10:00\nhello\n\n## assistant 2026-12-16 10:01\n{long}\n\n## user 2026-12-16 10:02\nbye\n"
+        );
         let p = passages(&body);
         assert!(p.len() >= 3, "{p:?}");
         for (a, b) in &p {
@@ -770,7 +828,10 @@ pub(crate) mod tests {
         let env = cfg.environments[0].clone();
         for (title, body) in [
             ("Tarifs", "Le skin doré coûte 400 robux dans la boutique."),
-            ("Tours de piste", "Une course dure trois tours; la vitesse max est 80."),
+            (
+                "Tours de piste",
+                "Une course dure trois tours; la vitesse max est 80.",
+            ),
         ] {
             crate::memory::write(
                 &conn,
@@ -791,13 +852,51 @@ pub(crate) mod tests {
         // Nothing to do the second time.
         let r = embed_pending(&conn, &cfg, &env, Duration::from_secs(30)).unwrap();
         assert_eq!(r.notes, 0);
-        let near = nearest(&conn, &cfg, &env, "note", "combien pour acheter un objet ? (price)", 1);
+        let near = nearest(
+            &conn,
+            &cfg,
+            &env,
+            "note",
+            "combien pour acheter un objet ? (price)",
+            1,
+        );
         let title: String = conn
-            .query_row("SELECT title FROM memory_note WHERE id = ?1", [near[0].ref_id], |r| r.get(0))
+            .query_row(
+                "SELECT title FROM memory_note WHERE id = ?1",
+                [near[0].ref_id],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(title, "Tarifs");
+        // Recalled with a message that shares none of its words; and first in a search.
+        let hits = recall(
+            &conn,
+            &cfg,
+            &env,
+            "combien pour acheter (price) ?",
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            hits.first().map(|h| h.note.title.as_str()),
+            Some("Tarifs"),
+            "{hits:?}"
+        );
+        let q = crate::memory::Query {
+            text: "acheter".into(),
+            limit: 5,
+            ..Default::default()
+        };
+        assert_eq!(
+            search(&conn, &cfg, &env, &q).unwrap()[0].note.title,
+            "Tarifs"
+        );
         let st = status(&conn, &cfg, &env).unwrap();
-        assert!(st.reachable && st.installed == Some(true) && st.notes == 2, "{st:?}");
+        assert!(
+            st.reachable && st.installed == Some(true) && st.notes == 2,
+            "{st:?}"
+        );
         // Off, or no server: nothing, silently.
         cfg.memory.embed_url = "http://127.0.0.1:9".into();
         assert!(nearest(&conn, &cfg, &env, "note", "prix", 3).is_empty());

@@ -602,6 +602,7 @@ mod tests {
             ended_at: None,
             archived_at: None,
             employee: None,
+            mission: None,
         }
     }
 

@@ -22,7 +22,7 @@ pub enum TeamCmd {
         /// What you expect from them, in your words (they read it at every session).
         #[arg(long)]
         expect: String,
-        /// Agent CLI: claude (default), codex, opencode, or a profile of [agents.clis].
+        /// Agent CLI: claude (default), codex, opencode, agy (Antigravity), or a profile of [agents.clis].
         #[arg(long, default_value = "claude")]
         cli: String,
         #[arg(long)]
@@ -36,7 +36,7 @@ pub enum TeamCmd {
         /// A game they work on (repeat; default: every game).
         #[arg(long = "game")]
         games: Vec<String>,
-        /// An extra right (repeat): publish_saved, cloud.
+        /// A right (repeat): studio, assets (their tools without asking), publish, cloud (refused without).
         #[arg(long = "right")]
         rights: Vec<String>,
         /// auto (lessons go into their playbook at once) or ask (they wait for your yes).

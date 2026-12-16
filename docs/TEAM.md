@@ -1,0 +1,46 @@
+# The team: employees and missions
+
+The **Team** page (second tab) replaces the old list of one agent per task. You hire employees, give them
+missions and read their reports. What an employee is made of (profile, playbook, memory, reports, archives) is in
+[MEMORY.md](MEMORY.md#employees); this page is about how they work.
+
+## Hiring
+
+**Recruit…** asks for a name, the CLI their sessions run (Claude Code, Codex, OpenCode, Antigravity or one of your
+profiles: [AGENT_CLIS.md](AGENT_CLIS.md)), an optional specialty (empty: they do everything), a few character
+traits, and one sentence in your words about what you expect from them. They read that sentence at every session
+and never change it. *Learns on their own* off means the lessons they want to add to their playbook wait for your
+yes. Same thing on the command line: `rovibe team hire Lea --expect "…" --cli agy`. Rights (`--right studio`,
+`assets`, `publish`, `cloud`) are described in [MEMORY.md](MEMORY.md#employees).
+
+## Missions
+
+A mission is one piece of work, in `_equipe/<employee>/missions/<date>-<slug>/MISSION.md`. Each one runs in a fresh
+session, so a session never carries the noise of the previous task:
+
+- **Mission…** (or `rovibe agent start --employee lea --game boat-race --task "…"`) writes the mission and starts a
+  session on it. Its briefing puts the mission first, then who they are, their playbook and the game memory.
+- **Talk** opens the employee's running session, or starts one with no mission that waits for what you say.
+- **Continue** on an open mission starts a fresh session that goes on with it
+  (`rovibe agent start --employee lea --game boat-race --mission <id>`).
+- **✓** closes the mission (`rovibe team missions lea --set <id>=done`). The employee does not close it: they say
+  in their last answer that it is done.
+
+## Handover notes (RELAIS.md)
+
+When a Claude Code session on a mission gets long, Claude Code shortens (compacts) the conversation. Just before,
+RoVibe writes the mission's handover note from the transcript: where it stood (the last answer), what you said
+lately (your corrections first of all), and the files changed. Right after the compaction the briefing comes back
+with the mission and that note, so the shortened session starts again from what matters. The note is updated
+again when the session ends, and the next session on the mission (**Continue**) reads it. The previous note is kept,
+shortened, at the end of the new one.
+
+Codex, OpenCode and Antigravity have no hooks: they get the mission and its last note in their first message, and
+no note is written for them.
+
+## The old agent list
+
+The update that brought the team marks every agent of the old list (agents without an employee). When the window
+starts, it deletes them once, as `rovibe agent delete` would (stop, `claude rm`, forget), and opens the Team page.
+Claude Code keeps their conversations in its own history (`claude --resume`). Agents started later without an
+employee (Discord orchestrator, the Stats page's analysis) still appear in the sidebar.
