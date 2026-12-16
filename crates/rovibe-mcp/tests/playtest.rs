@@ -235,5 +235,46 @@ async fn play_test_errors_and_views() -> anyhow::Result<()> {
     )
     .await;
     assert!(ok);
+
+    // Performance: numbers and a saved measure; the second run compares with the first.
+    let (ok, t, _) = call(
+        &client,
+        "studio_perf",
+        serde_json::json!({ "seconds": 5, "sync_code": false }),
+    )
+    .await;
+    assert!(ok, "{t}");
+    assert!(t.contains("Server memory: Script 12.5 MB"), "{t}");
+    assert!(captures.join("perf").join("last.json").is_file());
+    // Pretend the place had fewer instances last time.
+    let last = captures.join("perf").join("last.json");
+    let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&last)?)?;
+    v["server_instances"] = 5000.into();
+    std::fs::write(&last, v.to_string())?;
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let (ok, t, _) = call(
+        &client,
+        "studio_perf",
+        serde_json::json!({ "seconds": 5, "sync_code": false }),
+    )
+    .await;
+    assert!(ok && t.contains("server instances: 12000 (was 5000"), "{t}");
+    assert!(
+        !fake.join("playing").exists(),
+        "the play test was not stopped"
+    );
+
+    // Interface: the small button and the text that doesn't fit, with a screenshot.
+    let (ok, t, images) = call(
+        &client,
+        "studio_ui_check",
+        serde_json::json!({ "wait": 0, "sync_code": false }),
+    )
+    .await;
+    assert!(ok, "{t}");
+    assert_eq!(images, 1);
+    assert!(t.contains("Shop.Frame.Buy"), "{t}");
+    assert!(t.contains("Hud.Title"), "{t}");
+    assert!(captures.join("ui").is_dir());
     Ok(())
 }

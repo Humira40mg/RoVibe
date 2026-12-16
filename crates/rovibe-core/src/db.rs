@@ -564,6 +564,22 @@ CREATE TABLE asset_tool (
     r#"
 ALTER TABLE game ADD COLUMN archived_at INTEGER;
 "#,
+    // 24 — players' errors (live.rs): script errors the Live module counts on the game's servers, one row
+    // per error, script and UTC day.
+    r#"
+CREATE TABLE live_error (
+  game_id INTEGER NOT NULL REFERENCES game(id) ON DELETE CASCADE,
+  day INTEGER NOT NULL,                  -- UTC day number (unix time / 86400)
+  message TEXT NOT NULL,
+  script TEXT NOT NULL,                  -- full name of the script, `?` when unknown
+  trace TEXT,                            -- first line of the stack trace
+  count INTEGER NOT NULL,
+  servers INTEGER NOT NULL DEFAULT 1,    -- batches it came in (a rough count of servers)
+  first_t REAL NOT NULL,
+  last_t REAL NOT NULL,
+  PRIMARY KEY (game_id, day, script, message)
+);
+"#,
 ];
 
 /// Opens the database, sets the connection pragmas and runs pending migrations.

@@ -521,6 +521,29 @@ pub fn ingest(
                 None,
                 None,
             )?,
+            // A script error: { "x", t, 0, message, script, first trace line, count }.
+            "x" => {
+                let (Some(msg), Some(script)) = (s(&e[3]), s(&e[4])) else {
+                    continue;
+                };
+                conn.execute(
+                    "INSERT INTO live_error (game_id, day, message, script, trace, count, first_t, last_t)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+                     ON CONFLICT (game_id, day, script, message) DO UPDATE SET
+                       count = count + excluded.count, servers = servers + 1,
+                       trace = COALESCE(excluded.trace, trace),
+                       first_t = MIN(first_t, excluded.first_t), last_t = MAX(last_t, excluded.last_t)",
+                    params![
+                        game_id,
+                        (et / 86400.0).floor() as i64,
+                        msg,
+                        script,
+                        s(&e[5]).filter(|t| !t.is_empty()),
+                        e[6].as_i64().unwrap_or(1).max(1),
+                        et
+                    ],
+                )?;
+            }
             "fb" | "fr" | "fd" => {
                 if !crate::feedback::ingest(conn, game_id, server, kind, et, user, e)? {
                     continue;
@@ -531,6 +554,44 @@ pub fn ingest(
         stored += 1;
     }
     Ok(Some(stored))
+}
+
+/// A script error seen on the game's servers.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LiveError {
+    pub message: String,
+    pub script: String,
+    pub trace: Option<String>,
+    pub count: i64,
+    pub batches: i64,
+    pub first_t: f64,
+    pub last_t: f64,
+}
+
+/// The game's script errors since `since` (unix time), most frequent first.
+pub fn errors(
+    conn: &Connection,
+    game_id: i64,
+    since: f64,
+    limit: usize,
+) -> anyhow::Result<Vec<LiveError>> {
+    let mut st = conn.prepare(
+        "SELECT message, script, MAX(trace), SUM(count), SUM(servers), MIN(first_t), MAX(last_t)
+         FROM live_error WHERE game_id = ?1 AND last_t >= ?2
+         GROUP BY script, message ORDER BY SUM(count) DESC, MAX(last_t) DESC LIMIT ?3",
+    )?;
+    let rows = st.query_map(params![game_id, since, limit as i64], |r| {
+        Ok(LiveError {
+            message: r.get(0)?,
+            script: r.get(1)?,
+            trace: r.get(2)?,
+            count: r.get(3)?,
+            batches: r.get(4)?,
+            first_t: r.get(5)?,
+            last_t: r.get(6)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 fn session(
@@ -2328,6 +2389,42 @@ mod tests {
             (pt - (9.0 * 3600.0 + 30.0 + 300.0) / 3.0).abs() < 1.0,
             "{pt}"
         );
+        // Script errors, counted per batch, summed over batches.
+        let errs = |seq: i64, count: i64| {
+            batch(
+                "srv-b",
+                seq,
+                n - 5.0,
+                2,
+                json!([
+                    [
+                        "x",
+                        n - 6.0,
+                        0,
+                        "Shop:12: attempt to index nil with 'Coins'",
+                        "ServerScriptService.Server.Shop",
+                        "ServerScriptService.Server.Shop:12",
+                        count
+                    ],
+                    [
+                        "x",
+                        n - 6.0,
+                        0,
+                        "Race:3: oops",
+                        "ServerScriptService.Server.Race",
+                        "",
+                        1
+                    ]
+                ]),
+            )
+        };
+        ingest(&conn, g, &errs(2, 5), "queue", now).unwrap();
+        ingest(&conn, g, &errs(3, 2), "queue", now).unwrap();
+        let e = errors(&conn, g, n - 3600.0, 10).unwrap();
+        assert_eq!(e.len(), 2);
+        assert_eq!((e[0].count, e[0].batches), (7, 2));
+        assert_eq!(e[0].script, "ServerScriptService.Server.Shop");
+        assert_eq!(e[1].trace, None);
         let text = summary(&conn, g, "Boat", now).unwrap();
         assert!(text.contains("Online now: 2"), "{text}");
         assert!(

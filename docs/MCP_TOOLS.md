@@ -132,6 +132,23 @@ camera, or `position` and `look_at`); `remove` with `name`; `capture` (all views
 { "name": "studio_views", "arguments": { "action": "save", "name": "shop", "position": [10, 8, 20], "look_at": [0, 2, 0] } }
 ```
 
+### `studio_perf`
+
+`{ seconds?, sync_code? }`. Starts a play test and measures for `seconds` (default 20, 5 to 60) the server
+(heartbeat, physics steps, memory by kind, instances, moving parts, contacts, network) and for at most 10 s the
+player's client (frame time, render CPU and GPU, draw calls, triangles, memory), then stops. The answer lists the
+numbers, what is too heavy, and what got more than 20 % worse since the last measure of this game, kept in
+`captures/perf/` (`last.json` is the reference). Studio on a computer is faster than a phone: compare measures with
+each other. Needs the studio lock and an open session.
+
+### `studio_ui_check`
+
+`{ wait?, sync_code? }`. Starts a play test, waits `wait` seconds (default 2) after the player spawns, reads every
+visible element of the player's screen and reports, with each element's path: text that doesn't fit, elements
+partly off the screen, buttons smaller than 44 px (too small for a finger), buttons under Roblox's top bar when the
+screen ignores the inset, and buttons that cover each other. Returns a screenshot; everything is kept in
+`captures/ui/<date>-<game>/`. Needs the studio lock and an open session.
+
 ## Code checks
 
 ### `code_check`
@@ -310,6 +327,13 @@ Live stats of « Boat Race » (today since local midnight):
 - D1: 21.3 % (17/80) yesterday's new players back today; last full day 24.1 % (21/87)
 - Funnel Onboarding: Joined 87 (100 %) → FirstRace 61 (70 %) → FirstUpgrade 30 (34 %)
 ```
+
+### `live_errors`
+
+`{ game?, hours? }`. The errors players hit on the game's live servers over the last `hours` (default 24), grouped by
+message and script, counted, with `file:line` in the code folder when the map knows the script. Needs the Live
+module version 5 or later (it counts `ScriptContext.Error` on the server; client errors are not sent). Allowed
+without a prompt.
 
 ## Players' feedback
 

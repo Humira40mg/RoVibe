@@ -867,7 +867,7 @@ pub fn guard_hook(cfg: &Config, rovibe: &Path) -> Value {
 /// agent's own state, asset cards and reuse, and players' feedback (the developer hands it to agents; `stats.feedback_agent_replies =
 /// "draft"` keeps their replies for the developer's yes). Locks, `studio_switch` and asset changes still
 /// ask (permission mode permitting).
-pub const ROVIBE_ALLOWED: [&str; 34] = [
+pub const ROVIBE_ALLOWED: [&str; 35] = [
     "game_list",
     "game_show",
     "lock_status",
@@ -893,6 +893,7 @@ pub const ROVIBE_ALLOWED: [&str; 34] = [
     "carnet_remove",
     "carnet_vote",
     "live_summary",
+    "live_errors",
     "feedback_list",
     "feedback_triage",
     "feedback_reply",

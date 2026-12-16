@@ -67,6 +67,13 @@ player online a minute (the read budget is 60 + 10 × players per minute per ser
 **Player ids**: sessions are stored with the Roblox user id (that is how retention works), in RoVibe's database
 on your computer only.
 
+## Errors
+
+From module version 5, each server also counts its script errors (`ScriptContext.Error`): the message, the script
+and the first line of the trace, at most 40 kinds per server (the rest go under "other errors"), sent with the
+batches. RoVibe adds them up per day; the `live_errors` MCP tool shows the most frequent ones with the file and line
+in the code folder, so an agent can fix what players actually hit. Errors on players' devices are not sent.
+
 ## Lobbies, matches and other places
 
 Many games move players between servers: a lobby where they pick a mode, then a match server (a reserved

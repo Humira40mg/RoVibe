@@ -144,6 +144,7 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
             "game_list",
             "game_map",
             "game_show",
+            "live_errors",
             "live_summary",
             "lock_acquire",
             "lock_release",
@@ -158,8 +159,10 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
             "publish_saved",
             "roblox_api",
             "studio_errors",
+            "studio_perf",
             "studio_switch",
             "studio_test",
+            "studio_ui_check",
             "studio_views"
         ]
     );
