@@ -10,9 +10,17 @@
 // until RoVibe has read this game once, nor once RoVibe has been away two weeks. In Studio, batches are
 // printed instead. See Live.luau for the details; the game's code goes through `stats`, not this file.
 
-import { AssetService, DataStoreService, HttpService, MemoryStoreService, Players, RunService } from "@rbxts/services";
+import {
+	AssetService,
+	DataStoreService,
+	HttpService,
+	MarketplaceService,
+	MemoryStoreService,
+	Players,
+	RunService,
+} from "@rbxts/services";
 
-const VERSION = 3;
+const VERSION = 4;
 const NAME = "RoVibeLive"; // queue, sorted map and data store name (RoVibe reads these)
 const FLUSH_SECONDS = 10;
 const IDLE_FLUSH_SECONDS = 60;
@@ -75,6 +83,54 @@ export function record(kind: string, userId: number, ...rest: unknown[]) {
 
 /** The place a player was teleported from, when they came from another server of this game (lobby → match):
  * RoVibe then continues their session instead of counting a new one (and the lobby's short stay is not a bounce). */
+// Robux. Game passes bought in the game are seen by live-auto. Developer products go through the
+// game's own ProcessReceipt, so wrap it once:
+//   MarketplaceService.ProcessReceipt = purchases((receipt) => { ... });
+// (or call receipt(info) after granting). A receipt Roblox retries is counted once.
+const items = new Map<string, { name: string; price?: number }>();
+
+function itemInfo(id: number, infoType: Enum.InfoType): { name: string; price?: number } {
+	const key = `${infoType.Name}:${id}`;
+	const known = items.get(key);
+	if (known) return known;
+	const [ok, info] = pcall(() => MarketplaceService.GetProductInfo(id, infoType));
+	const found: { name: string; price?: number } = { name: tostring(id) };
+	if (ok && typeIs(info, "table")) {
+		const t = info as unknown as { Name?: string; PriceInRobux?: number };
+		if (t.Name !== undefined) found.name = tostring(t.Name);
+		found.price = t.PriceInRobux;
+		items.set(key, found);
+	}
+	return found;
+}
+
+export function receipt(info: ReceiptInfo) {
+	if (info.CurrencyType !== Enum.CurrencyType.Robux) return;
+	const t = now();
+	// Looking the name up yields: not inside the game's ProcessReceipt.
+	task.spawn(() => {
+		push(["r", t, info.PlayerId, info.CurrencySpent, "product", info.ProductId, itemInfo(info.ProductId, Enum.InfoType.Product).name, tostring(info.PurchaseId)]);
+	});
+}
+
+/** Wraps the game's ProcessReceipt: what it grants is counted, what it returns is unchanged. */
+export function purchases(handler: (info: ReceiptInfo) => Enum.ProductPurchaseDecision) {
+	return (info: ReceiptInfo): Enum.ProductPurchaseDecision => {
+		const decision = handler(info);
+		if (decision === Enum.ProductPurchaseDecision.PurchaseGranted) pcall(receipt, info);
+		return decision;
+	};
+}
+
+export function passBought(player: Player, passId: number, purchased: boolean) {
+	if (!purchased) return;
+	const t = now();
+	task.spawn(() => {
+		const info = itemInfo(passId, Enum.InfoType.GamePass);
+		push(["r", t, player.UserId, info.price ?? 0, "pass", passId, info.name]);
+	});
+}
+
 function teleportedFrom(player: Player): number | undefined {
 	const [ok, data] = pcall(() => player.GetJoinData());
 	if (!ok || !typeIs(data, "table")) return undefined;

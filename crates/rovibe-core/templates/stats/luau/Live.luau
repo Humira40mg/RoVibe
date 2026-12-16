@@ -19,13 +19,14 @@
 local AssetService = game:GetService("AssetService")
 local DataStoreService = game:GetService("DataStoreService")
 local HttpService = game:GetService("HttpService")
+local MarketplaceService = game:GetService("MarketplaceService")
 local MemoryStoreService = game:GetService("MemoryStoreService")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 
 local Live = {}
 
-Live.VERSION = 3
+Live.VERSION = 4
 Live.NAME = "RoVibeLive" -- queue, sorted map and data store name (RoVibe reads these)
 Live.FLUSH_SECONDS = 10 -- a batch per server this often (also the heartbeat for players online)
 Live.IDLE_FLUSH_SECONDS = 60 -- an empty server only says it is alive this often
@@ -82,7 +83,8 @@ end
 
 -- One event: { kind, time, userId, ... }. Kinds: s (session start, with the place the player was
 -- teleported from when they came from another server of this game), e (session end, with its start),
--- c (custom event), o (onboarding step), f (funnel step), $ (economy), p (progression), and from
+-- c (custom event), o (onboarding step), f (funnel step), $ (economy), p (progression), r (Robux
+-- spent on a game pass or developer product), and from
 -- Feedback: fb (a player's feedback), fr (the rewards replies may give), fd (a reply delivered).
 local function push(event: Event)
 	if mode == "off" and not inStudio then
@@ -97,6 +99,70 @@ end
 
 function Live.record(kind: string, userId: number, ...: any)
 	push({ kind, math.floor(now() * 10) / 10, userId, ... })
+end
+
+-- Robux. Game passes bought in the game are seen by LiveAuto. Developer products go through the
+-- game's own ProcessReceipt, so wrap it once:
+--   MarketplaceService.ProcessReceipt = Live.purchases(function(receipt) ... end)
+-- (or call Live.receipt(receipt) after granting). A receipt Roblox retries is counted once.
+local items: { [string]: { name: string, price: number? } } = {}
+
+local function itemInfo(id: number, infoType: Enum.InfoType): { name: string, price: number? }
+	local key = infoType.Name .. ":" .. tostring(id)
+	local known = items[key]
+	if known then
+		return known
+	end
+	local ok, info = pcall(function()
+		return MarketplaceService:GetProductInfo(id, infoType)
+	end)
+	local found = { name = tostring(id), price = nil :: number? }
+	if ok and type(info) == "table" then
+		local t = info :: any
+		found.name = if t.Name then tostring(t.Name) else found.name
+		found.price = tonumber(t.PriceInRobux)
+		items[key] = found
+	end
+	return found
+end
+
+function Live.receipt(receipt: { [string]: any })
+	local user = tonumber(receipt.PlayerId)
+	local id = tonumber(receipt.ProductId)
+	local spent = tonumber(receipt.CurrencySpent)
+	if not user or not id or not spent then
+		return
+	end
+	if receipt.CurrencyType ~= nil and receipt.CurrencyType ~= Enum.CurrencyType.Robux then
+		return
+	end
+	local t = math.floor(now() * 10) / 10
+	-- Looking the name up yields: not inside the game's ProcessReceipt.
+	task.spawn(function()
+		push({ "r", t, user, spent, "product", id, itemInfo(id, Enum.InfoType.Product).name, tostring(receipt.PurchaseId) })
+	end)
+end
+
+-- Wraps the game's ProcessReceipt: what it grants is counted, what it returns is unchanged.
+function Live.purchases(handler: (receipt: { [string]: any }) -> Enum.ProductPurchaseDecision)
+	return function(receipt: { [string]: any }): Enum.ProductPurchaseDecision
+		local decision = handler(receipt)
+		if decision == Enum.ProductPurchaseDecision.PurchaseGranted then
+			pcall(Live.receipt, receipt)
+		end
+		return decision
+	end
+end
+
+function Live.passBought(player: Player, passId: number, purchased: boolean)
+	if not purchased then
+		return
+	end
+	local t = math.floor(now() * 10) / 10
+	task.spawn(function()
+		local info = itemInfo(passId, Enum.InfoType.GamePass)
+		push({ "r", t, player.UserId, info.price or 0, "pass", passId, info.name })
+	end)
 end
 
 local sessions: { [number]: number } = {}
