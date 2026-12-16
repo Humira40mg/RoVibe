@@ -111,8 +111,9 @@ local function teleportedFrom(player: Player): number?
 	if not ok or type(data) ~= "table" then
 		return nil
 	end
-	local place = tonumber(data.SourcePlaceId)
-	local universe = tonumber(data.SourceGameId)
+	local info = data :: any
+	local place = tonumber(info.SourcePlaceId)
+	local universe = tonumber(info.SourceGameId)
 	if place == nil or place == 0 or (universe ~= nil and universe ~= game.GameId) then
 		return nil
 	end
