@@ -485,6 +485,22 @@ CREATE TRIGGER memory_archive_au AFTER UPDATE ON memory_archive BEGIN
   INSERT INTO memory_archive_fts(rowid, body) VALUES (new.id, new.body);
 END;
 "#,
+    // 20 — search by meaning (semantic.rs): one vector per memory note or archive passage (a byte
+    // range of the archive), keyed by a hash of the text it stands for and by model (`name@dims`).
+    r#"
+CREATE TABLE memory_vec (
+  id INTEGER PRIMARY KEY,
+  environment TEXT NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('note','archive')),
+  ref_id INTEGER NOT NULL,               -- memory_note.id or memory_archive.id
+  start INTEGER NOT NULL DEFAULT 0,      -- passage of an archive: byte range of its body
+  end INTEGER NOT NULL DEFAULT 0,
+  hash INTEGER NOT NULL,
+  model TEXT NOT NULL,
+  vec BLOB NOT NULL                      -- little-endian f32, length 1
+);
+CREATE INDEX memory_vec_lookup ON memory_vec (environment, model, source, ref_id);
+"#,
 ];
 
 /// Opens the database, sets the connection pragmas and runs pending migrations.

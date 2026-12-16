@@ -71,6 +71,22 @@ pub enum MemoryCmd {
         #[arg(long)]
         env: Option<String>,
     },
+    /// Search by meaning: whether it works, and how many notes and passages have their vector.
+    Semantic {
+        /// Download the model into Ollama (several minutes the first time).
+        #[arg(long)]
+        setup: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Compute the missing vectors of search by meaning (runs by itself after agent turns).
+    Embed {
+        /// Print nothing (background runs).
+        #[arg(long)]
+        quiet: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
     /// Search past agent sessions, word for word (the archives of the team and of other agents).
     Recall {
         words: Vec<String>,
@@ -168,8 +184,9 @@ pub fn memory_cmd(c: MemoryCmd, json: bool) -> anyhow::Result<()> {
                 Some(g) => Some(games::get(&ctx.db, &g)?.slug),
                 None => None,
             };
-            let hits = memory::search(
+            let hits = rovibe_core::semantic::search(
                 &ctx.db,
+                &ctx.config,
                 e,
                 &Query {
                     text: words.join(" "),
@@ -324,8 +341,9 @@ pub fn memory_cmd(c: MemoryCmd, json: bool) -> anyhow::Result<()> {
                 Some(g) => Some(games::get(&ctx.db, &g)?.slug),
                 None => None,
             };
-            let hits = rovibe_core::team::recall_archives(
+            let hits = rovibe_core::semantic::recall_archives(
                 &ctx.db,
+                &ctx.config,
                 e,
                 &words.join(" "),
                 employee.as_deref(),
@@ -348,6 +366,83 @@ pub fn memory_cmd(c: MemoryCmd, json: bool) -> anyhow::Result<()> {
                 );
             }
             Ok(())
+        }
+        MemoryCmd::Semantic { setup, env } => {
+            let e = env_for(&ctx, env.as_deref(), None)?;
+            let m = &ctx.config.memory;
+            if setup {
+                let st = rovibe_core::semantic::status(&ctx.db, &ctx.config, e)?;
+                if !st.reachable {
+                    anyhow::bail!(
+                        "no embedding server at {}: install Ollama (https://ollama.com/download), start it, then run this again",
+                        st.server
+                    );
+                }
+                if st.installed != Some(true) {
+                    eprintln!("downloading {} into Ollama…", m.embed_model);
+                    rovibe_core::semantic::pull(m)?;
+                }
+                let r = rovibe_core::semantic::run(&ctx.db, &ctx.config, e)?;
+                if !json {
+                    println!(
+                        "search by meaning ready: {} notes and {} passages embedded{}",
+                        r.notes,
+                        r.passages,
+                        if r.pending > 0 {
+                            format!(", {} more later", r.pending)
+                        } else {
+                            String::new()
+                        }
+                    );
+                    return Ok(());
+                }
+            }
+            let st = rovibe_core::semantic::status(&ctx.db, &ctx.config, e)?;
+            if json {
+                return print_json(&st);
+            }
+            println!(
+                "search by meaning: {}
+server: {} ({}){}
+model: {} ({} numbers){}
+vectors: {} notes, {} passages, {} waiting",
+                if st.enabled { "on" } else { "off ([memory] semantic)" },
+                st.server,
+                st.api,
+                if st.reachable { ", answers" } else { ", does not answer" },
+                st.model,
+                st.dims,
+                match st.installed {
+                    Some(false) => ", not installed: rovibe memory semantic --setup",
+                    _ => "",
+                },
+                st.notes,
+                st.passages,
+                st.pending
+            );
+            if let Some(err) = st.error {
+                println!("({err})");
+            }
+            Ok(())
+        }
+        MemoryCmd::Embed { quiet, env } => {
+            let e = env_for(&ctx, env.as_deref(), None)?;
+            match rovibe_core::semantic::run(&ctx.db, &ctx.config, e) {
+                Ok(r) => {
+                    if json {
+                        return print_json(&r);
+                    }
+                    if !quiet {
+                        println!(
+                            "{} notes and {} passages embedded, {} removed, {} waiting",
+                            r.notes, r.passages, r.removed, r.pending
+                        );
+                    }
+                    Ok(())
+                }
+                Err(_) if quiet => Ok(()),
+                Err(err) => Err(err),
+            }
         }
         MemoryCmd::Log { path, limit, env } => {
             let e = env_for(&ctx, env.as_deref(), None)?;

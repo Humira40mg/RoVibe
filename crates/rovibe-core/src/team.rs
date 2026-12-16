@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -1354,7 +1354,82 @@ pub fn recall_archives(
     game: Option<&str>,
     limit: usize,
 ) -> anyhow::Result<Vec<ArchiveHit>> {
+    recall_archives_with(conn, env, query, employee, game, limit, &[])
+}
+
+/// [`recall_archives`], mixed with the passages closest in meaning (`near`, from
+/// [`crate::semantic::nearest`] over `"archive"`): reciprocal rank fusion, one hit per archive.
+pub fn recall_archives_with(
+    conn: &Connection,
+    env: &Environment,
+    query: &str,
+    employee: Option<&str>,
+    game: Option<&str>,
+    limit: usize,
+    near: &[crate::semantic::Near],
+) -> anyhow::Result<Vec<ArchiveHit>> {
     sync_archives(conn, env)?;
+    let words = archives_by_words(conn, env, query, employee, game, limit)?;
+    if near.is_empty() {
+        return Ok(words);
+    }
+    let mut meaning = vec![];
+    let mut st = conn.prepare(
+        "SELECT path, employee, game, session, body FROM memory_archive \
+         WHERE id = ?1 AND (?2 IS NULL OR employee = ?2) AND (?3 IS NULL OR game = ?3)",
+    )?;
+    for n in near {
+        let row = st
+            .query_row(params![n.ref_id, employee, game], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })
+            .optional()?;
+        let Some((path, employee, game, session, body)) = row else {
+            continue;
+        };
+        let passage = body.get(n.start..n.end.min(body.len())).unwrap_or("");
+        let text = one_line(passage);
+        meaning.push(ArchiveHit {
+            path,
+            employee,
+            game,
+            session,
+            snippet: if text.chars().count() > 400 {
+                text.chars().take(400).collect::<String>() + "…"
+            } else {
+                text
+            },
+        });
+    }
+    let order = crate::semantic::fuse(&[
+        words.iter().map(|h| h.path.clone()).collect(),
+        meaning.iter().map(|h| h.path.clone()).collect(),
+    ]);
+    let mut all: std::collections::HashMap<String, ArchiveHit> = std::collections::HashMap::new();
+    for h in meaning.into_iter().rev().chain(words.into_iter().rev()) {
+        all.insert(h.path.clone(), h);
+    }
+    Ok(order
+        .into_iter()
+        .filter_map(|p| all.remove(&p))
+        .take(limit.clamp(1, 50))
+        .collect())
+}
+
+fn archives_by_words(
+    conn: &Connection,
+    env: &Environment,
+    query: &str,
+    employee: Option<&str>,
+    game: Option<&str>,
+    limit: usize,
+) -> anyhow::Result<Vec<ArchiveHit>> {
     let terms = crate::assets::query_terms(query);
     if terms.is_empty() {
         return Ok(vec![]);

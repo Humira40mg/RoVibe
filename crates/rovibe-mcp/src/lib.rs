@@ -1087,8 +1087,9 @@ Results give the note path, kind, game and a snippet; read a note with memory_re
             Some(g) if g != memory::SHARED => Some(games::get(&ctx.db, g).map_err(err)?.slug),
             other => other.map(str::to_string),
         };
-        let hits = memory::search(
+        let hits = rovibe_core::semantic::search(
             &ctx.db,
+            &ctx.config,
             env,
             &memory::Query {
                 text: a.query,
@@ -1195,8 +1196,9 @@ they touched): yours and your colleagues'. Use it when the notes do not have a d
             .lock()
             .map_err(|_| "internal lock poisoned".to_string())?;
         let env = memory_env(&ctx, a.game.as_deref())?;
-        let hits = rovibe_core::team::recall_archives(
+        let hits = rovibe_core::semantic::recall_archives(
             &ctx.db,
+            &ctx.config,
             env,
             &a.query,
             a.employee.as_deref(),
