@@ -482,6 +482,33 @@ pub fn ingest(
                 f(&e[5]),
                 s(&e[7]),
             )?,
+            // A purchase: { "r", t, user, robux, "pass" | "product", id, name, purchase id }.
+            "r" => {
+                let purchase = s(&e[7]);
+                // Receipts can be processed twice (Roblox retries them): one row per purchase.
+                if let Some(pid) = &purchase {
+                    let seen: bool = conn.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM live_event WHERE game_id = ?1 AND kind = 'robux' AND extra = ?2)",
+                        params![game_id, pid],
+                        |r| r.get(0),
+                    )?;
+                    if seen {
+                        continue;
+                    }
+                }
+                event(
+                    conn,
+                    game_id,
+                    et,
+                    user,
+                    "robux",
+                    s(&e[6]),
+                    e[5].as_i64(),
+                    s(&e[4]),
+                    f(&e[3]),
+                    purchase,
+                )?
+            }
             "p" => event(
                 conn,
                 game_id,
@@ -1322,6 +1349,114 @@ pub fn snapshot(conn: &Connection, game_id: i64, now: i64) -> anyhow::Result<Sna
     })
 }
 
+/// Roblox's share for the creator on game passes and developer products sold in the game.
+pub const CREATOR_SHARE: f64 = 0.7;
+
+/// Robux players spent in the game (game passes, developer products), as the Live module saw them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Robux {
+    /// Since the start of the day.
+    pub today: i64,
+    pub last_24h: i64,
+    pub last_7d: i64,
+    pub purchases_today: i64,
+    /// Different players who bought something today.
+    pub buyers_today: i64,
+    /// Players today (to read buyers as a share).
+    pub players_today: i64,
+    /// What sold over the last 7 days, most Robux first.
+    pub items: Vec<RobuxItem>,
+    /// First purchase RoVibe ever saw (none: the game reports no purchase yet).
+    pub since: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct RobuxItem {
+    pub name: String,
+    /// `pass` or `product`.
+    pub kind: String,
+    pub purchases: i64,
+    pub robux: i64,
+}
+
+impl Robux {
+    /// About what the creator gets of `robux` spent ([`CREATOR_SHARE`]).
+    pub fn earned(robux: i64) -> i64 {
+        (robux as f64 * CREATOR_SHARE).floor() as i64
+    }
+}
+
+/// The Robux line of the agents' summaries (none while the game reports no purchase).
+fn robux_line(conn: &Connection, game_id: i64, now: i64, out: &mut String) -> anyhow::Result<()> {
+    let r = robux(conn, game_id, now, day_start(now))?;
+    if r.since.is_none() {
+        return Ok(());
+    }
+    let items: Vec<String> = r
+        .items
+        .iter()
+        .map(|i| format!("{} ({}) x{} = {}", i.name, i.kind, i.purchases, i.robux))
+        .collect();
+    out.push_str(&format!(
+        "- Robux spent: {} today ({} purchases, {} buyers), {} last 24 h, {} last 7 days (creator gets ~70 %). \
+         Best sellers over 7 days: {}\n",
+        r.today,
+        r.purchases_today,
+        r.buyers_today,
+        r.last_24h,
+        r.last_7d,
+        if items.is_empty() { "none".into() } else { items.join(", ") }
+    ));
+    Ok(())
+}
+
+/// The Robux numbers at `now`, the day starting at `day_start`.
+pub fn robux(conn: &Connection, game_id: i64, now: i64, day_start: i64) -> anyhow::Result<Robux> {
+    let sum = |from: f64| -> anyhow::Result<(i64, i64, i64)> {
+        Ok(conn.query_row(
+            "SELECT COALESCE(SUM(value), 0), COUNT(*), COUNT(DISTINCT user_id) FROM live_event
+             WHERE game_id = ?1 AND kind = 'robux' AND t >= ?2 AND t <= ?3",
+            params![game_id, from, now as f64 + 1.0],
+            |r| Ok((r.get::<_, f64>(0)? as i64, r.get(1)?, r.get(2)?)),
+        )?)
+    };
+    let (today, purchases_today, buyers_today) = sum(day_start as f64)?;
+    let last_24h = sum((now - 86_400) as f64)?.0;
+    let week = (now - 7 * 86_400) as f64;
+    let last_7d = sum(week)?.0;
+    let mut q = conn.prepare(
+        "SELECT COALESCE(name, '?'), COALESCE(label, ''), COUNT(*), COALESCE(SUM(value), 0) FROM live_event
+         WHERE game_id = ?1 AND kind = 'robux' AND t >= ?2 GROUP BY name, label
+         ORDER BY SUM(value) DESC LIMIT 6",
+    )?;
+    let items = q
+        .query_map(params![game_id, week], |r| {
+            Ok(RobuxItem {
+                name: r.get(0)?,
+                kind: r.get(1)?,
+                purchases: r.get(2)?,
+                robux: r.get::<_, f64>(3)? as i64,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let since: Option<f64> = conn.query_row(
+        "SELECT MIN(t) FROM live_event WHERE game_id = ?1 AND kind = 'robux'",
+        params![game_id],
+        |r| r.get(0),
+    )?;
+    let players_today = window(conn, game_id, day_start, now, now)?.players;
+    Ok(Robux {
+        today,
+        last_24h,
+        last_7d,
+        purchases_today,
+        buyers_today,
+        players_today,
+        items,
+        since,
+    })
+}
+
 /// Drops minute counts and events older than `keep_days` (sessions and players stay: retention
 /// needs them).
 pub fn prune(conn: &Connection, keep_days: u32, now: i64) -> anyhow::Result<()> {
@@ -1644,6 +1779,7 @@ pub fn summary(conn: &Connection, game_id: i64, name: &str, now: i64) -> anyhow:
             c.currency, c.earned, c.spent
         ));
     }
+    robux_line(conn, game_id, now, &mut out)?;
     let graded: Vec<String> = grades(&s)
         .iter()
         .filter_map(|g| {
@@ -1788,6 +1924,7 @@ pub fn period_summary(
             c.currency, c.earned, c.spent
         ));
     }
+    robux_line(conn, game_id, now, &mut out)?;
     let since = p.since.unwrap_or(0.0);
     if since > p.from as f64 {
         out.push_str(&format!(
@@ -2144,7 +2281,10 @@ mod tests {
                 ["c", n - 50.0, 6, "RoundWon", 1],
                 ["c", n - 40.0, 1, "RoundWon", 1],
                 ["$", n - 30.0, 6, "+", "Coins", 50, 50, "Gameplay"],
-                ["$", n - 20.0, 6, "-", "Coins", 20, 30, "Shop"]
+                ["$", n - 20.0, 6, "-", "Coins", 20, 30, "Shop"],
+                ["r", n - 15.0, 6, 399, "pass", 111, "VIP", null],
+                ["r", n - 12.0, 5, 49, "product", 222, "100 gems", "rcpt-1"],
+                ["r", n - 11.0, 5, 49, "product", 222, "100 gems", "rcpt-1"]
             ]),
         );
         for b in [&b0, &b1, &b2, &b3] {
@@ -2176,6 +2316,12 @@ mod tests {
         assert_eq!(s.events[0].count, 2);
         assert_eq!(s.economy[0].earned, 50.0);
         assert_eq!(s.economy[0].spent, 20.0);
+        // Robux: a retried receipt counts once.
+        let r = robux(&conn, g, now, s.day_start).unwrap();
+        assert_eq!((r.today, r.purchases_today, r.buyers_today), (448, 2, 2));
+        assert_eq!((r.last_24h, r.last_7d), (448, 448));
+        assert_eq!(r.items[0].name, "VIP");
+        assert_eq!(Robux::earned(r.today), 313);
         // Player 1 has played 9 h so far today, 5 for 30 s, 6 for 5 min.
         let pt = s.playtime_per_player_s.unwrap();
         assert!(

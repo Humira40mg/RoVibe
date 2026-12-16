@@ -61,6 +61,7 @@ fn metric_label(m: &Metric) -> String {
         Metric::Earned(n) => tr!("{currency} earned", currency = n),
         Metric::Spent(n) => tr!("{currency} spent", currency = n),
         Metric::Funnel(n) => tr!("Funnel « {name} »", name = n),
+        Metric::Robux => tr!("Robux spent").into(),
     }
 }
 
@@ -90,6 +91,11 @@ fn metric_help(m: &Metric) -> String {
         ),
         Metric::Event(_) => tr!("How many times the game logged this event.").into(),
         Metric::Earned(_) | Metric::Spent(_) => tr!("Amount of this currency, all players together.").into(),
+        Metric::Robux => tr!(
+            "Robux players spent on game passes and developer products. You get about 70 % of it (Roblox keeps \
+             the rest), paid out a few days later."
+        )
+        .into(),
         Metric::Funnel(_) => tr!(
             "Share of the attempts that reached the funnel's last step, of those that reached its first (players, for onboarding)."
         )
@@ -1396,8 +1402,16 @@ impl StatsPage {
         range: Range,
         when: &str,
     ) {
-        if !funnels.is_empty() {
-            let l = gtk::Label::new(Some(&tr!("Funnels · {when}", when)));
+        let robux = {
+            let t = now();
+            live::robux(&self.ctx.borrow().db, g.id, t, live::day_start(t)).ok()
+        };
+        if !funnels.is_empty() || robux.is_some() {
+            let l = gtk::Label::new(Some(&if funnels.is_empty() {
+                tr!("Robux").to_string()
+            } else {
+                tr!("Funnels and Robux · {when}", when)
+            }));
             l.add_css_class("heading");
             l.set_xalign(0.0);
             l.set_margin_top(6);
@@ -1420,6 +1434,14 @@ impl StatsPage {
                 let m = Metric::Funnel(f.name.clone());
                 clickable(&card, true, move || me.open_chart(&g, m.clone(), range));
                 flow.insert(&card, -1);
+            }
+            if let Some(r) = &robux {
+                let card = robux_view(r);
+                let me = self.clone();
+                let g = g.clone();
+                clickable(&card, true, move || me.open_chart(&g, Metric::Robux, range));
+                // Right of the first funnel, where the space was empty.
+                flow.insert(&card, 1);
             }
             bx.append(&flow);
         }
@@ -2448,6 +2470,125 @@ fn draw_chart(
 
 /// One funnel as a card: its name and overall conversion, then a bar per step narrowing like a
 /// funnel, joined by the share that went on, with the biggest loss marked.
+/// Robux spent in the game: today, the last 24 h and 7 days, and what sells.
+fn robux_view(r: &live::Robux) -> gtk::Box {
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    card.add_css_class("card");
+    card.add_css_class("rv-tile");
+    card.add_css_class("rv-robux");
+    card.set_tooltip_text(Some(tr!(
+        "Robux players spent, counted live by the game's Live module. You get about 70 % of it. Click to see \
+         its chart over time."
+    )));
+    let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let name = gtk::Label::new(Some(tr!("Robux")));
+    name.add_css_class("heading");
+    name.set_xalign(0.0);
+    name.set_hexpand(true);
+    head.append(&name);
+    let live_pill = gtk::Label::new(Some(tr!("live")));
+    live_pill.add_css_class("rv-live-pill");
+    head.append(&live_pill);
+    card.append(&head);
+    let amount = |v: i64| format!("R$ {}", fmt_value(Unit::Amount, v as f64));
+    // Today, big.
+    let today = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let big = gtk::Label::new(Some(&amount(r.today)));
+    big.add_css_class("title-1");
+    big.add_css_class("rv-robux-big");
+    big.set_valign(gtk::Align::Baseline);
+    today.append(&big);
+    let sub = gtk::Label::new(Some(&tr!(
+        "today · ≈ {v} for you",
+        v = amount(live::Robux::earned(r.today))
+    )));
+    sub.add_css_class("dim-label");
+    sub.set_valign(gtk::Align::Baseline);
+    sub.set_xalign(0.0);
+    sub.set_wrap(true);
+    today.append(&sub);
+    card.append(&today);
+    // Small tiles.
+    let tiles = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    tiles.set_homogeneous(true);
+    let buyers = if r.players_today > 0 {
+        format!(
+            "{} · {:.1} %",
+            r.buyers_today,
+            r.buyers_today as f64 * 100.0 / r.players_today as f64
+        )
+    } else {
+        r.buyers_today.to_string()
+    };
+    for (label, value) in [
+        (tr!("Last 24 h"), amount(r.last_24h)),
+        (tr!("7 days"), amount(r.last_7d)),
+        (tr!("Buyers today"), buyers),
+    ] {
+        let t = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        t.add_css_class("rv-robux-mini");
+        let v = gtk::Label::new(Some(&value));
+        v.add_css_class("heading");
+        v.add_css_class("numeric");
+        v.set_xalign(0.0);
+        let l = gtk::Label::new(Some(label));
+        l.add_css_class("caption");
+        l.set_xalign(0.0);
+        l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        t.append(&v);
+        t.append(&l);
+        tiles.append(&t);
+    }
+    card.append(&tiles);
+    if r.items.is_empty() {
+        let hint = gtk::Label::new(Some(if r.since.is_none() {
+            tr!(
+                "No purchase seen yet. Game passes are counted as soon as the game runs Live module v4 (RoVibe \
+                 updates it at start). For developer products, ask an agent to wrap ProcessReceipt with \
+                 Live.purchases."
+            )
+        } else {
+            tr!("Nothing sold in the last 7 days.")
+        }));
+        hint.add_css_class("caption");
+        hint.add_css_class("dim-label");
+        hint.set_wrap(true);
+        hint.set_xalign(0.0);
+        card.append(&hint);
+    } else {
+        let l = gtk::Label::new(Some(tr!("Best sellers · 7 days")));
+        l.add_css_class("caption-heading");
+        l.set_xalign(0.0);
+        card.append(&l);
+        for i in r.items.iter().take(4) {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let kind = gtk::Label::new(Some(if i.kind == "pass" {
+                tr!("pass")
+            } else {
+                tr!("product")
+            }));
+            kind.add_css_class("rv-robux-kind");
+            row.append(&kind);
+            let n = gtk::Label::new(Some(&i.name));
+            n.set_xalign(0.0);
+            n.set_hexpand(true);
+            n.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            row.append(&n);
+            let c = gtk::Label::new(Some(&format!("×{}", i.purchases)));
+            c.add_css_class("dim-label");
+            c.add_css_class("numeric");
+            row.append(&c);
+            let v = gtk::Label::new(Some(&amount(i.robux)));
+            v.add_css_class("numeric");
+            v.set_width_chars(9);
+            v.set_xalign(1.0);
+            row.append(&v);
+            card.append(&row);
+        }
+    }
+    card
+}
+
 fn funnel_view(f: &live::Funnel) -> gtk::Box {
     let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
     card.add_css_class("card");

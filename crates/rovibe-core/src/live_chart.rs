@@ -40,6 +40,8 @@ pub enum Metric {
     Spent(String),
     /// Attempts (players, for onboarding) that reached the funnel's last step, of those that started it.
     Funnel(String),
+    /// Robux players spent in the game (game passes and developer products).
+    Robux,
 }
 
 /// How a metric's values read.
@@ -73,6 +75,7 @@ impl Metric {
             Metric::Earned(n) => format!("earned:{n}"),
             Metric::Spent(n) => format!("spent:{n}"),
             Metric::Funnel(n) => format!("funnel:{n}"),
+            Metric::Robux => "robux".into(),
         }
     }
 
@@ -99,6 +102,7 @@ impl Metric {
             "d1" => Metric::D1,
             "d7" => Metric::D7,
             "d30" => Metric::D30,
+            "robux" => Metric::Robux,
             _ => return None,
         })
     }
@@ -109,7 +113,7 @@ impl Metric {
             Metric::Bounce | Metric::D1 | Metric::D7 | Metric::D30 | Metric::Funnel(_) => {
                 Unit::Rate
             }
-            Metric::Earned(_) | Metric::Spent(_) => Unit::Amount,
+            Metric::Earned(_) | Metric::Spent(_) | Metric::Robux => Unit::Amount,
             _ => Unit::Count,
         }
     }
@@ -151,6 +155,7 @@ impl Metric {
                 | Metric::Event(_)
                 | Metric::Earned(_)
                 | Metric::Spent(_)
+                | Metric::Robux
         )
     }
 }
@@ -600,6 +605,22 @@ fn compute(
                 *k = *k && back_day[i].1;
             }
             total = ratio(num.iter().sum(), den.iter().sum());
+        }
+        Metric::Robux => {
+            let mut q = conn.prepare(
+                "SELECT t, value FROM live_event WHERE game_id = ?1 AND kind = 'robux' AND t >= ?2 AND t < ?3",
+            )?;
+            let rows = q.query_map(params![game_id, from, to], |r| {
+                Ok((r.get::<_, f64>(0)?, r.get::<_, Option<f64>>(1)?))
+            })?;
+            for row in rows {
+                let (t, value) = row?;
+                if let Some(i) = grid.index(t) {
+                    num[i] += value.unwrap_or(0.0);
+                }
+            }
+            den = vec![1.0; n];
+            total = None;
         }
         Metric::Event(name) | Metric::Earned(name) | Metric::Spent(name) => {
             let (kind, label) = match metric {
