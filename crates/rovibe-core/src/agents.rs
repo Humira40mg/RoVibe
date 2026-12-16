@@ -1864,7 +1864,7 @@ pub fn stop(conn: &Connection, a: &Agent) -> anyhow::Result<Agent> {
 }
 
 /// The agents of the old list, from before the team (one agent per task, no employee): the update that
-/// brought the team marked them (migration 19).
+/// brought the team marked them (migration 20).
 pub fn legacy(conn: &Connection) -> anyhow::Result<Vec<Agent>> {
     let mut st = conn.prepare(&format!("{SELECT} WHERE a.legacy = 1 ORDER BY a.id"))?;
     let rows = st.query_map([], from_row)?;
@@ -2622,7 +2622,7 @@ mod tests {
             100,
         )
         .unwrap();
-        // What migration 19 does to the rows of the old list.
+        // What migration 20 does to the rows of the old list.
         conn.execute("UPDATE agent SET legacy = 1 WHERE employee IS NULL", [])
             .unwrap();
         assert_eq!(legacy(&conn).unwrap().len(), 1);
