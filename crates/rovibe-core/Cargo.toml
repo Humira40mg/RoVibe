@@ -17,6 +17,8 @@ rbx_binary = "3.0"
 rbx_xml = "3.0"
 rbx_dom_weak = "4.2"
 sha2 = "0.10"
+# Diffs of the files an agent changed (missionreport.rs).
+similar = "2"
 flate2 = "1"
 tar = "0.4"
 zstd = "0.13"

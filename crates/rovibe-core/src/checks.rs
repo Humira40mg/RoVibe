@@ -1086,6 +1086,20 @@ pub fn verification_text(v: &Verdict, s: &WorkState, gave_up: bool, date: &str) 
 // Claude Code hooks (`rovibe check hook --agent N`)
 
 /// The file a hook's Edit/Write/MultiEdit call changes.
+/// The file an edit tool is about to change (any kind of file).
+fn edited_file(input: &Value) -> Option<PathBuf> {
+    let tool = input["tool_name"].as_str()?;
+    if !matches!(tool, "Edit" | "Write" | "MultiEdit") {
+        return None;
+    }
+    let p = PathBuf::from(input["tool_input"]["file_path"].as_str()?);
+    Some(if p.is_absolute() {
+        p
+    } else {
+        PathBuf::from(input["cwd"].as_str().unwrap_or(".")).join(p)
+    })
+}
+
 fn hook_file(input: &Value) -> Option<PathBuf> {
     let tool = input["tool_name"].as_str()?;
     if !matches!(tool, "Edit" | "Write" | "MultiEdit") {
@@ -1113,6 +1127,8 @@ fn project_of(file: &Path, code: Option<&Path>) -> Option<PathBuf> {
 /// The game code folder and mission of an agent.
 struct AgentWork {
     code: Option<PathBuf>,
+    /// Employee and mission, when the agent works on one.
+    mission: Option<(String, String)>,
     mission_dir: Option<PathBuf>,
     mission_checks: Vec<String>,
     label: String,
@@ -1132,11 +1148,12 @@ fn agent_work(
     let code = g
         .as_ref()
         .and_then(|g| crate::games::folders(cfg, g).get("code").cloned());
-    let (mut mission_dir, mut mission_checks) = (None, vec![]);
+    let (mut mission_dir, mut mission_checks, mut mission) = (None, vec![], None);
     if let (Some(g), Some(emp), Some(m)) = (&g, &a.employee, &a.mission) {
         if let Some(env) = cfg.environment(&g.environment) {
             if let Ok(d) = crate::team::mission_dir(env, emp, m) {
                 mission_dir = Some(d);
+                mission = Some((emp.clone(), m.clone()));
             }
             if let Ok(m) = crate::team::mission(env, emp, m) {
                 mission_checks = m.checks;
@@ -1145,11 +1162,29 @@ fn agent_work(
     }
     Ok(AgentWork {
         code,
+        mission,
         mission_dir,
         mission_checks,
         label: a.label(),
         game_id: a.game_id,
     })
+}
+
+fn proofs(
+    s: &WorkState,
+    want: &[String],
+    passed: bool,
+    gave_up: bool,
+    at: i64,
+) -> crate::missionreport::Proofs {
+    crate::missionreport::Proofs {
+        at,
+        passed,
+        gave_up,
+        checks: want.to_vec(),
+        test: s.last_test.clone(),
+        views: s.last_views.clone(),
+    }
 }
 
 /// Handles one hook event. Returns the JSON to print for Claude Code (nothing: carry on).
@@ -1175,6 +1210,17 @@ pub fn on_hook(
             Ok(None)
         }
         "PreToolUse" | "PostToolUse" => {
+            if event == "PreToolUse" {
+                // Keep the original of any file of the code folder, so the user can undo the mission.
+                if let Some(f) = edited_file(input) {
+                    let w = agent_work(conn, cfg, agent_id)?;
+                    if let (Some((emp, m)), Some(code)) = (&w.mission, &w.code) {
+                        if f.starts_with(code) {
+                            let _ = crate::missionreport::remember_before(paths, emp, m, code, &f);
+                        }
+                    }
+                }
+            }
             let Some(file) = hook_file(input) else {
                 return Ok(None);
             };
@@ -1274,6 +1320,8 @@ pub fn on_hook(
                         &d.join("VERIFICATION.md"),
                         verification_text(&v, &s, false, &date).as_bytes(),
                     );
+                    let _ =
+                        crate::missionreport::write_proofs(d, &proofs(&s, &want, true, false, now));
                 }
                 let _ = crate::journal::log(
                     conn,
@@ -1297,6 +1345,8 @@ pub fn on_hook(
                         &d.join("VERIFICATION.md"),
                         verification_text(&v, &s, true, &date).as_bytes(),
                     );
+                    let _ =
+                        crate::missionreport::write_proofs(d, &proofs(&s, &want, false, true, now));
                 }
                 let _ = crate::journal::log(
                     conn,
@@ -1592,6 +1642,88 @@ src/server/Main.server.luau(9,7): LocalUnused: Variable 'unused' is never used; 
             on_hook(&conn, &cfg, &paths, a.id, &other, 290).unwrap(),
             None
         );
+    }
+
+    /// Before a mission's first edit of a file of the code folder, its original is kept for undo.
+    #[test]
+    fn mission_edits_keep_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::under(&dir.path().join("home"));
+        let conn = crate::db::open_in_memory().unwrap();
+        let mut cfg = Config::default();
+        cfg.environments.push(crate::config::Environment::new(
+            "main",
+            &dir.path().to_string_lossy(),
+        ));
+        cfg.active_environment = Some("main".into());
+        let env = cfg.environments[0].clone();
+        let g = crate::games::add(
+            &conn,
+            &cfg,
+            crate::games::NewGame {
+                name: "Boat Race".into(),
+                ..crate::games::NewGame::default()
+            },
+        )
+        .unwrap();
+        crate::team::hire(
+            &env,
+            &crate::team::Hire {
+                name: "Lea".into(),
+                cli: "claude".into(),
+                expectation: "Code.".into(),
+                ..Default::default()
+            },
+            "en",
+            false,
+        )
+        .unwrap();
+        let m = crate::team::create_mission(
+            &env,
+            "lea",
+            &crate::team::NewMission {
+                title: "Shop".into(),
+                instruction: "Make the shop".into(),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+        let a = crate::agents::create(
+            &conn,
+            &crate::agents::NewAgent {
+                name: "lea".into(),
+                game_id: Some(g.id),
+                backend: "claude-bg".into(),
+                employee: Some("lea".into()),
+                mission: Some(m.id.clone()),
+                ..crate::agents::NewAgent::default()
+            },
+            100,
+        )
+        .unwrap();
+        let code = crate::games::folders(&cfg, &g)["code"].clone();
+        std::fs::create_dir_all(&code).unwrap();
+        let file = code.join("default.project.json");
+        std::fs::write(&file, "{}\n").unwrap();
+        let input = json!({ "hook_event_name": "PreToolUse", "tool_name": "Write",
+            "tool_input": { "file_path": file.to_string_lossy() } });
+        on_hook(&conn, &cfg, &paths, a.id, &input, 200).unwrap();
+        std::fs::write(&file, "{\"name\": \"x\"}\n").unwrap();
+        let f = crate::missionreport::changed_files(&paths, "lea", &m.id);
+        assert_eq!(f.len(), 1);
+        assert_eq!(
+            (f[0].rel.as_str(), f[0].status),
+            ("default.project.json", "changed")
+        );
+        let r = crate::missionreport::report(&env, &paths, Some(&conn), "lea", &m.id).unwrap();
+        assert_eq!(r.verdict, crate::missionreport::Verdict::Unchecked);
+        crate::missionreport::send_back(&env, "lea", &m.id, "The button is too small", false)
+            .unwrap();
+        let m2 = crate::team::mission(&env, "lea", &m.id).unwrap();
+        assert!(m2.instruction.contains("## Feedback"), "{}", m2.instruction);
+        assert!(m2.instruction.contains("too small"));
+        assert_eq!(m2.state, "open");
     }
 
     #[test]

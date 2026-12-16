@@ -1130,6 +1130,22 @@ pub fn mark_report_read(
     Ok(())
 }
 
+/// The text of a report (without its front matter).
+pub fn read_report(env: &Environment, slug: &str, file: &str) -> anyhow::Result<String> {
+    anyhow::ensure!(
+        !file.contains('/') && file.ends_with(".md"),
+        "« {file} » is not a report file"
+    );
+    let d = if slug == COMMON {
+        dir(env, COMMON)
+    } else {
+        get(env, slug)?.dir
+    };
+    let text = std::fs::read_to_string(d.join("rapports").join(file))
+        .with_context(|| format!("no report « {file} »"))?;
+    Ok(split_note(&text).1)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Missions (missions/<date>-<slug>/): what was asked, when it is done, and the handover note.
 
@@ -1273,6 +1289,33 @@ pub fn set_mission_state(
     fm.set("state", FmValue::Scalar(state.into()));
     crate::util::write_atomic(&f, join_note(&fm, &body).as_bytes())?;
     crate::vaultgit::commit_if(git, &memory::vault(env), &format!("Mission {id}: {state}"));
+    mission_at(&d)
+}
+
+/// Adds the user's note to a mission sent back (under a dated « Feedback » heading), so the next session
+/// reads it with the mission.
+pub fn add_mission_feedback(
+    env: &Environment,
+    slug: &str,
+    id: &str,
+    note: &str,
+    git: bool,
+) -> anyhow::Result<Mission> {
+    let d = mission_dir(env, slug, id)?;
+    let f = d.join("MISSION.md");
+    let (fm, body) = split_note(&std::fs::read_to_string(&f)?);
+    let body = format!(
+        "{}\n\n## Feedback ({})\n\n{}\n",
+        body.trim_end(),
+        today(),
+        note.trim()
+    );
+    crate::util::write_atomic(&f, join_note(&fm, &body).as_bytes())?;
+    crate::vaultgit::commit_if(
+        git,
+        &memory::vault(env),
+        &format!("Mission {id}: sent back"),
+    );
     mission_at(&d)
 }
 

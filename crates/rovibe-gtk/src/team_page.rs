@@ -16,8 +16,12 @@ use crate::dialogs::{AgentRequest, Shared, StartDone};
 use crate::office::{Doing, Hit, Office, Person, Reserve};
 use crate::studio_page::run_rovibe;
 
+mod mission_report;
+
 /// Reports listed under an employee.
 const REPORTS_SHOWN: usize = 5;
+/// Finished missions listed with the open ones (their reports stay a click away).
+const FINISHED_SHOWN: usize = 5;
 
 /// What the page asks the window to do.
 pub struct TeamActions {
@@ -378,6 +382,15 @@ impl TeamPage {
         self.on_hit(Hit::Plate(slug.to_string()));
     }
 
+    /// Opens the report of an employee's mission.
+    pub fn show_mission_report(self: &Rc<Self>, slug: &str, mission: &str) {
+        let Some(env) = self.env() else {
+            return;
+        };
+        let game = team::mission(&env, slug, mission).ok().and_then(|m| m.game);
+        self.mission_report_dialog(&env, slug, mission, game);
+    }
+
     /// While the page is shown, follow the sessions and the team's files.
     fn watch(self: &Rc<Self>) {
         if self.timer.replace(true) {
@@ -713,6 +726,23 @@ impl TeamPage {
                     && a.employee.as_deref() == Some(&p.slug)
                     && a.mission.as_deref() == Some(&m.id)
             });
+            let report = gtk::Button::from_icon_name("document-properties-symbolic");
+            report.set_valign(gtk::Align::Center);
+            report.add_css_class("flat");
+            report.set_tooltip_text(Some(tr!(
+                "Report: what changed, the checks, the screenshots"
+            )));
+            {
+                let (me, env, slug, id) = (self.clone(), env.clone(), p.slug.clone(), m.id.clone());
+                let game = m
+                    .game
+                    .clone()
+                    .or_else(|| their_games.first().map(|g| g.slug.clone()));
+                report.connect_clicked(move |_| {
+                    me.mission_report_dialog(&env, &slug, &id, game.clone());
+                });
+            }
+            r.add_suffix(&report);
             let go = gtk::Button::with_label(if on_it.is_some() {
                 tr!("Open")
             } else {
@@ -1122,10 +1152,48 @@ impl TeamPage {
                     .upcast()
             })
             .collect();
+        let extra = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        let finished: Vec<&Mission> = missions
+            .iter()
+            .filter(|m| m.state == "done")
+            .take(FINISHED_SHOWN)
+            .collect();
+        if !finished.is_empty() {
+            let g = adw::PreferencesGroup::builder()
+                .title(tr!("Recently finished"))
+                .build();
+            for m in finished {
+                let r = adw::ActionRow::builder()
+                    .title(glib::markup_escape_text(&m.title).as_str())
+                    .subtitle(
+                        glib::markup_escape_text(m.game.as_deref().unwrap_or_default()).as_str(),
+                    )
+                    .activatable(true)
+                    .build();
+                r.add_suffix(&gtk::Image::from_icon_name("document-properties-symbolic"));
+                let (me, env, slug, id, holder) = (
+                    self.clone(),
+                    env.clone(),
+                    slug.clone(),
+                    m.id.clone(),
+                    holder.clone(),
+                );
+                let game = m.game.clone();
+                r.connect_activated(move |_| {
+                    if let Some(d) = holder.borrow().as_ref() {
+                        d.close();
+                    }
+                    me.mission_report_dialog(&env, &slug, &id, game.clone());
+                });
+                g.add(&r);
+            }
+            extra.append(&g);
+        }
         let new = gtk::Button::with_label(tr!("New mission…"));
         new.add_css_class("pill");
         new.add_css_class("suggested-action");
         new.set_halign(gtk::Align::Center);
+        extra.prepend(&new);
         {
             let (me, slug, games, holder) =
                 (self.clone(), slug.clone(), games.clone(), holder.clone());
@@ -1140,7 +1208,7 @@ impl TeamPage {
             &tr!("{name}'s missions", name = e.profile.name.as_str()),
             rows,
             tr!("No open mission."),
-            Some(new.upcast()),
+            Some(extra.upcast()),
         );
         *holder.borrow_mut() = Some(d);
     }
@@ -1174,6 +1242,32 @@ impl TeamPage {
                 && a.employee.as_deref() == Some(slug)
                 && a.mission.as_deref() == Some(&m.id)
         });
+        let report = gtk::Button::from_icon_name("document-properties-symbolic");
+        report.set_valign(gtk::Align::Center);
+        report.add_css_class("flat");
+        report.set_tooltip_text(Some(tr!(
+            "Report: what changed, the checks, the screenshots"
+        )));
+        {
+            let (me, env, slug, id, close) = (
+                self.clone(),
+                env.clone(),
+                slug.to_string(),
+                m.id.clone(),
+                close.clone(),
+            );
+            let game = m
+                .game
+                .clone()
+                .or_else(|| their_games.first().map(|g| g.slug.clone()));
+            report.connect_clicked(move |_| {
+                if let Some(d) = close.borrow().as_ref() {
+                    d.close();
+                }
+                me.mission_report_dialog(&env, &slug, &id, game.clone());
+            });
+        }
+        r.add_suffix(&report);
         let go = gtk::Button::with_label(if on_it.is_some() {
             tr!("Open")
         } else {
