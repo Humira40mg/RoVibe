@@ -130,7 +130,9 @@ mod tests {
         assert!(has("skills/building-3d-objects/docs/spatial-patterns.md"));
         // roblox-retention reads its topic files and lists its sources.
         assert!(has("skills/roblox-retention/references/first-minute.md"));
-        assert!(has("skills/roblox-retention/references/diagnose-and-measure.md"));
+        assert!(has(
+            "skills/roblox-retention/references/diagnose-and-measure.md"
+        ));
         assert!(has("skills/roblox-retention/SOURCES.md"));
         // Skills name the Studio MCP tool agents really have.
         for (p, c) in FILES {
