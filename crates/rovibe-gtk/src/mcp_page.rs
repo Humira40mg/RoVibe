@@ -1018,6 +1018,8 @@ impl AddDialog {
         };
         let name = entry(tr!("Name"), &m.name);
         let description = entry(tr!("Description"), &m.description);
+        crate::dictate::row(&name);
+        crate::dictate::row(&description);
         let command = entry(
             tr!("Command (relative to the folder, ~/…, or a program on the PATH)"),
             &m.command,

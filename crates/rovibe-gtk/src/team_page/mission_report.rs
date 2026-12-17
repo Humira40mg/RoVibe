@@ -271,7 +271,7 @@ impl TeamPage {
         note_view.set_left_margin(8);
         note_view.set_size_request(-1, 70);
         let note_frame = gtk::Frame::new(None);
-        note_frame.set_child(Some(&note_view));
+        note_frame.set_child(Some(&crate::dictate::frame(&note_view, &note_view)));
         let note_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
         note_box.append(&wrapped(tr!(
             "What should they redo? Your note is added to the mission, and a fresh session goes on with it."

@@ -440,6 +440,7 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
         let name = adw::EntryRow::builder()
             .title(tr!("Name in RoVibe"))
             .build();
+        crate::dictate::row(&name);
         let n2 = name.clone();
         let (file_row, file) = pick_row(
             tr!("Place file (recommended)"),
@@ -492,6 +493,7 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
         let name = adw::EntryRow::builder()
             .title(tr!("Name in RoVibe"))
             .build();
+        crate::dictate::row(&name);
         let n2 = name.clone();
         let (file_row, file) = pick_row(
             tr!("Place file"),
@@ -543,6 +545,7 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
         let name = adw::EntryRow::builder()
             .title(tr!("Name in RoVibe"))
             .build();
+        crate::dictate::row(&name);
         let n2 = name.clone();
         let (folder_row, folder) = pick_row(
             tr!("Game folder"),
@@ -609,6 +612,7 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
             tr!("Create"),
         ));
         let name = adw::EntryRow::builder().title(tr!("Name")).build();
+        crate::dictate::row(&name);
         f.group.add(&name);
         let gdd_row = adw::SwitchRow::builder()
             .title(tr!("Build its game design document with the AI"))

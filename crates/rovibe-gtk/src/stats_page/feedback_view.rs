@@ -563,7 +563,7 @@ impl StatsPage {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build();
         frame.add_css_class("card");
-        b.append(&frame);
+        b.append(&crate::dictate::frame(&view, &frame));
         let count = label("", &["caption", "dim-label"]);
         count.set_xalign(1.0);
         let c = count.clone();

@@ -330,6 +330,8 @@ local labels = {
 	selection = "Selected: {n}", send = "Give the mission", sent = "Mission given to {name}.",
 	update = "A newer RoVibe plugin exists: run `rovibe studio plugin install`.",
 	none = "Nobody in the team yet: hire someone in RoVibe.",
+	dictate = "🎙 Dictate", stop = "■ Stop and write", transcribing = "Transcribing…",
+	nothing = "Nothing heard",
 }
 
 local title = label(labels.title, 20, MUSTARD, Enum.Font.GothamBlack)
@@ -374,6 +376,10 @@ boxCorner.Parent = box
 local boxPad = pad:Clone()
 boxPad.Parent = box
 box.Parent = root
+
+-- Dictation: RoVibe records this computer's microphone and whisper.cpp writes what was said.
+local mic = pill(labels.dictate, Color3.fromRGB(90, 53, 32), CREAM)
+local recording = false
 
 local selLabel = label("", 12, CREAM)
 local send = pill(labels.send, ORANGE, CREAM)
@@ -432,6 +438,9 @@ local function redraw()
 	whoLabel.Text = labels.who
 	box.PlaceholderText = labels.placeholder
 	send.Text = labels.send
+	if not recording then
+		mic.Text = labels.dictate
+	end
 	chips(gameRow, team.games, chosenGame, function(slug)
 		chosenGame = slug
 		redraw()
@@ -486,6 +495,53 @@ end
 widget:GetPropertyChangedSignal("Enabled"):Connect(function()
 	if widget.Enabled then
 		loadTeam()
+	end
+end)
+
+local function micIdle()
+	recording = false
+	mic.Text = labels.dictate
+	mic.BackgroundColor3 = Color3.fromRGB(90, 53, 32)
+	mic.Active = true
+end
+
+mic.MouseButton1Click:Connect(function()
+	if not mic.Active then
+		return
+	end
+	if not recording then
+		local r, err = request("POST", "/dictate/start")
+		if not r then
+			result.Text = tostring(err)
+			return
+		end
+		recording = true
+		result.Text = ""
+		mic.Text = labels.stop
+		mic.BackgroundColor3 = Color3.fromRGB(200, 52, 28)
+		return
+	end
+	mic.Active = false
+	mic.Text = labels.transcribing
+	local r, err = request("POST", "/dictate/stop")
+	micIdle()
+	if not r then
+		result.Text = tostring(err)
+	elseif not r.text or r.text == "" then
+		result.Text = labels.nothing
+	else
+		local before = box.Text
+		if before ~= "" and not string.match(before, "%s$") then
+			before ..= " "
+		end
+		box.Text = before .. r.text
+	end
+end)
+
+widget:GetPropertyChangedSignal("Enabled"):Connect(function()
+	if not widget.Enabled and recording then
+		request("POST", "/dictate/cancel")
+		micIdle()
 	end
 end)
 

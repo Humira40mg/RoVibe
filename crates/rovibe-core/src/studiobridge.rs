@@ -26,7 +26,7 @@ use crate::paths::Paths;
 use crate::util::{now, write_atomic};
 
 /// The plugin's version: a plugin older than this asks to be installed again.
-pub const PLUGIN_VERSION: u32 = 2;
+pub const PLUGIN_VERSION: u32 = 3;
 /// How long one poll waits for a job.
 const POLL_WAIT: Duration = Duration::from_secs(15);
 /// The plugin counts as connected when it polled this recently (seconds).
@@ -312,6 +312,10 @@ fn team(cfg: &Config, conn: &rusqlite::Connection) -> Value {
             "sent": l(crate::tr_noop!("Mission given to {name}.")),
             "update": l(crate::tr_noop!("A newer RoVibe plugin exists: run `rovibe studio plugin install`.")),
             "none": l(crate::tr_noop!("Nobody in the team yet: hire someone in RoVibe.")),
+            "dictate": l(crate::tr_noop!("🎙 Dictate")),
+            "stop": l(crate::tr_noop!("■ Stop and write")),
+            "transcribing": l(crate::tr_noop!("Transcribing…")),
+            "nothing": l(crate::tr_noop!("Nothing heard")),
         }
     })
 }
@@ -377,6 +381,83 @@ fn ask(
     Ok(json!({ "ok": true, "agent": started.id, "name": name }))
 }
 
+// ---------------------------------------------------------------------------------------------
+// Dictation from the panel: the bridge records this computer's microphone between start and stop,
+// then whisper.cpp writes what was said (crate::voice, docs/VOICE.md).
+
+struct Dictation {
+    child: std::process::Child,
+    wav: PathBuf,
+    id: u64,
+}
+
+static DICTATION: std::sync::Mutex<Option<Dictation>> = std::sync::Mutex::new(None);
+static DICTATION_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// A recording nobody stops (Studio closed) ends by itself.
+const DICTATION_MAX: Duration = Duration::from_secs(5 * 60);
+
+fn dictation() -> std::sync::MutexGuard<'static, Option<Dictation>> {
+    DICTATION.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn drop_dictation(d: Dictation) {
+    crate::voice::stop(d.child);
+    let _ = std::fs::remove_file(&d.wav);
+}
+
+/// `/dictate/start`, `/dictate/stop` (answers the text) and `/dictate/cancel`.
+fn dictate(cfg: &Config, paths: &Paths, path: &str) -> anyhow::Result<Value> {
+    let v = crate::voice::following_window(&cfg.voice, &cfg.ui.language);
+    match path {
+        "/dictate/start" => {
+            if let Some(old) = dictation().take() {
+                drop_dictation(old);
+            }
+            let missing = crate::voice::dictation_missing(&v);
+            anyhow::ensure!(
+                missing.is_empty(),
+                "{} {} (docs/VOICE.md)",
+                crate::i18n::tr_in(
+                    &cfg.ui.language,
+                    crate::tr_noop!("Dictation is not set up:")
+                ),
+                missing.join("; ")
+            );
+            let id = DICTATION_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            let wav = paths
+                .state_dir
+                .join("voice")
+                .join(format!("studio-dictation-{id}.wav"));
+            let child = crate::voice::start(&v, &wav)?;
+            *dictation() = Some(Dictation { child, wav, id });
+            std::thread::spawn(move || {
+                std::thread::sleep(DICTATION_MAX);
+                let mut d = dictation();
+                if d.as_ref().is_some_and(|d| d.id == id)
+                    && let Some(d) = d.take()
+                {
+                    drop_dictation(d);
+                }
+            });
+            Ok(json!({ "ok": true }))
+        }
+        "/dictate/stop" => {
+            let d = dictation().take().context("not recording")?;
+            crate::voice::stop(d.child);
+            let text = crate::voice::transcribe(&v, &d.wav);
+            let _ = std::fs::remove_file(&d.wav);
+            Ok(json!({ "ok": true, "text": text? }))
+        }
+        "/dictate/cancel" => {
+            if let Some(d) = dictation().take() {
+                drop_dictation(d);
+            }
+            Ok(json!({ "ok": true }))
+        }
+        _ => anyhow::bail!("not found"),
+    }
+}
+
 fn handle(mut s: TcpStream, paths: &Paths, rovibe: &Path) -> anyhow::Result<()> {
     let r = read_request(&mut s)?;
     if !local_only(&r) {
@@ -438,6 +519,13 @@ fn handle(mut s: TcpStream, paths: &Paths, rovibe: &Path) -> anyhow::Result<()> 
                     Ok(v) => respond(&mut s, 200, &v),
                     Err(e) => respond(&mut s, 400, &json!({ "error": format!("{e:#}") })),
                 }
+            }
+        }
+        ("POST", p) if p.starts_with("/dictate/") => {
+            let cfg = Config::load_or_default(&paths.config_file()).unwrap_or_default();
+            match dictate(&cfg, paths, p) {
+                Ok(v) => respond(&mut s, 200, &v),
+                Err(e) => respond(&mut s, 400, &json!({ "error": format!("{e:#}") })),
             }
         }
         _ => respond(&mut s, 404, &json!({ "error": "not found" })),
@@ -680,6 +768,12 @@ mod tests {
         let root = dom.root();
         assert_eq!(root.children().len(), 1);
         assert_eq!(dom.get_by_ref(root.children()[0]).unwrap().class, "Script");
+        // The Luau reads.
+        let src = PLUGIN_SOURCE
+            .replace("__PORT__", "4242")
+            .replace("__VERSION__", "3");
+        let ast = full_moon::parse_fallible(&src, full_moon::LuaVersion::luau());
+        assert!(ast.errors().is_empty(), "{:?}", ast.errors());
     }
 
     #[test]
@@ -728,6 +822,47 @@ mod tests {
         assert_eq!(wait(&p, &id, Duration::from_secs(2)).unwrap()["count"], 3);
         let r = call("GET /hello HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://x.example\r\n\r\n");
         assert!(r.starts_with("HTTP/1.1 403"), "{r}");
+    }
+
+    #[test]
+    fn dictates_for_the_panel() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let p = paths(t.path());
+        let exe = |name: &str, body: &str| {
+            let f = t.path().join(name);
+            std::fs::write(&f, body).unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+            f.display().to_string()
+        };
+        let mut cfg = Config::default();
+        cfg.ui.language = "fr".into();
+        // A recorder that writes its file and runs until stopped; a whisper that says its language.
+        cfg.voice.recorder = exe(
+            "arecord",
+            "#!/bin/sh\nfor a; do f=$a; done\necho x > \"$f\"\ntrap 'exit 0' INT\nwhile :; do sleep 0.05; done\n",
+        );
+        cfg.voice.whisper = exe(
+            "whisper-cli",
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = -l ] && L=$2; shift; done\necho \" [BLANK_AUDIO]\"\necho \" Bonjour, en $L.\"\n",
+        );
+        let model = t.path().join("ggml-base.bin");
+        std::fs::write(&model, b"x").unwrap();
+        cfg.voice.model = model.display().to_string();
+
+        assert!(dictate(&cfg, &p, "/dictate/stop").is_err(), "not recording");
+        dictate(&cfg, &p, "/dictate/start").unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        let r = dictate(&cfg, &p, "/dictate/stop").unwrap();
+        // The language left on auto follows the window; whisper's "[BLANK_AUDIO]" is dropped.
+        assert_eq!(r["text"], "Bonjour, en fr.");
+        assert!(dictation().is_none());
+        dictate(&cfg, &p, "/dictate/start").unwrap();
+        dictate(&cfg, &p, "/dictate/cancel").unwrap();
+        assert!(dictation().is_none());
+        cfg.voice.model = String::new();
+        let e = dictate(&cfg, &p, "/dictate/start").unwrap_err();
+        assert!(e.to_string().contains("dictée"), "{e}");
     }
 
     #[test]

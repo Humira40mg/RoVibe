@@ -130,6 +130,19 @@ pub fn dictation_missing(v: &VoiceSettings) -> Vec<String> {
     check(&v).missing
 }
 
+/// The settings to dictate with: a `language` left on `auto` (or empty) follows the window's language
+/// (`[ui] language`), since whisper guesses the language of a short sentence badly.
+pub fn following_window(v: &VoiceSettings, ui_language: &str) -> VoiceSettings {
+    let mut v = v.clone();
+    let l = v.language.trim();
+    if (l.is_empty() || l.eq_ignore_ascii_case("auto"))
+        && let Some(ui) = crate::i18n::normalize(ui_language)
+    {
+        v.language = ui.to_string();
+    }
+    v
+}
+
 /// Starts recording into `out` (a WAV file). Stop with [`stop`].
 pub fn start(v: &VoiceSettings, out: &Path) -> anyhow::Result<Child> {
     let program = recorder(v).context("no recorder found (arecord, pw-record or rec)")?;
@@ -226,6 +239,18 @@ mod tests {
             "Ajoute un bouton pour relancer la course."
         );
         assert_eq!(clean("[BLANK_AUDIO]\n(silence)\n"), "");
+    }
+
+    #[test]
+    fn auto_language_follows_the_window() {
+        let auto = VoiceSettings::default();
+        assert_eq!(following_window(&auto, "fr").language, "fr");
+        assert_eq!(following_window(&auto, "").language, "auto");
+        let de = VoiceSettings {
+            language: "de".into(),
+            ..Default::default()
+        };
+        assert_eq!(following_window(&de, "fr").language, "de");
     }
 
     #[test]

@@ -709,6 +709,7 @@ impl AssetsPage {
             let e = adw::EntryRow::new();
             e.set_title(title);
             e.set_text(v);
+            crate::dictate::row(&e);
             edit.append(&e);
             e
         };

@@ -86,6 +86,7 @@ pub fn add_environment(parent: &gtk::Widget, ctx: Shared, done: impl Fn() + 'sta
                       (Add a game › Folders I already have)."))
         .build();
     let name = adw::EntryRow::builder().title(tr!("Name")).build();
+    crate::dictate::row(&name);
     let (root, chosen) = folder_row(tr!("Root folder"), tr!("Not chosen"), parent);
     group.add(&name);
     group.add(&root);
@@ -274,19 +275,19 @@ pub fn new_agent(
         .right_margin(8)
         .accepts_tab(false)
         .build();
+    let task_scroll = gtk::ScrolledWindow::builder()
+        .child(&task)
+        .min_content_height(110)
+        .build();
     let task_frame = gtk::Frame::builder()
-        .child(
-            &gtk::ScrolledWindow::builder()
-                .child(&task)
-                .min_content_height(110)
-                .build(),
-        )
+        .child(&crate::dictate::frame(&task, &task_scroll))
         .build();
     task_group.add(&task_frame);
     let more = adw::PreferencesGroup::new();
     let name = adw::EntryRow::builder()
         .title(tr!("Name (optional)"))
         .build();
+    crate::dictate::row(&name);
     let model = adw::EntryRow::builder()
         .title(tr!("Model (optional: sonnet, opus…)"))
         .build();
@@ -572,6 +573,7 @@ pub fn agent_settings(parent: &gtk::Widget, ctx: Shared, done: impl Fn(String) +
         .title(tr!("First message to an agent started without a task"))
         .text(a.start_prompt())
         .build();
+    crate::dictate::row(&prompt);
     let archive = adw::SpinRow::builder()
         .title(tr!("Archive idle agents after (hours)"))
         .subtitle(tr!("Finished or stopped, nothing new since: they move to “Archived” under their game. 0: never"))

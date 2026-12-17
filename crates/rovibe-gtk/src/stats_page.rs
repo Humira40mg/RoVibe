@@ -2021,6 +2021,7 @@ impl StatsPage {
             .model(&kinds)
             .build();
         let text = adw::EntryRow::builder().title(tr!("What happened")).build();
+        crate::dictate::row(&text);
         let (d, ok) = self.dialog(
             &tr!("Annotate « {name} »", name = g.name),
             &[day.upcast_ref(), kind.upcast_ref(), text.upcast_ref()],

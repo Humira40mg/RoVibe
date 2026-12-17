@@ -175,6 +175,7 @@ impl App {
     pub fn build(app: &adw::Application) -> anyhow::Result<Rc<App>> {
         let ctx: Shared = Rc::new(RefCell::new(Ctx::open()?));
         rovibe_core::i18n::set_language(&ctx.borrow().config.ui.language);
+        crate::dictate::init(ctx.clone());
 
         // Header: environment picker, page switcher, menu.
         let stack = adw::ViewStack::new();
@@ -820,6 +821,9 @@ impl App {
                 self.status_voice.clone(),
                 Rc::new(move |text: &str| {
                     let Some(me) = put.upgrade() else { return };
+                    if crate::dictate::into_focus(&me.window, text) {
+                        return;
+                    }
                     match me.terminals.current() {
                         Some(t) => {
                             vte::prelude::TerminalExt::feed_child(&t, text.as_bytes());

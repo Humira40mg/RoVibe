@@ -587,7 +587,6 @@
 "{v1}: {v2} modules, {v3} links" = "{v1}: {v2} Module, {v3} Verweise"
 "Type a command…" = "Befehl eingeben…"
 "Push-to-talk: cannot read the key « {key} »" = "Push-to-Talk: Taste « {key} » nicht lesbar"
-"Hold to dictate (local whisper.cpp); the text goes into the focused terminal" = "Gedrückt halten zum Diktieren (lokales whisper.cpp); der Text geht ins aktive Terminal"
 "🎙 not ready" = "🎙 nicht bereit"
 "Push-to-talk is not ready: {v1}" = "Push-to-Talk ist nicht bereit: {v1}"
 "● REC" = "● REC"
@@ -1596,3 +1595,12 @@
 "Recruit someone new who starts with their experience: playbook, memory and notes" = "Jemand Neues einstellen, der mit dieser Erfahrung startet: Notizbuch, Gedächtnis und Notizen"
 "Starts with their playbook, memory and notes, and works like them. Their reports and missions stay theirs; publish and cloud rights are not copied." = "Startet mit Notizbuch, Gedächtnis und Notizen und arbeitet genauso. Berichte und Missionen bleiben beim Original; Rechte zum Veröffentlichen und für die Cloud werden nicht kopiert."
 "{name} ({n} lesson(s))" = "{name} ({n} Lektion(en))"
+
+# Dictation in every text field
+"Hold to dictate (local whisper.cpp); the text goes into the focused field or terminal" = "Gedrückt halten zum Diktieren (lokales whisper.cpp); der Text kommt ins aktive Feld oder Terminal"
+"Dictate" = "Diktieren"
+"Recording: press again to write it" = "Aufnahme läuft: erneut drücken, um es zu schreiben"
+"See docs/VOICE.md: a recorder, whisper.cpp and a model, all on this computer." = "Siehe docs/VOICE.md: ein Aufnahmeprogramm, whisper.cpp und ein Modell, alles auf diesem Computer."
+"The field is gone: the text is in the clipboard" = "Das Feld ist weg: der Text ist in der Zwischenablage"
+"■ Stop and write" = "■ Stoppen und schreiben"
+"🎙 Dictate" = "🎙 Diktieren"
