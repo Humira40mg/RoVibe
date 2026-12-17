@@ -23,8 +23,8 @@ pub enum TeamCmd {
         #[arg(long)]
         expect: String,
         /// Agent CLI: claude (default), codex, opencode, agy (Antigravity), or a profile of [agents.clis].
-        #[arg(long, default_value = "claude")]
-        cli: String,
+        #[arg(long)]
+        cli: Option<String>,
         #[arg(long)]
         model: Option<String>,
         /// What they focus on (default: everything).
@@ -39,9 +39,14 @@ pub enum TeamCmd {
         /// A right (repeat): studio, assets (their tools without asking), publish, cloud (refused without).
         #[arg(long = "right")]
         rights: Vec<String>,
-        /// auto (lessons go into their playbook at once) or ask (they wait for your yes).
-        #[arg(long, default_value = "auto")]
-        learning: String,
+        /// auto (lessons go into their playbook at once, the default) or ask (they wait for your yes).
+        #[arg(long)]
+        learning: Option<String>,
+        /// Clone an employee: start with their playbook, memory and notes, and work like them (CLI,
+        /// model, specialty, character, games, books, learning) unless the options above say otherwise.
+        /// Their reports, missions and archives stay theirs; publish and cloud rights are not copied.
+        #[arg(long = "from", value_name = "EMPLOYEE")]
+        from: Option<String>,
         #[arg(long)]
         env: Option<String>,
     },
@@ -218,38 +223,59 @@ pub fn team_cmd(c: TeamCmd, json: bool) -> anyhow::Result<()> {
             games,
             rights,
             learning,
+            from,
             env,
         } => {
             let e = env_of(&ctx, env.as_deref())?;
             for g in &games {
                 rovibe_core::games::get(&ctx.db, g)?;
             }
-            let emp = team::hire(
-                e,
-                &Hire {
-                    name,
-                    cli,
-                    model,
-                    specialty,
-                    traits,
-                    games,
-                    rights,
-                    learning: Some(learning),
-                    expectation: expect,
+            let mut h = match &from {
+                Some(f) => Hire::like(&team::get(e, f)?.profile),
+                None => Hire {
+                    cli: "claude".into(),
                     ..Hire::default()
                 },
-                &lang(&ctx),
-                git,
-            )?;
+            };
+            h.name = name;
+            h.expectation = expect;
+            if let Some(c) = cli {
+                h.cli = c;
+            }
+            if model.is_some() {
+                h.model = model;
+            }
+            if specialty.is_some() {
+                h.specialty = specialty;
+            }
+            if !traits.is_empty() {
+                h.traits = traits;
+            }
+            if !games.is_empty() {
+                h.games = games;
+            }
+            if !rights.is_empty() {
+                h.rights = rights;
+            }
+            if learning.is_some() {
+                h.learning = learning;
+            }
+            let emp = team::hire(e, &h, &lang(&ctx), git)?;
             journal::log(
                 &ctx.db,
                 "user",
                 None,
                 "team.hire",
-                &json!({ "employee": emp.profile.slug }),
+                &json!({ "employee": emp.profile.slug, "cloned_from": emp.profile.cloned_from }),
             )?;
             if json {
                 return print_json(&emp);
+            }
+            if let Some(f) = &emp.profile.cloned_from {
+                println!(
+                    "cloned from {f}: {} lesson(s) in their playbook, memory and notes copied",
+                    emp.playbook
+                );
             }
             println!(
                 "{} hired ({}): start them with `rovibe agent start --game <game> --employee {}`",
@@ -314,6 +340,9 @@ pub fn team_cmd(c: TeamCmd, json: bool) -> anyhow::Result<()> {
             );
             if !p.traits.is_empty() {
                 println!("  character  {}", p.traits.join(", "));
+            }
+            if let Some(f) = &p.cloned_from {
+                println!("  clone of   {f}");
             }
             println!(
                 "  games      {}",
