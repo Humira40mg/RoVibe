@@ -29,20 +29,24 @@ launcher's own `roblox` folder (one that holds `Versions/`, as TuxBlox keeps it 
 `~/.var/app/net.tuxblox.TuxBlox/data/tuxblox/roblox`), so Studio must have been opened once. If it is not
 found, Studio shows the folder in **Plugins > Plugins Folder**: give it with `--dir`, or set
 `[studio] plugins_dir`. Restart Studio (or reload plugins). The first time, Studio asks whether the plugin may
-reach `127.0.0.1`: allow it. Run `install` again after updating RoVibe; the panel says when the plugin is older
+reach `localhost`: allow it. Run `install` again after updating RoVibe; the panel says when the plugin is older
 than RoVibe.
 
 ## How it talks to RoVibe
 
-Plugins reach the outside only through HTTP. `rovibe studio bridge` listens on `127.0.0.1:34879`
-(`[studio] bridge_port`, 0 turns it off): the window starts it, and so do the tools that need it. It stops after
-six hours without the plugin.
+Plugins reach the outside only through HTTP. `rovibe studio bridge` listens on `localhost:34879` (127.0.0.1, and
+::1 when there is IPv6; `[studio] bridge_port`, 0 turns it off): the window starts it, and so do the tools that need
+it. It stops after six hours without the plugin. The plugin writes the address `localhost`: Studio refuses
+`127.0.0.1` ("Trust check failed").
+
+When the panel says RoVibe is not running, the reason follows in brackets (also in Studio's Output): RoVibe's window
+closed (start it, or `rovibe studio bridge`), or Studio refusing the request (allow `localhost` when Studio asks).
 
 - The plugin asks for work every few seconds (`GET /poll`, held up to 15 s) and posts each answer
   (`POST /result/<id>`). Agents' tools leave jobs in `<state>/bridge/jobs/` and wait for the answer.
 - The panel reads the games and employees (`GET /team`, labels in the window's language) and gives a mission
   (`POST /ask`, the same as **Mission…** in the office; written in the journal as `studio.ask`).
-- Only this computer is served: the socket listens on 127.0.0.1 only, and requests from a web page (an `Origin`
+- Only this computer is served: the sockets listen on the loopback only, and requests from a web page (an `Origin`
   header, or another `Host`) are refused.
 
 ## Multiplayer scenarios

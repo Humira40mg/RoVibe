@@ -521,7 +521,7 @@ pub fn studio_cmd(c: StudioCmd, json: bool) -> anyhow::Result<()> {
                 return print_json(&serde_json::json!({ "file": f }));
             }
             println!(
-                "plugin written to {}: restart Studio (or reload plugins), then allow it to reach 127.0.0.1",
+                "plugin written to {}: restart Studio (or reload plugins), then allow it to reach localhost",
                 rovibe_core::util::display_path(&f)
             );
             Ok(())
@@ -540,7 +540,7 @@ pub fn studio_cmd(c: StudioCmd, json: bool) -> anyhow::Result<()> {
             println!(
                 "bridge: {}",
                 if bridge {
-                    format!("listening on 127.0.0.1:{}", c.config.studio.bridge_port)
+                    format!("listening on localhost:{}", c.config.studio.bridge_port)
                 } else {
                     "not running".into()
                 }
