@@ -1453,3 +1453,12 @@
 "pass" = "pass"
 "product" = "produit"
 "today · ≈ {v} for you" = "aujourd'hui · ≈ {v} pour toi"
+
+# Clone an employee (team)
+"Clone" = "Cloner"
+"Cloned from" = "Cloné de"
+"Clone…" = "Cloner…"
+"Nobody: starts fresh" = "Personne : part de zéro"
+"Recruit someone new who starts with their experience: playbook, memory and notes" = "Recruter quelqu'un de nouveau qui part de son expérience : carnet, mémoire et notes"
+"Starts with their playbook, memory and notes, and works like them. Their reports and missions stay theirs; publish and cloud rights are not copied." = "Part de son carnet, sa mémoire et ses notes, et travaille comme lui. Ses rapports et missions restent les siens ; les droits de publier et du cloud ne sont pas copiés."
+"{name} ({n} lesson(s))" = "{name} ({n} leçon(s))"
