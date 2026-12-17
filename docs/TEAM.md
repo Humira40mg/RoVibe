@@ -120,6 +120,9 @@ mission sit (three on the sofa, then "+N"). In an office:
 A "?" bubble means the employee waits for you, a "!" bubble means they finished. Below the office, **Waiting for
 you** lists the questions and the unread reports. The **List** switch shows the previous list view.
 
+While an employee works, their screen shows the newest picture in the game's captures folder taken during their
+session (a play test, a camera view): a glance at the office tells you what they are looking at in Studio.
+
 The messaging window sends to the running session (`rovibe agent send`, queued while the employee works). When no
 session runs, the first message starts one as a conversation (`rovibe agent start --employee <slug> --chat`), which
 is not a mission. It reads the conversation back from Claude Code's transcript (`rovibe agent chat <id>`); other CLIs

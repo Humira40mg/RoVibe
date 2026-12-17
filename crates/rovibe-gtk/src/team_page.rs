@@ -238,6 +238,49 @@ fn frame(title: &str, body: &gtk::Widget, action_label: &str) -> (adw::Dialog, g
 }
 
 /// The session an employee is in, if any (the newest one still running).
+/// The newest picture in the game's captures folder (play tests, camera views, perf…) taken since the
+/// session started, three folders deep at most.
+fn latest_capture(
+    cfg: &rovibe_core::config::Config,
+    games: &[games::Game],
+    a: &Agent,
+) -> Option<std::path::PathBuf> {
+    let g = games.iter().find(|g| Some(g.id) == a.game_id)?;
+    let dir = games::folders(cfg, g).remove("captures")?;
+    let since = std::time::UNIX_EPOCH
+        + std::time::Duration::from_secs(a.started_at.unwrap_or(0).max(0) as u64);
+    let mut best: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
+    let mut todo = vec![(dir, 0)];
+    while let Some((d, depth)) = todo.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let path = e.path();
+            let Ok(md) = e.metadata() else {
+                continue;
+            };
+            if md.is_dir() {
+                if depth < 3 {
+                    todo.push((path, depth + 1));
+                }
+                continue;
+            }
+            let picture = path
+                .extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|x| matches!(x.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg"));
+            let Ok(at) = md.modified() else {
+                continue;
+            };
+            if picture && at >= since && best.as_ref().is_none_or(|(b, _)| at > *b) {
+                best = Some((at, path));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
 fn live_session<'a>(agents: &'a [Agent], slug: &str) -> Option<&'a Agent> {
     agents
         .iter()
@@ -538,8 +581,20 @@ impl TeamPage {
             .filter(|a| a.employee.is_some() && a.is_active())
             .map(|a| rovibe_core::interns::list(&self.ctx.borrow().paths, a.id).len())
             .collect();
+        // What each working employee's screen shows: the newest Studio capture of their session.
+        let captures: Vec<Option<std::path::PathBuf>> = {
+            let c = self.ctx.borrow();
+            people
+                .iter()
+                .map(|e| {
+                    live_session(&agents, &e.profile.slug)
+                        .filter(|a| a.state != "waiting")
+                        .and_then(|a| latest_capture(&c.config, &games, a))
+                })
+                .collect()
+        };
         let sig = format!(
-            "{game:?}|{:?}|{interns:?}|{:?}|{:?}|{:?}|{:?}",
+            "{game:?}|{captures:?}|{:?}|{interns:?}|{:?}|{:?}|{:?}|{:?}",
             env.as_ref().map(|e| &e.name),
             people,
             missions,
@@ -582,7 +637,8 @@ impl TeamPage {
             people
                 .iter()
                 .zip(&missions)
-                .map(|(e, ms)| {
+                .zip(captures)
+                .map(|((e, ms), capture)| {
                     let p = &e.profile;
                     let live = live_session(&agents, &p.slug);
                     let doing = match live {
@@ -618,6 +674,7 @@ impl TeamPage {
                         doing,
                         unread: e.unread_reports,
                         mission,
+                        capture: capture.filter(|_| doing == Doing::Working),
                     }
                 })
                 .collect(),
