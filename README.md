@@ -70,6 +70,11 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 - the game map: what each game's code and world hold (scripts and their modules, remotes and whether the server
   checks them, saved data, tags and attributes) and the problems they show, in every agent's briefing, plus a world
   check without Studio and the Roblox API at hand ([`docs/GAME_MAP.md`](docs/GAME_MAP.md));
+- the window in four groups (Office, Game, Resources, Workshop), a **Today** page (the day in plain words: who
+  worked, what passed, what was published, and what each employee's sessions cost in time and tokens) and a
+  **Health** page (everything RoVibe relies on, from Claude Code and the code checkers to the Studio plugin, Blender,
+  search by meaning and free space, each with a light and an install button when RoVibe can fix it;
+  `rovibe health` prints the same);
 - RoVibe's Studio plugin: multiplayer play tests (2 to 8 players), the world's differences before and after an
   agent's change, and an "Ask your team" panel in Studio that gives an employee a mission about what you selected;
   agents also attack their own remotes with bad input ([`docs/STUDIO_PLUGIN.md`](docs/STUDIO_PLUGIN.md));
@@ -187,7 +192,7 @@ See [`docs/ADD_GAME.md`](docs/ADD_GAME.md), [`docs/STUDIO.md`](docs/STUDIO.md), 
 | Ctrl+Shift+←↑→↓ | go to the neighbouring tile (tabs: previous / next tab) |
 | Alt+Shift+←↑→↓ | swap the tile with its neighbour (tabs: move the tab); or drag a tile by its title bar, or Ctrl+drag it, onto another |
 | Ctrl+Shift+E | equal sizes for the tiles again |
-| Ctrl+1…8 | Team, Library, Assets, Memory, Stats, Studio & locks, MCP Control, Blender (the terminals are the Team page's Screens) |
+| Ctrl+1…4 | the four groups: Office (Team, Today), Game (Stats, Memory), Resources (Library, Assets, Blender), Workshop (Studio & locks, MCP Control, Health); each group opens on the page you left it on (the terminals are the Team page's Screens) |
 | Ctrl+Shift+C / Ctrl+Shift+V | copy / paste in the terminal |
 | Ctrl++ / Ctrl+- / Ctrl+0 | terminal zoom |
 | Ctrl+Shift+N | add or import a game |

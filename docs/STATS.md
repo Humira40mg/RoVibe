@@ -1,6 +1,6 @@
 # Game stats
 
-The **Stats** page (Ctrl+4) shows each game's **live numbers**, computed by RoVibe from what the game's Live module
+The **Stats** page (Game group, Ctrl+2) shows each game's **live numbers**, computed by RoVibe from what the game's Live module
 records ([LIVE.md](LIVE.md)): players online, players and new players, sessions, playtime per player, session
 length, bounce, D1/D7/D30 retention, the funnels, the game's own events and its currencies. Roblox's own analytics
 (Home impressions, traffic sources, revenue…) are on the Creator Hub (create.roblox.com › the experience ›

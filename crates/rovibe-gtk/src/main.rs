@@ -18,6 +18,7 @@ mod discord;
 mod docs_group;
 mod game_edit;
 mod gdd_window;
+mod health_page;
 mod library_page;
 mod mcp_page;
 mod memory_page;
@@ -30,6 +31,7 @@ mod studio_page;
 mod team_page;
 mod terminals;
 mod theme;
+mod today_page;
 
 use adw::prelude::*;
 
