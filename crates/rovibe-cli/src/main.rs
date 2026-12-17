@@ -143,6 +143,9 @@ enum Cmd {
         cmd: Option<GatewayCmd>,
     },
     /// Recent actions on games, Studio, locks and uploads.
+    /// Is everything RoVibe relies on installed and answering (Claude Code, code checks, Studio's MCP
+    /// server and RoVibe's plugin, Blender, search by meaning, disk space)?
+    Health,
     Journal {
         #[arg(long)]
         game: Option<String>,
@@ -540,6 +543,33 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::Gdd(c) => gdd_cmd::gdd_cmd(c, json),
         Cmd::Account(c) => account_cmd(c, json),
         Cmd::McpServers(c) => assets_cmd::servers_cmd(c, json),
+        Cmd::Health => {
+            let ctx = Ctx::open()?;
+            let items = rovibe_core::health::check(&ctx.config, &ctx.paths, Some(&ctx.db));
+            if json {
+                return print_json(&items);
+            }
+            let mut group = "";
+            for i in &items {
+                if i.group != group {
+                    group = i.group;
+                    println!("\n{group}");
+                }
+                let mark = match i.level {
+                    rovibe_core::health::Level::Ok => "ok  ",
+                    rovibe_core::health::Level::Warn => "warn",
+                    rovibe_core::health::Level::Bad => "BAD ",
+                    rovibe_core::health::Level::Off => "off ",
+                };
+                let fix = i
+                    .fix
+                    .as_ref()
+                    .map(|(_, a)| format!("  → rovibe {}", a.join(" ")))
+                    .unwrap_or_default();
+                println!("  {mark} {}: {}{fix}", i.name, i.detail);
+            }
+            Ok(())
+        }
         Cmd::Journal { game, since, limit } => {
             let ctx = Ctx::open()?;
             let game_id = match game {

@@ -31,6 +31,17 @@ dialog, `--check types,lint,build,playtest` on the command line (default `[check
 employee cannot stop while its change has new errors or a proof is missing; what passed is written in
 `VERIFICATION.md` next to the mission ([`CHECKS.md`](CHECKS.md)).
 
+**Kind of mission** at the top of the dialog fills the mission for you: *New feature*, *Fix a bug*, *Interface*,
+*Performance*, *Stop cheaters*, *Review* (check someone else's work without changing it) or *Free*. Each kind writes
+a short template to complete (what, how a player meets it), a "Done when" line and the checks that fit: a bug fix
+starts with a scenario that shows the bug, an interface is checked with `studio_ui_check` and screenshots, a
+performance mission measures with `studio_perf` before and after, *Stop cheaters* runs `studio_fuzz_remotes`. A
+kind never overwrites what you typed.
+
+Each open mission shows what it cost so far: the time its sessions ran (start to last activity) and the tokens of
+their answers, read from Claude Code's transcripts (cache reads count for a tenth). The **Today** page adds them up
+per employee.
+
 ## A tester
 
 Give an employee the specialty **Tester** (or QA, Testeur…) and they check the others' work instead of writing

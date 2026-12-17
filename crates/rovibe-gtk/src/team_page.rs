@@ -11,6 +11,7 @@ use rovibe_core::agents::Agent;
 use rovibe_core::config::Environment;
 use rovibe_core::games;
 use rovibe_core::team::{self, Employee, Mission};
+use rovibe_core::usage;
 
 use crate::dialogs::{AgentRequest, Shared, StartDone};
 use crate::office::{Doing, Hit, Office, Person, Reserve};
@@ -91,6 +92,80 @@ fn cli_name(cli: &str) -> String {
         other => other.to_string(),
     }
 }
+
+/// A guided mission: what the dialog fills in when the person picks this kind.
+struct MissionKind {
+    label: &'static str,
+    hint: &'static str,
+    text: &'static str,
+    done: &'static str,
+    /// The checks to tick; None = the default ones.
+    checks: Option<&'static [&'static str]>,
+}
+
+const MISSION_KINDS: [MissionKind; 7] = [
+    MissionKind {
+        label: tr_noop!("Free"),
+        hint: tr_noop!("Write the mission yourself"),
+        text: "",
+        done: "",
+        checks: None,
+    },
+    MissionKind {
+        label: tr_noop!("New feature"),
+        hint: tr_noop!("Add something players can do"),
+        text: tr_noop!(
+            "Add this feature: \n\nHow a player uses it: \n\nTest it in a play test (studio_test) and add a scenario for it."
+        ),
+        done: tr_noop!("A play test shows a player can use it"),
+        checks: Some(&["types", "lint", "build", "playtest"]),
+    },
+    MissionKind {
+        label: tr_noop!("Fix a bug"),
+        hint: tr_noop!("Something does not work as it should"),
+        text: tr_noop!(
+            "Fix this bug: \n\nHow to make it happen: \n\nWhat should happen instead: \n\nFirst write a test scenario that shows the bug, then fix it."
+        ),
+        done: tr_noop!("The scenario that showed the bug passes"),
+        checks: Some(&["types", "lint", "build", "playtest"]),
+    },
+    MissionKind {
+        label: tr_noop!("Interface"),
+        hint: tr_noop!("A screen, a menu, a button"),
+        text: tr_noop!(
+            "Make or change this screen: \n\nWhat it shows and when: \n\nCheck it on phone, tablet and computer (studio_ui_check, studio_views)."
+        ),
+        done: tr_noop!("studio_ui_check finds nothing and the screenshots look right"),
+        checks: Some(&["types", "lint", "build", "views"]),
+    },
+    MissionKind {
+        label: tr_noop!("Performance"),
+        hint: tr_noop!("The game is slow or lags"),
+        text: tr_noop!(
+            "Make this faster: \n\nWhere it is slow: \n\nMeasure with studio_perf before and after the change."
+        ),
+        done: tr_noop!("studio_perf shows no warning and is better than before"),
+        checks: Some(&["types", "lint", "build", "playtest"]),
+    },
+    MissionKind {
+        label: tr_noop!("Stop cheaters"),
+        hint: tr_noop!("Make sure the server does not trust players"),
+        text: tr_noop!(
+            "Check that players cannot cheat through the remotes of: \n\nRun studio_fuzz_remotes, fix what it finds, and check every remote on the server."
+        ),
+        done: tr_noop!("studio_fuzz_remotes finds no server error"),
+        checks: Some(&["types", "lint", "build", "playtest"]),
+    },
+    MissionKind {
+        label: tr_noop!("Review"),
+        hint: tr_noop!("Check someone else's work without changing it"),
+        text: tr_noop!(
+            "Review the last changes to: \n\nRead them, run the play tests and the checks, and write down what is wrong or risky. Do not change the code."
+        ),
+        done: tr_noop!("A report lists what is wrong, or says all is good"),
+        checks: Some(&[]),
+    },
+];
 
 fn text_of(v: &gtk::TextView) -> String {
     let b = v.buffer();
@@ -704,6 +779,10 @@ impl TeamPage {
             if m.has_relay {
                 s.push(tr!("handover note ready").to_string());
             }
+            let used = usage::of_mission(&self.ctx.borrow().paths, agents, &p.slug, &m.id);
+            if used.answers > 0 {
+                s.push(usage::short(&used));
+            }
             let r = adw::ActionRow::builder()
                 .title(glib::markup_escape_text(&tr!("Mission: {t}", t = m.title)).as_str())
                 .subtitle(glib::markup_escape_text(&s.join(" · ")).as_str())
@@ -1103,6 +1182,17 @@ impl TeamPage {
         *holder.borrow_mut() = Some(d);
     }
 
+    /// The "New mission" dialog for an employee (also for screenshots: ROVIBE_MISSION_DIALOG).
+    pub fn show_mission_dialog(self: &Rc<Self>, slug: &str) {
+        let d = self.data.borrow();
+        let Some(i) = d.index(slug) else {
+            return;
+        };
+        let games = d.their_games(i);
+        drop(d);
+        self.mission_dialog(slug, &games, false);
+    }
+
     fn missions_dialog(self: &Rc<Self>, i: usize) {
         let d = self.data.borrow();
         let (Some(env), e) = (d.env.clone(), d.people[i].clone()) else {
@@ -1164,6 +1254,10 @@ impl TeamPage {
         }
         if m.has_relay {
             s.push(tr!("handover note ready").to_string());
+        }
+        let used = usage::of_mission(&self.ctx.borrow().paths, agents, slug, &m.id);
+        if used.answers > 0 {
+            s.push(usage::short(&used));
         }
         let r = adw::ActionRow::builder()
             .title(glib::markup_escape_text(&tr!("Mission: {t}", t = m.title)).as_str())
@@ -1681,6 +1775,62 @@ impl TeamPage {
                 rows.push((key, row));
             }
             body.append(&checks);
+            // Guided missions: a kind fills the text, "done when" and the checks.
+            let kinds = gtk::FlowBox::builder()
+                .selection_mode(gtk::SelectionMode::None)
+                .max_children_per_line(4)
+                .column_spacing(6)
+                .row_spacing(6)
+                .build();
+            let last: Rc<RefCell<(String, String)>> = Rc::default();
+            let mut first: Option<gtk::ToggleButton> = None;
+            for t in MISSION_KINDS.iter() {
+                let b = gtk::ToggleButton::with_label(rovibe_core::i18n::tr(t.label));
+                b.add_css_class("pill");
+                b.set_tooltip_text(Some(rovibe_core::i18n::tr(t.hint)));
+                if let Some(f) = &first {
+                    b.set_group(Some(f));
+                } else {
+                    first = Some(b.clone());
+                    b.set_active(true);
+                }
+                let (v, dw, last) = (v.clone(), dw.clone(), last.clone());
+                let rows: Vec<(&'static str, adw::SwitchRow)> = rows.clone();
+                let default = default.clone();
+                b.connect_toggled(move |b| {
+                    if !b.is_active() {
+                        return;
+                    }
+                    let (text, done) = (
+                        rovibe_core::i18n::tr(t.text).to_string(),
+                        rovibe_core::i18n::tr(t.done).to_string(),
+                    );
+                    let mut l = last.borrow_mut();
+                    // Only replace what a kind wrote, never what the person typed.
+                    let cur = text_of(&v);
+                    if cur.is_empty() || cur == l.0.trim() {
+                        v.buffer().set_text(&text);
+                        l.0 = text;
+                    }
+                    let cur = dw.text().trim().to_string();
+                    if cur.is_empty() || cur == l.1 {
+                        dw.set_text(&done);
+                        l.1 = done;
+                    }
+                    for (key, row) in &rows {
+                        row.set_active(match t.checks {
+                            Some(c) => c.contains(key),
+                            None => default.iter().any(|d| d == key),
+                        });
+                    }
+                });
+                kinds.insert(&b, -1);
+            }
+            let kg = adw::PreferencesGroup::builder()
+                .title(tr!("Kind of mission"))
+                .build();
+            kg.add(&kinds);
+            body.insert_child_after(&kg, Some(&group));
             (Some(v), Some(f), Some(dw), rows)
         };
         let _ = task_frame;
