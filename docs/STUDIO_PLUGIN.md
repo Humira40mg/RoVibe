@@ -21,8 +21,12 @@ rovibe studio plugin install --dir ~/…/AppData/Local/Roblox/Plugins
 rovibe studio plugin status             # is it talking to RoVibe?
 ```
 
+`scripts/install.sh` does it too, with the rest of RoVibe.
+
 `install` writes `RoVibe.rbxmx` into Studio's local plugins folder: RoVibe looks for
-`AppData/Local/Roblox/Plugins` under `~/.var/app` (Flatpak), `~/.local/share/vinegar` and `~/.wine`. If it is not
+`AppData/Local/Roblox/Plugins` under `~/.var/app` (Flatpak), `~/.local/share/vinegar` and `~/.wine`, and for a
+launcher's own `roblox` folder (one that holds `Versions/`, as TuxBlox keeps it in
+`~/.var/app/net.tuxblox.TuxBlox/data/tuxblox/roblox`), so Studio must have been opened once. If it is not
 found, Studio shows the folder in **Plugins > Plugins Folder**: give it with `--dir`, or set
 `[studio] plugins_dir`. Restart Studio (or reload plugins). The first time, Studio asks whether the plugin may
 reach `127.0.0.1`: allow it. Run `install` again after updating RoVibe; the panel says when the plugin is older
