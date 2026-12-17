@@ -1054,6 +1054,8 @@ pub struct VoiceSettings {
     pub language: String,
     /// `arecord`, `pw-record` or `rec`; empty: the first found.
     pub recorder: String,
+    /// Holding Space in a text field that has a microphone dictates (a short press still types a space).
+    pub hold_space: bool,
 }
 
 impl Default for VoiceSettings {
@@ -1065,6 +1067,7 @@ impl Default for VoiceSettings {
             model: String::new(),
             language: "auto".into(),
             recorder: String::new(),
+            hold_space: true,
         }
     }
 }
