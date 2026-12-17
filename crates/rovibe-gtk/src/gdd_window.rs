@@ -6,7 +6,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,7 +15,7 @@ use gtk::{gio, glib};
 use rovibe_core::config::Config;
 use rovibe_core::games::Game;
 use rovibe_core::gdd::{self, Interview};
-use rovibe_core::{Paths, games, voice};
+use rovibe_core::{Paths, games};
 
 use crate::dialogs::Shared;
 
@@ -37,12 +36,6 @@ struct Card {
 /// What to do once a draft is in (the next section of "fill in everything").
 type Then = Rc<dyn Fn(&Rc<St>)>;
 
-struct Rec {
-    child: std::process::Child,
-    id: String,
-    button: gtk::ToggleButton,
-}
-
 struct St {
     ctx: Shared,
     game: Game,
@@ -62,7 +55,6 @@ struct St {
     save_src: RefCell<Option<glib::SourceId>>,
     /// Text is being set by RoVibe, not typed: the change handlers ignore it.
     loading: Cell<bool>,
-    rec: RefCell<Option<Rec>>,
 }
 
 thread_local! {
@@ -204,7 +196,6 @@ pub fn open(parent: Option<&gtk::Window>, ctx: Shared, slug: &str) {
         busy_label,
         save_src: RefCell::default(),
         loading: Cell::new(false),
-        rec: RefCell::default(),
     });
     OPEN.with(|o| {
         o.borrow_mut()
@@ -274,7 +265,6 @@ pub fn open(parent: Option<&gtk::Window>, ctx: Shared, slug: &str) {
     {
         let me = st.clone();
         window.connect_close_request(move |_| {
-            me.stop_recording(false);
             me.flush();
             OPEN.with(|o| o.borrow_mut().remove(&me.game.slug));
             glib::Propagation::Proceed
@@ -726,108 +716,6 @@ impl St {
         }
     }
 
-    fn toggle_recording(self: &Rc<Self>, id: &str, b: &gtk::ToggleButton) {
-        let recording_this = self.rec.borrow().as_ref().is_some_and(|r| r.id == id);
-        if !b.is_active() {
-            if recording_this {
-                self.stop_recording(true);
-            }
-            return;
-        }
-        // Another field was recording: finish it first.
-        self.stop_recording(true);
-        let v = voice::following_window(&self.ctx.borrow().config.voice, self.lang);
-        let missing = voice::dictation_missing(&v);
-        if !missing.is_empty() {
-            b.set_active(false);
-            self.toast(&tr!(
-                "{v1} {v2} (docs/VOICE.md)",
-                v1 = tr!("Dictation is not set up:"),
-                v2 = missing.join("; ")
-            ));
-            return;
-        }
-        let wav = self.wav(id);
-        match voice::start(&v, &wav) {
-            Ok(child) => {
-                b.set_icon_name("media-playback-stop-symbolic");
-                b.add_css_class("destructive-action");
-                *self.rec.borrow_mut() = Some(Rec {
-                    child,
-                    id: id.to_string(),
-                    button: b.clone(),
-                });
-            }
-            Err(e) => {
-                b.set_active(false);
-                self.toast(&format!("{e:#}"));
-            }
-        }
-    }
-
-    fn wav(&self, id: &str) -> PathBuf {
-        self.ctx
-            .borrow()
-            .paths
-            .state_dir
-            .join("voice")
-            .join(format!("gdd-{}-{id}.wav", self.game.slug))
-    }
-
-    /// Stops the recording; `transcribe`: the text goes into its field.
-    fn stop_recording(self: &Rc<Self>, transcribe: bool) {
-        let Some(r) = self.rec.borrow_mut().take() else {
-            return;
-        };
-        r.button.remove_css_class("destructive-action");
-        r.button.set_icon_name("audio-input-microphone-symbolic");
-        if r.button.is_active() {
-            r.button.set_active(false);
-        }
-        let wav = self.wav(&r.id);
-        if !transcribe {
-            voice::stop(r.child);
-            let _ = std::fs::remove_file(&wav);
-            return;
-        }
-        r.button.set_sensitive(false);
-        let v = voice::following_window(&self.ctx.borrow().config.voice, self.lang);
-        let me = self.clone();
-        let (id, button, child) = (r.id, r.button, r.child);
-        self.busy(1, tr!("Transcribing…"));
-        glib::spawn_future_local(async move {
-            let w2 = wav.clone();
-            let res = gio::spawn_blocking(move || {
-                voice::stop(child);
-                let r = voice::transcribe(&v, &w2);
-                let _ = std::fs::remove_file(&w2);
-                r
-            })
-            .await
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("the transcription stopped")));
-            me.busy(-1, "");
-            button.set_sensitive(true);
-            match res {
-                Ok(t) if t.trim().is_empty() => me.toast(tr!("Nothing heard")),
-                Ok(t) => {
-                    let view = me.cards.borrow().get(&id).map(|c| c.view.clone());
-                    match view {
-                        Some(v) => insert_spoken(&v, &t),
-                        None => {
-                            // The page changed meanwhile: add it to the saved answer.
-                            let old = me.iv.borrow().text(&id).to_string();
-                            let new = join_spoken(&old, &t);
-                            me.iv.borrow_mut().set_user(&id, &new);
-                            me.changed();
-                            me.refresh_progress();
-                        }
-                    }
-                }
-                Err(e) => me.toast(&format!("{e:#}")),
-            }
-        });
-    }
-
     // ------------------------------------------------------------------------------- pages
 
     fn show(self: &Rc<Self>, key: &str) {
@@ -866,7 +754,7 @@ impl St {
             actions.append(&fill);
             self.page.append(&actions);
             self.page.append(&label(
-                tr!("Tip: press the microphone and talk, press again to stop. Or hold the push-to-talk key in any answer."),
+                tr!("Tip: hold Space in an answer and talk, let go to write it (a short press still types a space). Or press the microphone, talk, press again."),
                 &["dim-label", "caption"],
             ));
         } else {
@@ -1058,11 +946,23 @@ impl St {
         state.set_xalign(0.0);
         state.set_hexpand(true);
         state.add_css_class("caption");
-        let mic = gtk::ToggleButton::new();
-        mic.set_icon_name("audio-input-microphone-symbolic");
-        mic.set_tooltip_text(Some(tr!(
-            "Dictate: press, talk, press again (local whisper.cpp)"
-        )));
+        // Dictation (also holding Space in the answer); a page left meanwhile still gets the words.
+        let mic = {
+            let me = Rc::downgrade(self);
+            let id = id.to_string();
+            crate::dictate::view_button(
+                &view,
+                Some(Rc::new(move |t: &str| {
+                    if let Some(me) = me.upgrade() {
+                        let old = me.iv.borrow().text(&id).to_string();
+                        let new = join_spoken(&old, t);
+                        me.iv.borrow_mut().set_user(&id, &new);
+                        me.changed();
+                        me.refresh_progress();
+                    }
+                })),
+            )
+        };
         let ideas = button(
             tr!("💡 Ideas"),
             tr!("Three options from the AI for this question, fitted to the rest of your game"),
@@ -1102,15 +1002,6 @@ impl St {
                 if is_idea {
                     // The "fill in everything" button follows the idea.
                     me.refresh_fill_button(!text.trim().is_empty());
-                }
-            });
-        }
-        {
-            let me = Rc::downgrade(self);
-            let id = id.to_string();
-            mic.connect_toggled(move |b| {
-                if let Some(me) = me.upgrade() {
-                    me.toggle_recording(&id, b);
                 }
             });
         }

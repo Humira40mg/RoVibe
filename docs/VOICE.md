@@ -54,6 +54,7 @@ terminal (without pressing Enter). It works for any terminal tab, agent session 
    model = "~/whisper.cpp/models/ggml-base.bin"
    language = "fr"            # or "auto"
    recorder = ""              # empty: first of arecord, pw-record, rec
+   hold_space = true          # hold Space in a text field to dictate (see below)
    ```
 4. Check, then restart the window:
    ```bash
@@ -73,16 +74,25 @@ The key is captured by the window before the terminal, so pick one that you do n
 
 ## 3. The microphone in text fields
 
-Every field where you write prose has a small microphone: missions and tasks, the hiring form, what you
+Every field where you write prose can be dictated, like Claude Code's voice mode: **hold Space** in it and talk,
+let go to write it. A short press still types a space; a long one takes that space back and records. Or press the
+field's small microphone, talk, press it again. The microphone is in missions and tasks, the hiring form, what you
 expect from an employee, the chat with an employee, a mission report's "send back" note, replies to players'
 feedback, names and descriptions of games, assets and servers, notes on the stats curve, and the game design
-interview. Press it, talk, press it again: the words are written at the cursor. Fields that hold a command, a
-path, a key, an ID or a password have none.
+interview. The words are written at the cursor. Fields that hold a command, a path, a key, an ID or a password
+have none.
+
+While the words are being transcribed, the microphone turns into a spinning wheel. You can hold Space again at
+once: the next part records while the first is transcribed, and the texts arrive in the order you said them
+(transcriptions run one after another). `[voice] hold_space = false` turns holding Space off (the microphones
+stay).
 
 It uses the same whisper.cpp setup as push-to-talk (steps 1 to 3 above), but `push_to_talk` may stay off: the
 buttons only need a recorder, whisper.cpp and a model. Until they are there, the button says what is missing.
 
-- One recording at a time: pressing another field's microphone writes the first one, then records the second.
+- One recording at a time: starting another field's recording ends the first one, whose words still go into
+  its own field.
+- Holding Space dictates only once a recorder, whisper.cpp and a model are found; until then Space types as usual.
 - Closing a dialog while it records still writes the words into the field (or the clipboard if it is gone).
 
 ### In Studio

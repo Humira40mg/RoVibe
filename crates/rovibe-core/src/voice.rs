@@ -165,11 +165,21 @@ pub fn start(v: &VoiceSettings, out: &Path) -> anyhow::Result<Child> {
 }
 
 /// Stops a recording cleanly (SIGINT: the recorder finishes the WAV header), waits for it.
-pub fn stop(mut child: Child) {
+pub fn stop(child: Child) {
+    interrupt(&child);
+    wait_stopped(child);
+}
+
+/// Asks the recorder to stop now (SIGINT), without waiting: [`wait_stopped`] then waits for it.
+pub fn interrupt(child: &Child) {
     // SAFETY: kill(2) has no memory-safety preconditions.
     unsafe {
         libc::kill(child.id() as libc::pid_t, libc::SIGINT);
     }
+}
+
+/// Waits for an interrupted recorder to finish its file (2 s at most, then kills it).
+pub fn wait_stopped(mut child: Child) {
     for _ in 0..40 {
         if matches!(child.try_wait(), Ok(Some(_))) {
             return;
