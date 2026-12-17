@@ -109,6 +109,20 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 
 The roadmap is in [`docs/PLAN.md`](docs/PLAN.md); measurements are in [`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md).
 
+## Install
+
+RoVibe drives Roblox Studio through [TuxBlox](https://tuxblox.net), which is a **dependency**: install TuxBlox,
+open Roblox Studio with it once, install [Claude Code](https://claude.com/claude-code), then:
+
+```bash
+scripts/install.sh
+```
+
+It builds and installs RoVibe in `~/.local` (no root), installs the code checkers agents use when they are missing
+(luau-lsp, selene, StyLua, Rojo) and the Roblox API types, and puts RoVibe's plugin in TuxBlox's Roblox Studio. It
+does not install TuxBlox. `--no-tools`, `--no-plugin`, `--plugins-dir <folder>` and `--uninstall` are explained by
+`scripts/install.sh --help`. At the end it prints `rovibe health`: what RoVibe found and what is missing.
+
 ## Build
 
 Requirements: Rust 1.85+, GTK 4.14+, libadwaita 1.5+, VTE 0.76+ (GTK4 build).
@@ -203,8 +217,9 @@ Shortcuts that a terminal program would need (Ctrl+K, Ctrl+W, Ctrl+T…) are lef
 
 ## Target platform
 
-Arch Linux (other distributions should work), Roblox Studio through [TuxBlox](https://tuxblox.net),
-Claude Code CLI, and optionally mcpctl (a local MCP gateway) for generation servers.
+Arch Linux (other distributions should work). Required: Roblox Studio through [TuxBlox](https://tuxblox.net) and
+the Claude Code CLI. Optional: mcpctl (a local MCP gateway) for generation servers, Ollama for search by meaning,
+Blender for 3D work.
 
 ## License
 
