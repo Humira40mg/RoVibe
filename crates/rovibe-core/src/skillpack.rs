@@ -112,6 +112,7 @@ mod tests {
             "building-maps",
             "building-3d-objects",
             "roblox-method",
+            "roblox-retention",
             "blender-core",
             "blender-asset-qa",
             "blender-export-pipelines",
@@ -127,6 +128,15 @@ mod tests {
         assert!(has("licenses/roblox-dev-skills-LICENSE"));
         // building-maps reads its neighbour's sheets.
         assert!(has("skills/building-3d-objects/docs/spatial-patterns.md"));
+        // roblox-retention reads its topic files and lists its sources.
+        assert!(has("skills/roblox-retention/references/first-minute.md"));
+        assert!(has(
+            "skills/roblox-retention/references/diagnose-and-measure.md"
+        ));
+        assert!(has("skills/roblox-retention/references/playtime.md"));
+        assert!(has("skills/roblox-retention/references/coming-back.md"));
+        assert!(has("skills/roblox-retention/references/what-to-believe.md"));
+        assert!(has("skills/roblox-retention/SOURCES.md"));
         // Skills name the Studio MCP tool agents really have.
         for (p, c) in FILES {
             let text = String::from_utf8_lossy(c);
