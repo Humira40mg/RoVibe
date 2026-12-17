@@ -550,7 +550,12 @@ fn walk_for(base: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         if !e.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
-        if p.ends_with("AppData/Local/Roblox") {
+        // Wine's Roblox folder, or a launcher's own (TuxBlox: <data>/tuxblox/roblox, with Versions/).
+        let own = p
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("roblox"))
+            && p.join("Versions").is_dir();
+        if p.ends_with("AppData/Local/Roblox") || own {
             out.push(p.join("Plugins"));
             continue;
         }
@@ -710,5 +715,19 @@ mod tests {
         assert_eq!(wait(&p, &id, Duration::from_secs(2)).unwrap()["count"], 3);
         let r = call("GET /hello HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://x.example\r\n\r\n");
         assert!(r.starts_with("HTTP/1.1 403"), "{r}");
+    }
+
+    #[test]
+    fn finds_wine_and_launcher_plugin_folders() {
+        let t = tempfile::tempdir().unwrap();
+        let wine = t.path().join("a/drive_c/users/me/AppData/Local/Roblox");
+        let own = t.path().join("b/data/tuxblox/roblox");
+        std::fs::create_dir_all(&wine).unwrap();
+        std::fs::create_dir_all(own.join("Versions/version-1")).unwrap();
+        std::fs::create_dir_all(t.path().join("c/roblox")).unwrap(); // no Versions: not Studio's
+        let mut out = vec![];
+        walk_for(t.path(), 9, &mut out);
+        out.sort();
+        assert_eq!(out, vec![wine.join("Plugins"), own.join("Plugins")]);
     }
 }
