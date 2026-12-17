@@ -131,6 +131,29 @@ pub struct CodeCheckArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct GameMapArgs {
+    /// The game (slug, id or name; default: yours).
+    pub game: Option<String>,
+    /// One section: scripts, remotes, data, tags, attributes, problems. Default: the one-page summary.
+    pub section: Option<String>,
+    /// Only entries whose name or file contains this (a remote, a module, a tag…).
+    pub filter: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PlaceLintArgs {
+    /// The game (slug, id or name; default: yours).
+    pub game: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RobloxApiArgs {
+    /// A class (`Humanoid`), a member (`Humanoid.MoveTo`, `Humanoid:MoveTo`), an enum (`Enum.Material`,
+    /// `Enum.Material.Wood`) or a member name alone (`GetTagged`).
+    pub query: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct StudioErrorsArgs {
     /// Everything in the Output, not only what came since your last call.
     pub all: Option<bool>,
@@ -995,6 +1018,96 @@ Run it after a change instead of guessing; RoVibe's own checks only block on pro
         })
         .await?;
         Ok(r.text(60))
+    }
+
+    #[tool(
+        description = "The game map, built from the code and the world without Studio: scripts and what they require \
+(the real file behind each path), RemoteEvents/RemoteFunctions with who fires them and who listens (and whether the server \
+checks what the client sends), DataStore/MemoryStore names, tags and attributes with the objects that carry them, and the \
+problems this shows (a tag read but set nowhere, a remote nobody hears, a handler trusting the client). Read it before \
+changing code you did not write. Default: a one-page summary; `section` and `filter` for details."
+    )]
+    async fn game_map(&self, Parameters(a): Parameters<GameMapArgs>) -> Result<String, String> {
+        if let Some(s) = &a.section {
+            if ![
+                "scripts",
+                "remotes",
+                "data",
+                "tags",
+                "attributes",
+                "problems",
+            ]
+            .contains(&s.as_str())
+            {
+                return Err(format!(
+                    "unknown section « {s} »: scripts, remotes, data, tags, attributes, problems"
+                ));
+            }
+        }
+        let (cfg, paths, g) = {
+            let ctx = self
+                .ctx
+                .lock()
+                .map_err(|_| "internal lock poisoned".to_string())?;
+            let key = a
+                .game
+                .clone()
+                .or_else(own_game)
+                .ok_or_else(|| "which game? (game)".to_string())?;
+            let g = games::get(&ctx.db, &key).map_err(err)?;
+            (ctx.config.clone(), ctx.paths.clone(), g)
+        };
+        let m = blocking(move || rovibe_core::gamemap::get(&cfg, &paths, &g)).await?;
+        Ok(if a.section.is_none() && a.filter.is_none() {
+            m.summary(usize::MAX)
+        } else {
+            m.text(a.section.as_deref(), a.filter.as_deref())
+        })
+    }
+
+    #[tool(
+        description = "Check the game's world file (world.rbxl) without Studio, in a second: unanchored parts that will fall, \
+LocalScripts or Scripts where they never run, scripts living only in the world, empty mesh/image/sound ids, parts too large, \
+too many shadow lights, streaming off on a big map. Needs no lock (it reads the saved world, not what Studio has open)."
+    )]
+    async fn place_lint(&self, Parameters(a): Parameters<PlaceLintArgs>) -> Result<String, String> {
+        let world = {
+            let ctx = self
+                .ctx
+                .lock()
+                .map_err(|_| "internal lock poisoned".to_string())?;
+            let key = a
+                .game
+                .clone()
+                .or_else(own_game)
+                .ok_or_else(|| "which game? (game)".to_string())?;
+            let g = games::get(&ctx.db, &key).map_err(err)?;
+            games::world_file(&ctx.config, &g)
+                .filter(|w| w.is_file())
+                .ok_or_else(|| "this game has no world file yet".to_string())?
+        };
+        let r = blocking(move || rovibe_core::placelint::lint(&world)).await?;
+        Ok(r.text())
+    }
+
+    #[tool(
+        description = "Look up the Roblox engine API (Roblox's own API dump, refreshed weekly): does this class have this \
+member, its parameters and return type, deprecated or not (and what replaces it), plugin-only or usable by game scripts, \
+enum items. Use it whenever you are not sure an API exists: never invent one."
+    )]
+    async fn roblox_api(&self, Parameters(a): Parameters<RobloxApiArgs>) -> Result<String, String> {
+        let paths = {
+            let ctx = self
+                .ctx
+                .lock()
+                .map_err(|_| "internal lock poisoned".to_string())?;
+            ctx.paths.clone()
+        };
+        blocking(move || {
+            let api = rovibe_core::robloxapi::load(&rovibe_core::robloxapi::ensure(&paths)?)?;
+            Ok(rovibe_core::robloxapi::lookup(&api, &a.query))
+        })
+        .await
     }
 
     #[tool(

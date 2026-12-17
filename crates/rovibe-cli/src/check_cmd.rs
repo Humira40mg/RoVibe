@@ -80,9 +80,19 @@ pub fn check_cmd(a: CheckArgs, json: bool) -> anyhow::Result<()> {
         }
         Some(CheckSub::Setup { target, game }) => {
             let ctx = Ctx::open()?;
-            let root = project(&ctx, target, game)?;
+            // Tools and API types need no project: outside one (and without --game or a target), only the
+            // project part is skipped.
+            let asked = target.is_some() || game.is_some();
+            let root = match project(&ctx, target, game) {
+                Ok(r) => Some(r),
+                Err(e) if asked => return Err(e),
+                Err(_) => None,
+            };
             let tools = checks::tools(&ctx.config, &ctx.paths);
-            let written = checks::setup_project(&root)?;
+            let written = match &root {
+                Some(r) => checks::setup_project(r)?,
+                None => vec![],
+            };
             let defs = checks::ensure_defs(&tools, true);
             let found = [
                 ("luau-lsp", &tools.luau_lsp),
@@ -98,7 +108,12 @@ pub fn check_cmd(a: CheckArgs, json: bool) -> anyhow::Result<()> {
                     "tools": found.iter().map(|(n, p)| (n.to_string(), json!(p))).collect::<serde_json::Map<_, _>>(),
                 }));
             }
-            println!("project {}", root.display());
+            match &root {
+                Some(r) => println!("project {}", r.display()),
+                None => println!(
+                    "not in a Rojo project: tools and Roblox API types only (--game <game> also sets up its code folder)"
+                ),
+            }
             for f in &written {
                 println!("wrote {}", f.display());
             }

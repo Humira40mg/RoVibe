@@ -9,6 +9,7 @@ adapted `SKILL.md` has an "In RoVibe" section with the changes; other files are 
 |---|---|---|---|
 | `roblox-vfx-animation` | https://github.com/adnvli/vfxskill | f17b9a60a4ac | MIT, © 2026 the roblox-vfx-animation contributors ([LICENSE](skills/roblox-vfx-animation/LICENSE), [CREDITS](skills/roblox-vfx-animation/CREDITS.md)); includes MIT code © 2026 TabooHarmony ([third_party](skills/roblox-vfx-animation/third_party/roblox-brain-LICENSE.txt)) |
 | `building-maps`, `building-3d-objects` | https://github.com/ohzw/roblox-dev-skills (`.claude/skills/`) | 8eb74886bc63 | MIT, as stated in the upstream README (the repository has no LICENSE file); © ohzw ([LICENSE](licenses/roblox-dev-skills-LICENSE)) |
+| `roblox-method` | https://github.com/addyosmani/agent-skills (`skills/`) | 57d90c8 | MIT, © 2025 Addy Osmani ([LICENSE](licenses/agent-skills-LICENSE)) |
 | `blender-core`, `blender-asset-qa`, `blender-export-pipelines`, `blender-game-optimization` | https://github.com/EL4CTEO/blender-skills (`skills/`) | 6a3a46fe136f | MIT, © 2026 EL4CTEO ([LICENSE](licenses/blender-skills-LICENSE)) |
 
 ## Changes besides the "In RoVibe" sections
@@ -20,6 +21,9 @@ adapted `SKILL.md` has an "In RoVibe" section with the changes; other files are 
 - `building-maps`, `building-3d-objects`: `mcp__roblox__run_code` became `mcp__roblox-studio__execute_luau`; the
   validation scripts return their report (that tool does not return prints); French trigger phrases; the
   missing design-consultant skill is replaced by asking the user.
+- `roblox-method`: four upstream skills (spec-driven development, incremental implementation, test-driven
+  development, debugging and error recovery) condensed and rewritten for Roblox in one book; no upstream text is
+  kept verbatim. Its "write less code" ladder takes the idea of Ponytail (https://github.com/DietrichGebert/ponytail).
 - `blender-core`: the routing table lists only the four bundled skills. `blender-asset-qa`: the visual check
   uses RoVibe's renders.
 
