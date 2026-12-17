@@ -101,7 +101,7 @@ pub fn check(cfg: &Config, paths: &Paths, conn: Option<&rusqlite::Connection>) -
         (tr_noop!("Format (StyLua)"), &t.stylua, "stylua"),
         (tr_noop!("Build (Rojo)"), &t.rojo, "rojo"),
     ] {
-        let mut i = match found {
+        let i = match found {
             Some(p) => item(code, name, Level::Ok, shown(p)),
             None => item(
                 code,
@@ -114,9 +114,7 @@ pub fn check(cfg: &Config, paths: &Paths, conn: Option<&rusqlite::Connection>) -
                 crate::checks::install_hint(tool),
             ),
         };
-        if found.is_none() {
-            i.fix = setup();
-        }
+        // `check setup` does not install these: the detail says how.
         out.push(i);
     }
     let defs_age = std::fs::metadata(&t.defs)
