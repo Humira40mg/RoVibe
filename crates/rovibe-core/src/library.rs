@@ -376,7 +376,7 @@ fn write_meta(dir: &Path, m: &Meta) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn copy_dir(from: &Path, to: &Path) -> anyhow::Result<()> {
+pub(crate) fn copy_dir(from: &Path, to: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(to)?;
     for (rel, p) in files_of(from) {
         let dest = to.join(&rel);
