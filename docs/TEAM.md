@@ -64,6 +64,32 @@ features: their briefing lists the team's latest finished missions on their game
 covers it), look with `studio_views`, try what a player would do wrong, and report each problem with the steps,
 the file and line and who should fix it. Someone who checks their own work finds it good.
 
+## The mission report
+
+Before you close a mission, open its **report** (the document icon on the mission, or a finished mission under
+"Recently finished"; `rovibe team report lea <id>` on the command line). It shows:
+
+- whether RoVibe's checks passed when the employee stopped (`VERIFICATION.md`, `proofs.json` next to the mission),
+  or that nothing was checked;
+- what the employee says: their last answer, or their handover note;
+- the screenshots of their last play test and camera views;
+- every file of the game's code folder they changed, created or deleted, with its diff.
+
+Then answer:
+
+- **Accept** closes the mission.
+- **Send back…** adds your note to the mission under "Feedback" (the next session reads it with the mission),
+  opens it again and starts a fresh session on it (`--send-back "…"`). The previous verdict is kept aside as
+  `VERIFICATION.previous.md`.
+- **Undo the changes…** puts every file back as it was before the mission and removes the files it created
+  (`--undo`). The employee's versions are kept in RoVibe's state folder
+  (`missions/<employee>/<mission>/undone/`), so nothing is lost.
+
+RoVibe keeps a file's original the first time an employee on a mission is about to change it with Claude Code's
+edit tools (the `PreToolUse` check hook, so `[checks] enabled` must stay on), in
+`<state>/missions/<employee>/<mission>/before/`, outside the memory vault. Files changed another way (a shell
+command, Studio, another CLI) are not in the report and are not undone; files over 10 MB are listed but not kept.
+
 ## Handover notes (RELAIS.md)
 
 When a Claude Code session on a mission gets long, Claude Code shortens (compacts) the conversation. Just before,

@@ -35,6 +35,7 @@ pub mod mcp_setup;
 pub mod memhooks;
 pub mod memory;
 pub mod memscan;
+pub mod missionreport;
 pub mod orchestrator;
 pub mod paths;
 pub mod place_build;

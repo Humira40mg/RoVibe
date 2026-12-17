@@ -154,6 +154,20 @@ pub enum TeamCmd {
         #[arg(long)]
         env: Option<String>,
     },
+    /// A mission's report: what changed (with diffs), what the checks found, the screenshots. Accept it
+    /// with `missions <employee> --set <id>=done`.
+    Report {
+        employee: String,
+        mission: String,
+        /// Put every file the agents changed back as it was before the mission.
+        #[arg(long)]
+        undo: bool,
+        /// Send the mission back with this note (it opens again).
+        #[arg(long)]
+        send_back: Option<String>,
+        #[arg(long)]
+        env: Option<String>,
+    },
     /// Coffee break: a small model reads the employee's latest sessions and updates their playbook and
     /// the game memory. Without an employee: everyone (with --due, only those it is due for).
     PauseCafe {
@@ -596,6 +610,84 @@ pub fn team_cmd(c: TeamCmd, json: bool) -> anyhow::Result<()> {
             }
             for m in l {
                 println!("{} [{}] {}", m.id, m.state, m.title);
+            }
+            Ok(())
+        }
+        TeamCmd::Report {
+            employee,
+            mission,
+            undo,
+            send_back,
+            env,
+        } => {
+            use rovibe_core::missionreport as mr;
+            let e = env_of(&ctx, env.as_deref())?;
+            if undo {
+                let files = mr::undo(&ctx.paths, &employee, &mission)?;
+                journal::log(
+                    &ctx.db,
+                    "user",
+                    None,
+                    "team.mission_undo",
+                    &json!({ "employee": employee, "mission": mission, "files": files }),
+                )?;
+                if json {
+                    return print_json(&json!({ "undone": files }));
+                }
+                println!("{} file(s) put back as before the mission", files.len());
+                return Ok(());
+            }
+            if let Some(note) = send_back {
+                mr::send_back(e, &employee, &mission, &note, git)?;
+                journal::log(
+                    &ctx.db,
+                    "user",
+                    None,
+                    "team.mission_send_back",
+                    &json!({ "employee": employee, "mission": mission }),
+                )?;
+                if json {
+                    return print_json(&json!({ "sent_back": mission }));
+                }
+                println!("{mission} is open again, with your note");
+                return Ok(());
+            }
+            let r = mr::report(e, &ctx.paths, Some(&ctx.db), &employee, &mission)?;
+            if json {
+                return print_json(&json!({
+                    "mission": r.mission,
+                    "verdict": format!("{:?}", r.verdict).to_lowercase(),
+                    "proofs": r.proofs,
+                    "files": r.files.iter().map(|f| json!({
+                        "file": f.rel, "status": f.status, "added": f.added, "removed": f.removed,
+                    })).collect::<Vec<_>>(),
+                    "images": r.images,
+                    "undone_at": r.undone_at,
+                }));
+            }
+            println!("{} [{}]", r.mission.title, r.mission.state);
+            println!(
+                "Checks: {}",
+                match r.verdict {
+                    mr::Verdict::Passed => "passed",
+                    mr::Verdict::Failing => "failing",
+                    mr::Verdict::Unchecked => "not checked",
+                }
+            );
+            if r.undone_at.is_some() {
+                println!("Undone: the files are back as before the mission.");
+            }
+            for f in &r.files {
+                println!("\n{} ({}, +{} −{})", f.rel, f.status, f.added, f.removed);
+                if !f.diff.is_empty() {
+                    println!("{}", f.diff.trim_end());
+                }
+            }
+            for i in &r.images {
+                println!("screenshot: {}", display_path(i));
+            }
+            if let Some(a) = &r.last_answer {
+                println!("\nLast answer:\n{a}");
             }
             Ok(())
         }

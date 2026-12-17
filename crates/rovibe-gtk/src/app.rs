@@ -745,6 +745,16 @@ impl App {
                 });
             }
         }
+        // Screenshots: a mission's report (ROVIBE_MISSION_REPORT=<employee>/<mission>).
+        if let Ok(v) = std::env::var("ROVIBE_MISSION_REPORT") {
+            if let Some((slug, m)) = v.split_once('/') {
+                let (me, slug, m) = (a.clone(), slug.to_string(), m.to_string());
+                glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
+                    me.stack.set_visible_child_name("team");
+                    me.team.show_mission_report(&slug, &m);
+                });
+            }
+        }
         // Screenshots: recruiting as a clone of an employee.
         if let Ok(slug) = std::env::var("ROVIBE_TEAM_CLONE") {
             let me = a.clone();
