@@ -162,13 +162,12 @@ fn text_box(min_height: i32, text: &str) -> (gtk::TextView, gtk::Frame) {
         .accepts_tab(false)
         .build();
     v.buffer().set_text(text);
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&v)
+        .min_content_height(min_height)
+        .build();
     let f = gtk::Frame::builder()
-        .child(
-            &gtk::ScrolledWindow::builder()
-                .child(&v)
-                .min_content_height(min_height)
-                .build(),
-        )
+        .child(&crate::dictate::frame(&v, &scroll))
         .build();
     (v, f)
 }

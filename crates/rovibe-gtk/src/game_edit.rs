@@ -59,6 +59,7 @@ pub fn edit_game(parent: &gtk::Widget, ctx: Shared, slug: &str, done: Done) {
         .title(tr!("Name"))
         .text(&g.name)
         .build();
+    crate::dictate::row(&name);
     let link = link_row(true);
     let ids = adw::ActionRow::builder()
         .title(tr!("On Roblox"))

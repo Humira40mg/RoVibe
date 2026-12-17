@@ -1,6 +1,6 @@
 # Voice
 
-Two ways to talk to agents instead of typing. Both type into the session you are looking at; neither sends a
+Two ways to talk to agents instead of typing, and a microphone in every text field of the window. Both type into the session you are looking at; neither sends a
 prompt for you unless you ask Claude Code to.
 
 ## 1. Claude Code's `/voice` (recommended)
@@ -64,9 +64,37 @@ terminal (without pressing Enter). It works for any terminal tab, agent session 
 ### Use
 
 Hold the key: the status bar shows **● REC**. Release it: **transcribing…**, then the text appears in the
-focused terminal, ready to edit or send. With no terminal open, the text is copied to the clipboard. The recording
-is deleted after transcription. When something is missing, the status bar shows *not ready* and its tooltip says
-what.
+focused text field (a mission, a chat message, a name…) or, when no field has the focus, in the current terminal,
+ready to edit or send. With neither, the text is copied to the clipboard. The recording is deleted after
+transcription. When something is missing, the status bar shows *not ready* and its tooltip says what.
 
 The key is captured by the window before the terminal, so pick one that you do not need in terminals
 (`<Ctrl>space` sends nothing useful to most programs).
+
+## 3. The microphone in text fields
+
+Every field where you write prose has a small microphone: missions and tasks, the hiring form, what you
+expect from an employee, the chat with an employee, a mission report's "send back" note, replies to players'
+feedback, names and descriptions of games, assets and servers, notes on the stats curve, and the game design
+interview. Press it, talk, press it again: the words are written at the cursor. Fields that hold a command, a
+path, a key, an ID or a password have none.
+
+It uses the same whisper.cpp setup as push-to-talk (steps 1 to 3 above), but `push_to_talk` may stay off: the
+buttons only need a recorder, whisper.cpp and a model. Until they are there, the button says what is missing.
+
+- One recording at a time: pressing another field's microphone writes the first one, then records the second.
+- Closing a dialog while it records still writes the words into the field (or the clipboard if it is gone).
+
+### In Studio
+
+RoVibe's Studio plugin panel (*Ask your team*) has a **🎙 Dictate** button under the text box. RoVibe, not
+Studio, records this computer's microphone (`POST /dictate/start`, then `/dictate/stop` on the local bridge,
+which answers the text), so Studio needs no microphone permission. A recording nobody stops ends after five
+minutes. Reinstall the plugin after updating RoVibe (`rovibe studio plugin install`): the panel says when a newer
+one exists.
+
+### Language
+
+`[voice] language = "auto"` (the default) dictates in the window's language (*Settings › Language*): whisper
+guesses the language of a short sentence badly. Set a language code (`fr`, `en`…) to dictate in another one.
+The game design interview dictates in its own language.

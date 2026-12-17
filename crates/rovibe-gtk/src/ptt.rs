@@ -1,5 +1,5 @@
 //! Optional local push-to-talk (docs/VOICE.md): hold the key to record, release to transcribe with
-//! whisper.cpp; the text is typed into the focused terminal (without Enter). Off unless
+//! whisper.cpp; the text goes into the focused text field, else the current terminal (without Enter). Off unless
 //! `[voice] push_to_talk = true`.
 
 use std::cell::RefCell;
@@ -25,7 +25,10 @@ pub fn install(
     put: Rc<dyn Fn(&str)>,
     toast: Rc<dyn Fn(&str)>,
 ) {
-    let v: VoiceSettings = ctx.borrow().config.voice.clone();
+    let v: VoiceSettings = {
+        let c = ctx.borrow();
+        voice::following_window(&c.config.voice, &c.config.ui.language)
+    };
     if !v.push_to_talk {
         status.set_visible(false);
         return;
@@ -42,7 +45,7 @@ pub fn install(
     if ready.missing.is_empty() {
         status.set_text(&format!("🎙 {}", gtk::accelerator_get_label(key, mods)));
         status.set_tooltip_text(Some(tr!(
-            "Hold to dictate (local whisper.cpp); the text goes into the focused terminal"
+            "Hold to dictate (local whisper.cpp); the text goes into the focused field or terminal"
         )));
     } else {
         status.set_text(tr!("🎙 not ready"));

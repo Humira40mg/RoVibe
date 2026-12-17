@@ -14,6 +14,7 @@ mod assets_page;
 mod blender_page;
 mod chat;
 mod dialogs;
+mod dictate;
 mod discord;
 mod docs_group;
 mod game_edit;

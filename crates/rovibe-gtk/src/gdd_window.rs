@@ -736,7 +736,7 @@ impl St {
         }
         // Another field was recording: finish it first.
         self.stop_recording(true);
-        let v = self.ctx.borrow().config.voice.clone();
+        let v = voice::following_window(&self.ctx.borrow().config.voice, self.lang);
         let missing = voice::dictation_missing(&v);
         if !missing.is_empty() {
             b.set_active(false);
@@ -791,7 +791,7 @@ impl St {
             return;
         }
         r.button.set_sensitive(false);
-        let v = self.ctx.borrow().config.voice.clone();
+        let v = voice::following_window(&self.ctx.borrow().config.voice, self.lang);
         let me = self.clone();
         let (id, button, child) = (r.id, r.button, r.child);
         self.busy(1, tr!("Transcribing…"));

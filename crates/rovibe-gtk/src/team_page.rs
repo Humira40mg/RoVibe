@@ -187,13 +187,12 @@ fn text_box(min_height: i32) -> (gtk::TextView, gtk::Frame) {
         .right_margin(8)
         .accepts_tab(false)
         .build();
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&v)
+        .min_content_height(min_height)
+        .build();
     let f = gtk::Frame::builder()
-        .child(
-            &gtk::ScrolledWindow::builder()
-                .child(&v)
-                .min_content_height(min_height)
-                .build(),
-        )
+        .child(&crate::dictate::frame(&v, &scroll))
         .build();
     (v, f)
 }
@@ -1788,6 +1787,7 @@ impl TeamPage {
             ))
             .build();
         let name = adw::EntryRow::builder().title(tr!("Name")).build();
+        crate::dictate::row(&name);
         who.add(&name);
         let mut sources = vec![tr!("Nobody: starts fresh").to_string()];
         sources.extend(staff.iter().map(|e| {
@@ -1822,10 +1822,12 @@ impl TeamPage {
         let specialty = adw::EntryRow::builder()
             .title(tr!("Specialty (empty: does everything)"))
             .build();
+        crate::dictate::row(&specialty);
         who.add(&specialty);
         let traits = adw::EntryRow::builder()
             .title(tr!("Character (comma-separated, optional)"))
             .build();
+        crate::dictate::row(&traits);
         who.add(&traits);
         let expect_group = adw::PreferencesGroup::builder()
             .title(tr!("What you expect from them"))
@@ -1997,6 +1999,7 @@ impl TeamPage {
             let dw = adw::EntryRow::builder()
                 .title(tr!("Done when (optional)"))
                 .build();
+            crate::dictate::row(&dw);
             more.add(&dw);
             body.append(&more);
             // What must pass before the employee may say it is done (checks.rs).

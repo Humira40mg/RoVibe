@@ -101,6 +101,7 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
     send.set_tooltip_text(Some(tr!("Send")));
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     bar.append(&entry);
+    bar.append(&crate::dictate::button(&entry));
     bar.append(&send);
     let bottom = gtk::Box::new(gtk::Orientation::Vertical, 6);
     bottom.set_margin_top(6);
