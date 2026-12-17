@@ -1461,3 +1461,12 @@
 "RoVibe is not running" = "O RoVibe não está aberto"
 "Selected: {n}" = "Selecionado: {n}"
 "What should they do? (about the selection, if any)" = "O que devem fazer? (sobre a seleção, se houver)"
+
+# Clone an employee (team)
+"Clone" = "Clonar"
+"Cloned from" = "Clonado de"
+"Clone…" = "Clonar…"
+"Nobody: starts fresh" = "Ninguém: começa do zero"
+"Recruit someone new who starts with their experience: playbook, memory and notes" = "Contratar alguém novo que parte da experiência dele: caderno, memória e notas"
+"Starts with their playbook, memory and notes, and works like them. Their reports and missions stay theirs; publish and cloud rights are not copied." = "Parte do caderno, da memória e das notas, e trabalha do mesmo jeito. Relatórios e missões continuam sendo dele; os direitos de publicar e da nuvem não são copiados."
+"{name} ({n} lesson(s))" = "{name} ({n} lição(ões))"
