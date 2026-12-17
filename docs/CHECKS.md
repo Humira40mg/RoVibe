@@ -78,8 +78,13 @@ These MCP tools need the studio lock and an open session (`studio_switch`); see
 - `studio_errors` lists the errors and warnings of Studio's Output since the last call, grouped and counted, with
   the file and line in your code folder when the script comes from it.
 - `studio_views` keeps named camera views per game (`captures/views.json`): save the current camera or a
-  position, then capture all views at once into `captures/views/<date>/`, with the previous capture of each view
-  to compare before and after.
+  position, then capture all views at once into `captures/views/<date>/`, the previous capture of each view
+  side by side with the new one ("before" | "after") in one image; `labels` writes the names of what each view
+  sees on the pictures.
+- `studio_film` films a play test as one sheet of numbered, timed frames (`captures/film/`): movement, effects,
+  doors and spawns in a single image.
+- `studio_angles` shows the selection (or a path) from the front, the side, above and three-quarter in one
+  image, with its parts' names and size (`captures/angles/`).
 
 - `studio_perf` plays for a few seconds and measures the server and the client (heartbeat, physics, memory,
   frame time, draw calls, triangles), then says what is too heavy and what got worse than the last measure

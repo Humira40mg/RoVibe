@@ -73,7 +73,8 @@ return { ok = true, message = #seen .. " spawns apart" }
 
 During the test the plugin adds a `Script` named `RoVibeScenario` to `ServerScriptService` of the edit place and
 removes it when the test ends; it only runs in a test the plugin started. The answer lists the server's errors
-with the file and line. A passed multiplayer test counts as the mission's `playtest` proof.
+with the file and line, and a picture of where each player went, seen from above (north up, one panel per player
+on the same scale, deaths marked). A passed multiplayer test counts as the mission's `playtest` proof.
 
 Each Studio client takes memory: 2 to 4 players is plenty on most computers.
 

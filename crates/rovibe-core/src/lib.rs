@@ -48,6 +48,7 @@ pub mod robloxapi;
 pub mod secrets;
 pub mod semantic;
 pub mod servers;
+pub mod sheet;
 pub mod skillpack;
 pub mod stats;
 pub mod studiobridge;

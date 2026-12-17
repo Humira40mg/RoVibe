@@ -61,7 +61,11 @@ fn fake_plugin(port: u16) {
                 );
                 serde_json::json!({ "ok": true, "value": serde_json::json!({
                     "ok": true, "message": "spawns apart", "players": 3,
-                    "errors": ["ServerScriptService.Server.Shop:1: attempt to index nil"] }).to_string() })
+                    "errors": ["ServerScriptService.Server.Shop:1: attempt to index nil"],
+                    "trails": [
+                        { "name": "Player1", "points": [[0, 0, 0], [1, 10, 5], [2, 20, 5]], "events": [] },
+                        { "name": "Player2", "points": [[0, 5, 0], [1, 5, -10]], "events": [[1, "died"]] }
+                    ] }).to_string() })
             }
             _ => serde_json::json!({ "ok": false, "error": "unknown" }),
         };
@@ -289,6 +293,72 @@ async fn play_test_errors_and_views() -> anyhow::Result<()> {
     .await;
     let v: serde_json::Value = serde_json::from_str(&t)?;
     assert!(v["shots"][0]["before"].is_string(), "{t}");
+    // The previous picture comes back beside the new one.
+    assert!(v["shots"][0]["compare"].is_string(), "{t}");
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let (ok, t, images) = call(
+        &client,
+        "studio_views",
+        serde_json::json!({ "action": "capture", "labels": true, "compare": false }),
+    )
+    .await;
+    assert!(ok && images == 1, "{t}");
+    let v: serde_json::Value = serde_json::from_str(&t)?;
+    assert_eq!(v["shots"][0]["labels"], 1, "{t}");
+    assert!(v["shots"][0]["compare"].is_null(), "{t}");
+
+    // A film: numbered frames on one sheet, the frames kept.
+    let (ok, t, images) = call(
+        &client,
+        "studio_film",
+        serde_json::json!({ "frames": 3, "every_ms": 100, "code": "print('boom')", "sync_code": false }),
+    )
+    .await;
+    assert!(ok, "{t}");
+    assert_eq!(images, 1);
+    assert!(t.contains("3 frames over"), "{t}");
+    assert!(
+        !fake.join("playing").exists(),
+        "the film stops its play test"
+    );
+    let film = std::fs::read_dir(captures.join("film"))?
+        .flatten()
+        .next()
+        .unwrap()
+        .path();
+    assert!(film.join("01.png").is_file() && film.join("sheet.jpg").is_file());
+    let log = std::fs::read_to_string(fake.join("luau.log"))?;
+    assert!(
+        log.contains("task.spawn(function()\nprint('boom')\nend)"),
+        "{log}"
+    );
+
+    // Every side of the selection, with names, and the camera put back.
+    let (ok, t, images) = call(
+        &client,
+        "studio_angles",
+        serde_json::json!({ "angles": ["front", "3/4"] }),
+    )
+    .await;
+    assert!(ok, "{t}");
+    assert_eq!(images, 1);
+    assert!(
+        t.starts_with("Workspace.Boat — 4.0 × 6.0 × 12.0 studs"),
+        "{t}"
+    );
+    assert!(t.contains("Angles: front, three-quarter"), "{t}");
+    let log = std::fs::read_to_string(fake.join("luau.log"))?;
+    assert!(
+        log.contains("workspace.CurrentCamera.CFrame = CFrame.new(0.0000, 10.0000"),
+        "camera restored"
+    );
+    let (ok, t, _) = call(
+        &client,
+        "studio_angles",
+        serde_json::json!({ "angles": ["below"] }),
+    )
+    .await;
+    assert!(!ok && t.contains("unknown angle"), "{t}");
     let (ok, _, _) = call(
         &client,
         "studio_views",
@@ -381,13 +451,15 @@ async fn play_test_errors_and_views() -> anyhow::Result<()> {
     assert!(ok, "{t}");
     assert!(t.contains("1 added, 0 removed, 1 changed"), "{t}");
     assert!(t.contains("~ Workspace.Door (position)"), "{t}");
-    let (ok, t, _) = call(
+    let (ok, t, images) = call(
         &client,
         "studio_multiplayer_test",
         serde_json::json!({ "players": 3, "scenario": "buy", "sync_code": false }),
     )
     .await;
     assert!(ok, "{t}");
+    assert_eq!(images, 1, "the players' paths");
+    assert!(t.contains("multiplayer-paths.png"), "{t}");
     assert!(
         t.starts_with(
             "FAILED — 3 players asked, 3 joined, scenario tests/buy.scenario.luau: spawns apart"

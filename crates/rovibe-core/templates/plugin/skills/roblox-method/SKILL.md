@@ -83,7 +83,8 @@ When something breaks, **stop adding features**. Then:
 1. **Reproduce**: a scenario or a `studio_test` that shows the problem. No reproduction, no fix.
 2. **Read the errors**: `studio_errors` gives each error once, counted, with the file and line in this folder
    (`live_errors` for what players hit on live servers). Read the first error, not the last: later ones are often
-   consequences. A slow game is a bug too: `studio_perf` measures it, `studio_ui_check` checks the screen.
+   consequences. A slow game is a bug too: `studio_perf` measures it, `studio_ui_check` checks the screen. What you cannot see in one screenshot,
+   film it: `studio_film` (numbered frames on one sheet).
 3. **Localize**: which side (server or client)? Which script? Add a few `print("[shop]", value)` lines at the
    boundaries if needed, and remove them afterwards.
 4. **Fix the cause**, not the symptom: a `if x then` around a nil hides the bug that made it nil.

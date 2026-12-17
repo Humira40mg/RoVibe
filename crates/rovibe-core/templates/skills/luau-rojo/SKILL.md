@@ -54,7 +54,9 @@ You are not done until you have checked your work. Fix every problem you added; 
   exercises the feature and raises an error or returns `{ ok = false, message = "…" }` when it is wrong.
 - `studio_errors` lists what went wrong in Studio's Output since your last call, with the file and line here.
 - For anything visible, save a camera view once (`studio_views` action `save`) and `capture` after your change: you
-  get the image and the previous one to compare.
+  get the previous picture and the new one side by side (`labels: true` names what is on them).
+- For anything that moves (doors, effects, spawns, animations): `studio_film`, one sheet of numbered, timed frames.
+  For a model you built or changed: `studio_angles`, front, side, top and three-quarter in one image.
 - After a change that adds parts, effects, loops or UI: `studio_perf` (what got heavier since the last measure).
   After any UI change: `studio_ui_check` (text that doesn't fit, buttons too small or off the screen).
 - After adding or changing a remote: `studio_fuzz_remotes` (bad input from a cheater; every handler must hold).

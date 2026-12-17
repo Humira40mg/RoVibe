@@ -126,11 +126,33 @@ Errors and warnings in Studio's Output since your last call (`all: true` for eve
 
 Named camera views per game, in `captures/views.json`. `action`: `list`; `save` with `name` (the current Studio
 camera, or `position` and `look_at`); `remove` with `name`; `capture` (all views, or `names`, at most 8) into
-`captures/views/<date>/`, returned as images, each with its previous capture to compare.
+`captures/views/<date>/`. Each view comes back as one image with its previous capture on the left ("before",
+with its date) and the new one on the right ("after"), also kept as `compare-<view>.jpg`; `compare: false` sends
+the new picture alone. `labels: true` writes the names of the biggest things each view sees on the picture.
 
 ```json
 { "name": "studio_views", "arguments": { "action": "save", "name": "shop", "position": [10, 8, 20], "look_at": [0, 2, 0] } }
 ```
+
+### `studio_film`
+
+`{ frames?, every_ms?, play?, code?, warmup?, sync_code? }`. Films the game as one picture an agent reads in a
+look: starts a play test (or films the Edit view with `play: false`), takes `frames` screenshots (default 8, 3 to
+12) every `every_ms` (default 500, 100 to 5000), stops, and returns one sheet with the frames numbered in the
+corner and their real time underneath. `code` runs once filming starts, on the server (in `task.spawn`, so it
+may wait): what you want to see happen. Frames and sheet are kept in `captures/film/<date>/`. Needs the studio
+lock and an open session.
+
+```json
+{ "name": "studio_film", "arguments": { "frames": 6, "every_ms": 300, "code": "workspace.Door.Open:Fire()" } }
+```
+
+### `studio_angles`
+
+`{ target?, angles?, labels? }`. The selection in Studio (or `target`, a path such as `Workspace.Boat`) from the
+front, the side, above and three-quarter (or the `angles` you list), framed to fit, in one picture with its size
+in studs. `labels` (default true) writes the names of its biggest parts on the pictures. The camera goes back
+where it was; the pictures are kept in `captures/angles/<date>/`.
 
 ### `studio_perf`
 
@@ -162,7 +184,8 @@ answers, and the ones that held. Kept in `captures/fuzz/`. Needs the studio lock
 `{ players?, scenario? | code?, timeout?, sync_code? }`. Through RoVibe's Studio plugin
 ([`STUDIO_PLUGIN.md`](STUDIO_PLUGIN.md)): a test with `players` Studio clients (2 by default, 1 to 8), the
 scenario running on the server once every player has a character. Returns passed or failed, how many joined, and
-the server's errors with `file:line`; counts as the `playtest` proof. Needs the studio lock, an open session and
+the server's errors with `file:line`, and a picture of each player's path seen from above (start circle, end
+square, deaths marked; `captures/tests/<date>-multiplayer-paths.png`); counts as the `playtest` proof. Needs the studio lock, an open session and
 the plugin connected.
 
 ### `studio_world_diff`

@@ -110,6 +110,13 @@ impl Fake {
                   "button": true, "text": "Buy", "fits": true },
                 { "p": "Hud.Title", "c": "TextLabel", "x": 1200, "y": 10, "w": 200, "h": 20,
                   "text": "Welcome", "fits": false } ] })
+        } else if a.code.contains("GetPivot") {
+            // studio_angles: the camera it found, the target and the names it sees.
+            serde_json::json!({ "old": [0, 10, 20, 1, 0, 0, 0, 1, 0, 0, 0, 1],
+                "labels": [{ "t": "Hull", "x": 0.5, "y": 0.6 }, { "t": "Mast", "x": 0.5, "y": 0.2 }],
+                "names": ["Workspace.Boat"], "count": 1, "size": [4.0, 6.0, 12.0] })
+        } else if a.code.contains("__labels(workspace") {
+            serde_json::json!([{ "t": "Baseplate", "x": 0.5, "y": 0.9 }])
         } else if a.code.contains("LookVector") {
             serde_json::json!({ "p": [1, 2, 3], "l": [0, 0, 0] })
         } else {

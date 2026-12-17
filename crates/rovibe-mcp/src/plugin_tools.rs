@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use rovibe_core::util::now;
-use rovibe_core::{Ctx, checks, journal, studiobridge};
+use rovibe_core::{Ctx, checks, journal, sheet, studiobridge};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -30,6 +30,7 @@ LogService.MessageOut:Connect(function(message, kind)
 		table.insert(errors, string.sub(message, 1, 500))
 	end
 end)
+local trails = {}
 local finished = false
 local function finish(ok, message)
 	if finished then
@@ -37,7 +38,7 @@ local function finish(ok, message)
 	end
 	finished = true
 	StudioTestService:EndTest(HttpService:JSONEncode({
-		ok = ok, message = message, players = #Players:GetPlayers(), errors = errors,
+		ok = ok, message = message, players = #Players:GetPlayers(), errors = errors, trails = trails,
 	}))
 end
 task.delay(__TIMEOUT, function()
@@ -52,6 +53,66 @@ for _, p in Players:GetPlayers() do
 		p.CharacterAdded:Wait()
 	end
 end
+-- Where each player goes (seen from above), and when they die, for the paths picture.
+local byPlayer = {}
+local t0 = time()
+local function trailOf(p)
+	local tr = byPlayer[p]
+	if not tr then
+		tr = { name = p.Name, points = {}, events = {} }
+		byPlayer[p] = tr
+		table.insert(trails, tr)
+	end
+	return tr
+end
+local function watch(char, p)
+	local h = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
+	if h then
+		h.Died:Connect(function()
+			local tr = trailOf(p)
+			if #tr.events < 20 then
+				table.insert(tr.events, { math.floor((time() - t0) * 100) / 100, "died" })
+			end
+		end)
+	end
+end
+for _, p in Players:GetPlayers() do
+	trailOf(p)
+	if p.Character then
+		task.spawn(watch, p.Character, p)
+	end
+	p.CharacterAdded:Connect(function(c)
+		watch(c, p)
+	end)
+end
+task.spawn(function()
+	local every = 0.25
+	while not finished do
+		local now = math.floor((time() - t0) * 100) / 100
+		local full = false
+		for _, p in Players:GetPlayers() do
+			local tr = trailOf(p)
+			local root = p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+			if root then
+				local pos = root.Position
+				table.insert(tr.points, { now, math.floor(pos.X * 10) / 10, math.floor(pos.Z * 10) / 10 })
+				full = full or #tr.points >= 400
+			end
+		end
+		if full then
+			-- Keep one point in two and sample half as often: long tests stay small.
+			for _, tr in ipairs(trails) do
+				local kept = {}
+				for i = 1, #tr.points, 2 do
+					table.insert(kept, tr.points[i])
+				end
+				tr.points = kept
+			end
+			every *= 2
+		end
+		task.wait(every)
+	end
+end)
 local function __scenario()
 __CODE
 end
@@ -72,7 +133,7 @@ fn plugin_ready(c: &Ctx) -> anyhow::Result<()> {
     if studiobridge::connected(&c.paths).is_none() {
         anyhow::bail!(
             "RoVibe's Studio plugin is not connected: the user installs it once with \
-             `rovibe studio plugin install`, restarts Studio and allows it to reach 127.0.0.1"
+             `rovibe studio plugin install`, restarts Studio and allows it to reach localhost"
         );
     }
     Ok(())
@@ -114,7 +175,35 @@ pub fn multi_text(r: &MultiReport, scenario: &str) -> String {
     out
 }
 
-pub async fn studio_multiplayer_test(ctx: &Mutex<Ctx>, a: MultiArgs) -> anyhow::Result<String> {
+/// The players' paths in the plugin's answer.
+pub fn parse_trails(v: &Value) -> Vec<sheet::Trail> {
+    let num = |x: &Value| x.as_f64().map(|f| f as f32);
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .take(8)
+        .map(|t| sheet::Trail {
+            name: t["name"].as_str().unwrap_or("player").to_string(),
+            points: t["points"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| Some((num(&p[0])?, num(&p[1])?, num(&p[2])?)))
+                .collect(),
+            events: t["events"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|e| Some((num(&e[0])?, e[1].as_str()?.to_string())))
+                .collect(),
+        })
+        .collect()
+}
+
+pub async fn studio_multiplayer_test(
+    ctx: &Mutex<Ctx>,
+    a: MultiArgs,
+) -> anyhow::Result<(String, Vec<(Vec<u8>, String)>)> {
     let s = own_session(ctx)?;
     anyhow::ensure!(
         (1..=8).contains(&a.players),
@@ -205,14 +294,23 @@ pub async fn studio_multiplayer_test(ctx: &Mutex<Ctx>, a: MultiArgs) -> anyhow::
         },
         errors,
     };
-    let text = multi_text(&r, &name);
+    let mut text = multi_text(&r, &name);
     let dir = s.captures.join("tests");
     std::fs::create_dir_all(&dir)?;
-    let file = dir.join(format!(
-        "{}-multiplayer.json",
-        rovibe_core::util::stamp(now())
-    ));
+    let when = rovibe_core::util::stamp(now());
+    let file = dir.join(format!("{when}-multiplayer.json"));
     std::fs::write(&file, serde_json::to_string_pretty(&r)?)?;
+    // One panel per player: where each went, seen from above.
+    let trails = parse_trails(&v["trails"]);
+    let mut images = vec![];
+    if trails.iter().any(|t| t.points.len() > 1) {
+        let img = sheet::trails(&trails, 360, Some("Paths seen from above (north up)"));
+        let bytes = sheet::png(&img)?;
+        let f = dir.join(format!("{when}-multiplayer-paths.png"));
+        std::fs::write(&f, &bytes)?;
+        text.push_str(&format!("\nPaths: {}", f.display()));
+        images.push((bytes, "image/png".to_string()));
+    }
     let c = ctx
         .lock()
         .map_err(|_| anyhow::anyhow!("internal lock poisoned"))?;
@@ -238,7 +336,7 @@ pub async fn studio_multiplayer_test(ctx: &Mutex<Ctx>, a: MultiArgs) -> anyhow::
         "studio.multiplayer",
         &json!({ "players": a.players, "ok": r.ok, "file": file }),
     );
-    Ok(format!("{text}\nReport: {}", file.display()))
+    Ok((format!("{text}\nReport: {}", file.display()), images))
 }
 
 pub fn diff_text(v: &Value) -> String {
