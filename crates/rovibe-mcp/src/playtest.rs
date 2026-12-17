@@ -202,7 +202,7 @@ end
 return out"#;
 
 #[derive(Debug, Clone, Deserialize)]
-struct LogEntry {
+pub(crate) struct LogEntry {
     m: String,
     t: String,
     #[serde(default)]
@@ -306,6 +306,30 @@ async fn logs_of(m: &StudioMcp, studio_id: &str, datamodel: &str) -> anyhow::Res
         return Ok(vec![]);
     }
     Ok(serde_json::from_value(v)?)
+}
+
+/// The server's recent errors and warnings, each with a key (time, text) to tell new lines from old.
+pub(crate) async fn server_log(
+    m: &StudioMcp,
+    studio_id: &str,
+) -> anyhow::Result<Vec<(String, String, LogEntry)>> {
+    Ok(logs_of(m, studio_id, "Server")
+        .await?
+        .into_iter()
+        .map(|e| (format!("{}", e.ts), e.m.clone(), e))
+        .collect())
+}
+
+/// Server Output lines as problems (file:line when the script is the code folder's).
+pub(crate) fn server_problems(
+    entries: &[LogEntry],
+    files: &BTreeMap<String, String>,
+) -> Vec<StudioProblem> {
+    let e: Vec<(String, LogEntry)> = entries
+        .iter()
+        .map(|e| ("server".to_string(), e.clone()))
+        .collect();
+    problems(&e, files)
 }
 
 /// Last Output time already reported per place and data model (`studio_errors` without `all`).
@@ -471,7 +495,7 @@ pub struct TestArgs {
 
 /// The scenario's Luau: a file or inline code. A scenario runs on the server during the play test and
 /// may `return { ok = false, message = "…" }` (or `false`, or a message); an error fails it.
-fn scenario_code(s: &Session, a: &TestArgs) -> anyhow::Result<Option<(String, String)>> {
+pub(crate) fn scenario_code(s: &Session, a: &TestArgs) -> anyhow::Result<Option<(String, String)>> {
     if let Some(c) = &a.code {
         return Ok(Some(("inline".into(), c.clone())));
     }

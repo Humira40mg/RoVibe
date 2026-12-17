@@ -1453,6 +1453,14 @@
 "pass" = "Pass"
 "product" = "Produkt"
 "today · ≈ {v} for you" = "heute · ≈ {v} für dich"
+"A newer RoVibe plugin exists: run `rovibe studio plugin install`." = "Es gibt ein neueres RoVibe-Plugin: führe `rovibe studio plugin install` aus."
+"Ask your team" = "Frag dein Team"
+"Connected to RoVibe" = "Mit RoVibe verbunden"
+"Mission given to {name}." = "Mission an {name} vergeben."
+"Nobody in the team yet: hire someone in RoVibe." = "Noch niemand im Team: stelle jemanden in RoVibe ein."
+"RoVibe is not running" = "RoVibe läuft nicht"
+"Selected: {n}" = "Ausgewählt: {n}"
+"What should they do? (about the selection, if any)" = "Was soll getan werden? (zur Auswahl, falls vorhanden)"
 
 # Clone an employee (team)
 "Clone" = "Klonen"

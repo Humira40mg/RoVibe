@@ -57,6 +57,9 @@ You are not done until you have checked your work. Fix every problem you added; 
   get the image and the previous one to compare.
 - After a change that adds parts, effects, loops or UI: `studio_perf` (what got heavier since the last measure).
   After any UI change: `studio_ui_check` (text that doesn't fit, buttons too small or off the screen).
+- After adding or changing a remote: `studio_fuzz_remotes` (bad input from a cheater; every handler must hold).
+- What needs several players (spawns, teams, shared state): `studio_multiplayer_test`. Before changing the world
+  with `execute_luau`, `studio_world_diff` action `snapshot`; afterwards `diff`, to see you changed only that.
 - Once the game is live, `live_errors` lists the errors players hit, with the file and line here.
 - Your mission lists the checks it needs; do the ones it names.
 
