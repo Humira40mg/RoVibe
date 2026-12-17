@@ -1,19 +1,27 @@
 # Diagnose and measure
 
-How to find where a game loses its new players, then fix it one change at a time. Tips from [S1] unless tagged.
+How to find where a game loses its new players, then fix it one change at a time. Tips from [S1] unless
+tagged. How much to trust each figure: [what-to-believe](what-to-believe.md).
 
 ## What Roblox measures (check the Creator Hub, definitions change)
 
-- **PTR (playthrough rate)**: of the players who saw the game on Home, how many started playing. It is about
-  packaging: icon, thumbnail, title. [S1] reports it replaced "qualified PTR" in June 2026, so the old "a play
-  counts after 3-5 minutes" belief is out of date.
-- **First play bounce rate**: of the new players who came from Home recommendations, how many left during their
-  first session, counted in two windows: within 60 seconds, and between 61 and 180 seconds. Only Home traffic
-  and only the first session count. Found under Analytics → Acquisition → Home recommendations.
-- Lower bounce is better: a high bounce rate reduces Home exposure. It is one of the main recommendation
-  signals with PTR, days played and minutes played. The "similar games" figures are only for comparison.
-- Measurement of impressions, clicks and plays changed again in October 2026 [S1]: compare older percentages with
-  newer ones carefully.
+- **Home recommendations** rank games on four top signals [R1]: **PTR** (of the players who saw the game on
+  Home, how many joined: packaging, icon, thumbnail, title), **first-play bounce rate**, **play days per user**
+  (retention) and **playtime per user**. Second tier: qualified play sessions, co-play days, spend days, Robux
+  per user.
+- **Only players who first came from Home recommendations count** [R1]. Always filter bounce, retention and
+  playtime by source = Home recommendations, or you read the wrong number.
+- **28-day window** since 2026-06-15, split into day 1, days 2-7, days 8-28 [R2]: see
+  [coming-back](coming-back.md).
+- **Playtime is capped at 60 minutes per player, per game, per day** [R1]: see [playtime](playtime.md).
+- **First-play bounce rate**: share of those new Home players who left during their first session, in two bins:
+  within 60 seconds, and between 61 and 180 seconds. Lower is better. Analytics → Acquisition → Home
+  recommendations.
+- The old "qualified PTR" (a visit counted after a few minutes) was split into finer signals on 2026-06-15 [R2]:
+  the "a play counts after 3-5 minutes" belief is out of date.
+- The "similar experiences" benchmarks don't feed the ranking [R1]; use them to find your weakest signal.
+- Sources report that impression and click counting changed on 2026-10-12 [S1][S2] (not confirmed): compare
+  percentages across that date carefully.
 - Why it matters so much on Roblox: nothing was downloaded, leaving takes two taps, and creators estimate that
   more than half of new players never return on day 2. D1 depends mostly on the tutorial and the first minutes.
 
@@ -45,7 +53,8 @@ touching anything:
   Test on a cheap Android phone if possible; otherwise Ctrl+Shift+F2 in Studio (microprofiler) or `studio_perf`.
   A cutscene with high bounce is checked for lag too.
 - Drop after a few minutes but not in the first → onboarding.
-- Good first session but low D1 and playtime → the core loop.
+- Good first session but low D1 and playtime → the core loop ([playtime](playtime.md)).
+- Good D1 but low D7 and playtime → progression and reasons to come back ([coming-back](coming-back.md)).
 
 Example [S1]: a game whose onboarding was redone many times without effect was losing players in random 7-8%
 steps; the cause was gigabytes of unused assets (skins, cosmetics, event content) lagging low-end phones.

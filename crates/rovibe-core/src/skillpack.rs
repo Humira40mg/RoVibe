@@ -133,6 +133,9 @@ mod tests {
         assert!(has(
             "skills/roblox-retention/references/diagnose-and-measure.md"
         ));
+        assert!(has("skills/roblox-retention/references/playtime.md"));
+        assert!(has("skills/roblox-retention/references/coming-back.md"));
+        assert!(has("skills/roblox-retention/references/what-to-believe.md"));
         assert!(has("skills/roblox-retention/SOURCES.md"));
         // Skills name the Studio MCP tool agents really have.
         for (p, c) in FILES {
