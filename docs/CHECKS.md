@@ -81,6 +81,15 @@ These MCP tools need the studio lock and an open session (`studio_switch`); see
   position, then capture all views at once into `captures/views/<date>/`, with the previous capture of each view
   to compare before and after.
 
+- `studio_perf` plays for a few seconds and measures the server and the client (heartbeat, physics, memory,
+  frame time, draw calls, triangles), then says what is too heavy and what got worse than the last measure
+  (`captures/perf/`).
+- `studio_ui_check` plays, reads the player's screen and finds text that doesn't fit, elements off the screen,
+  buttons too small for a finger or under Roblox's top bar, and buttons covering each other (`captures/ui/`).
+
+Once the game is live, `live_errors` lists the errors players hit on its servers, with the file and line
+([LIVE.md](LIVE.md#errors)).
+
 ```lua
 -- tests/buy.scenario.luau: runs on the server while the game plays
 local Players = game:GetService("Players")

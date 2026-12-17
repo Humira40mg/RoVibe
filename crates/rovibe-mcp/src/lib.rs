@@ -11,6 +11,7 @@ pub mod gateway;
 pub mod ops;
 pub mod orchestrator;
 pub mod playtest;
+pub mod studio_checks;
 pub mod studio_client;
 
 use std::sync::{Arc, Mutex};
@@ -187,6 +188,22 @@ pub struct StudioViewsArgs {
     pub position: Option<[f64; 3]>,
     /// Point the camera looks at [x, y, z].
     pub look_at: Option<[f64; 3]>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StudioPerfArgs {
+    /// How long to measure, in seconds (default 20, 5 to 60).
+    pub seconds: Option<u64>,
+    /// Put the code folder's scripts into the open place first (default true; never in the cloud place).
+    pub sync_code: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StudioUiCheckArgs {
+    /// Seconds to wait after the player spawns, for menus that open late (default 2, max 30).
+    pub wait: Option<u64>,
+    /// Put the code folder's scripts into the open place first (default true; never in the cloud place).
+    pub sync_code: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -447,6 +464,14 @@ pub struct CloudIconArgs {
     pub file: Option<String>,
     /// Or an image asset id already on Roblox.
     pub asset: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LiveErrorsArgs {
+    /// Game slug; defaults to the game you were started for.
+    pub game: Option<String>,
+    /// The last N hours (default 24, at most 720).
+    pub hours: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1194,6 +1219,49 @@ after your last change. Needs the studio lock and your place open (studio_switch
             serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?,
             &images,
         ))
+    }
+
+    #[tool(
+        description = "Measure how heavy your game is while it plays: starts a play test, samples the server (heartbeat, \
+physics, memory by kind, instance count) and the player's client (frame time, draw calls, triangles), stops, and compares \
+with the previous measure of this place. Returns the numbers and what is too slow or got more than 20% worse. Run it \
+before and after a change that adds parts, effects, loops or UI. Needs the studio lock and your place open (studio_switch)."
+    )]
+    async fn studio_perf(
+        &self,
+        Parameters(a): Parameters<StudioPerfArgs>,
+    ) -> Result<String, String> {
+        studio_checks::studio_perf(
+            &self.ctx,
+            studio_checks::PerfArgs {
+                seconds: a.seconds,
+                sync_code: a.sync_code,
+            },
+        )
+        .await
+        .map_err(err)
+    }
+
+    #[tool(
+        description = "Check the player's screen: starts a play test, reads every visible UI element and finds text \
+that doesn't fit, elements off the screen, buttons too small for a phone (under 44 px), buttons under Roblox's top bar, \
+and buttons that cover each other. Returns the problems with each element's path, plus screenshots. Run it after any \
+UI change. Needs the studio lock and your place open (studio_switch)."
+    )]
+    async fn studio_ui_check(
+        &self,
+        Parameters(a): Parameters<StudioUiCheckArgs>,
+    ) -> Result<rmcp::model::CallToolResult, String> {
+        let (text, images) = studio_checks::studio_ui_check(
+            &self.ctx,
+            studio_checks::UiArgs {
+                wait: a.wait,
+                sync_code: a.sync_code,
+            },
+        )
+        .await
+        .map_err(err)?;
+        Ok(with_images(text, &images))
     }
 
     #[tool(
@@ -2316,6 +2384,84 @@ effect; it needs the game's Live module (rovibe-stats skill)."
             None => rovibe_core::live::summary(&ctx.db, g.id, &g.name, now()),
         }
         .map_err(err)
+    }
+
+    #[tool(
+        description = "Script errors on the game's real servers, counted by its Live module (version 5 and later) \
+and read with the live stats: most frequent first, with how many times, since when, and the file and line in the code \
+folder when the map knows the script. Fix what players really hit, most frequent first; then check the count goes down."
+    )]
+    fn live_errors(&self, Parameters(a): Parameters<LiveErrorsArgs>) -> Result<String, String> {
+        let ctx = self
+            .ctx
+            .lock()
+            .map_err(|_| "internal lock poisoned".to_string())?;
+        let game = a
+            .game
+            .or_else(own_game)
+            .ok_or("give a game (slug): this session was not started for one")?;
+        let g = games::get(&ctx.db, &game).map_err(err)?;
+        let t = now();
+        let stale = rovibe_core::live::poll_state(&ctx.db, g.id)
+            .map_err(err)?
+            .is_none_or(|p| t - p.polled_at > 30);
+        if stale && g.universe_id.is_some() {
+            let _ =
+                rovibe_core::live::poll_games(&ctx.db, &ctx.paths, std::slice::from_ref(&g), false);
+        }
+        let hours = a.hours.unwrap_or(24).clamp(1, 720);
+        let since = (t - hours as i64 * 3600) as f64;
+        let list = rovibe_core::live::errors(&ctx.db, g.id, since, 30).map_err(err)?;
+        // Script names back to files, through the game map.
+        let files: std::collections::BTreeMap<String, String> =
+            rovibe_core::gamemap::get(&ctx.config, &ctx.paths, &g)
+                .map(|m| m.scripts.into_iter().map(|s| (s.path, s.file)).collect())
+                .unwrap_or_default();
+        let version: Option<i64> = ctx
+            .db
+            .query_row(
+                "SELECT MAX(module_version) FROM live_server WHERE game_id = ?1",
+                [g.id],
+                |r| r.get(0),
+            )
+            .unwrap_or(None);
+        if list.is_empty() {
+            return Ok(match version {
+                Some(v) if v >= 5 => format!(
+                    "No script error on {}'s servers in the last {hours} h.",
+                    g.name
+                ),
+                Some(v) => format!(
+                    "No error data: the servers run Live module version {v}; version 5 counts errors (RoVibe \
+                     updates it in the code, then publish)."
+                ),
+                None => {
+                    "No live data for this game yet (Live module not installed, or never read)."
+                        .into()
+                }
+            });
+        }
+        let mut out = format!("Script errors on {}'s servers, last {hours} h:\n", g.name);
+        for e in &list {
+            let place = rovibe_core::checks::locate(&e.message, &files)
+                .or_else(|| {
+                    e.trace
+                        .as_deref()
+                        .and_then(|t| rovibe_core::checks::locate(&format!("{t}:"), &files))
+                })
+                .map(|(f, l)| format!("{f}:{l}"))
+                .or_else(|| files.get(&e.script).cloned())
+                .unwrap_or_else(|| e.script.clone());
+            out.push_str(&format!(
+                "- {}× {} — {} (in {} batch(es), last {} min ago)\n",
+                e.count,
+                e.message,
+                place,
+                e.batches,
+                ((t as f64 - e.last_t) / 60.0).max(0.0).round()
+            ));
+        }
+        Ok(out)
     }
 
     #[tool(
