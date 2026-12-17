@@ -1,11 +1,12 @@
 --!nocheck
 -- RoVibe's Studio plugin, written by `rovibe studio plugin install`. Do not edit: RoVibe replaces it.
 --
--- It talks to RoVibe on this computer only (http://127.0.0.1:__PORT__, `rovibe studio bridge`):
+-- It talks to RoVibe on this computer only (http://localhost:__PORT__, `rovibe studio bridge`):
 -- - jobs from RoVibe's agents: a multiplayer test (StudioTestService, plugins only), a snapshot of the
 --   world and the differences since;
 -- - a panel where you ask an employee for something about what you selected.
--- Studio asks once whether the plugin may reach 127.0.0.1: allow it.
+-- Studio asks once whether the plugin may reach localhost: allow it. (Studio refuses "127.0.0.1" with
+-- "Trust check failed": the address must be written "localhost".)
 
 local HttpService = game:GetService("HttpService")
 local RunService = game:GetService("RunService")
@@ -17,7 +18,7 @@ if not RunService:IsEdit() then
 	return
 end
 
-local BASE = "http://127.0.0.1:__PORT__"
+local BASE = "http://localhost:__PORT__"
 local VERSION = __VERSION__
 
 local function request(method, path, body)
@@ -510,15 +511,20 @@ end)
 -- The poll loop
 
 local connected = nil
+local lastError = nil
 task.spawn(function()
 	while true do
 		local q = "/poll?v=" .. VERSION .. "&placeId=" .. tostring(game.PlaceId)
 			.. "&place=" .. HttpService:UrlEncode(game.Name)
-		local r = request("GET", q)
+		local r, err = request("GET", q)
 		if r == nil then
-			if connected ~= false then
+			-- Say why: RoVibe not running, or Studio refusing the request (permission, trust check).
+			local why = tostring(err)
+			if connected ~= false or why ~= lastError then
 				connected = false
-				status.Text = labels.offline
+				lastError = why
+				status.Text = labels.offline .. "\n(" .. why .. ")"
+				warn("[RoVibe] cannot reach RoVibe at " .. BASE .. ": " .. why)
 			end
 			task.wait(5)
 		else

@@ -3,13 +3,13 @@
 //! A plugin can do what Studio's MCP server cannot: run a multiplayer test (`StudioTestService`, plugins
 //! only), remember the world to say what changed, and show a panel in Studio where the user asks an
 //! employee for something about what they selected. Studio plugins reach the outside only by HTTP, so
-//! `rovibe studio bridge` listens on `127.0.0.1:<[studio] bridge_port>`:
+//! `rovibe studio bridge` listens on `localhost:<[studio] bridge_port>` (127.0.0.1, and ::1 when there is IPv6):
 //!
 //! - the plugin long-polls `GET /poll` for jobs and posts each answer to `POST /result/<id>`;
 //! - RoVibe's tools add jobs as files in `<state>/bridge/jobs/` and wait for `<state>/bridge/results/`;
 //! - `GET /team` and `POST /ask` serve the panel (games, employees, a mission for one of them).
 //!
-//! Only local requests are served: the socket listens on 127.0.0.1, and requests from a web page (an
+//! Only local requests are served: the sockets listen on the loopback only, and requests from a web page (an
 //! `Origin` header, or a `Host` other than 127.0.0.1/localhost) are refused, so a site cannot drive it.
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -26,7 +26,7 @@ use crate::paths::Paths;
 use crate::util::{now, write_atomic};
 
 /// The plugin's version: a plugin older than this asks to be installed again.
-pub const PLUGIN_VERSION: u32 = 1;
+pub const PLUGIN_VERSION: u32 = 2;
 /// How long one poll waits for a job.
 const POLL_WAIT: Duration = Duration::from_secs(15);
 /// The plugin counts as connected when it polled this recently (seconds).
@@ -107,7 +107,7 @@ pub fn wait(paths: &Paths, id: &str, timeout: Duration) -> anyhow::Result<Value>
             let never_taken = std::fs::remove_file(&pending).is_ok();
             anyhow::bail!(if never_taken {
                 "the RoVibe plugin did not take the job: is Studio open with the plugin installed \
-                 (`rovibe studio plugin install`) and allowed to reach 127.0.0.1?"
+                 (`rovibe studio plugin install`) and allowed to reach localhost?"
             } else {
                 "the RoVibe plugin took the job but did not answer in time"
             });
@@ -452,29 +452,42 @@ pub fn serve(cfg: &Config, paths: &Paths, rovibe: &Path) -> anyhow::Result<()> {
         cfg.studio.bridge_port != 0,
         "the bridge is off ([studio] bridge_port = 0)"
     );
-    let l = TcpListener::bind(("127.0.0.1", cfg.studio.bridge_port))
-        .with_context(|| format!("port {} is taken", cfg.studio.bridge_port))?;
-    l.set_nonblocking(true)?;
-    let last = std::sync::Arc::new(std::sync::Mutex::new(Instant::now()));
+    let port = cfg.studio.bridge_port;
+    let mut ls = vec![
+        TcpListener::bind(("127.0.0.1", port)).with_context(|| format!("port {port} is taken"))?,
+    ];
+    // The plugin asks for "localhost", which may resolve to ::1 first.
+    if let Ok(l) = TcpListener::bind(("::1", port)) {
+        ls.push(l);
+    }
+    for l in &ls {
+        l.set_nonblocking(true)?;
+    }
+    let mut last = Instant::now();
     loop {
-        match l.accept() {
-            Ok((s, _)) => {
-                s.set_nonblocking(false)?;
-                *last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
-                let (paths, rovibe) = (paths.clone(), rovibe.to_path_buf());
-                std::thread::spawn(move || {
-                    if let Err(e) = handle(s, &paths, &rovibe) {
-                        eprintln!("rovibe bridge: {e:#}");
-                    }
-                });
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                if last.lock().unwrap_or_else(|e| e.into_inner()).elapsed() > IDLE_EXIT {
-                    return Ok(());
+        let mut idle = true;
+        for l in &ls {
+            match l.accept() {
+                Ok((s, _)) => {
+                    idle = false;
+                    s.set_nonblocking(false)?;
+                    last = Instant::now();
+                    let (paths, rovibe) = (paths.clone(), rovibe.to_path_buf());
+                    std::thread::spawn(move || {
+                        if let Err(e) = handle(s, &paths, &rovibe) {
+                            eprintln!("rovibe bridge: {e:#}");
+                        }
+                    });
                 }
-                std::thread::sleep(Duration::from_millis(50));
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => return Err(e.into()),
             }
-            Err(e) => return Err(e.into()),
+        }
+        if idle {
+            if last.elapsed() > IDLE_EXIT {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 }
@@ -656,7 +669,7 @@ mod tests {
     fn the_plugin_file() {
         let x = String::from_utf8(plugin_rbxmx(4242).unwrap()).unwrap();
         assert!(x.contains("RoVibe"), "{x}");
-        assert!(x.contains("127.0.0.1:4242"));
+        assert!(x.contains("localhost:4242"));
         assert!(!x.contains("__PORT__"));
         assert!(
             x.contains("<ProtectedString name=\"Source\"><![CDATA[--!nocheck"),

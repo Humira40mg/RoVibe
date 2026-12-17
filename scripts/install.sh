@@ -139,7 +139,7 @@ if [ "$PLUGIN" = 1 ]; then
     warn "Studio's plugins folder was not found. Open Roblox Studio with TuxBlox once, then run this again,"
     warn "or give the folder Studio shows in Plugins > Plugins Folder: scripts/install.sh --plugins-dir <folder>"
   fi
-  echo "In Studio: reload the plugins (or restart Studio) and allow RoVibe to reach 127.0.0.1."
+  echo "In Studio: reload the plugins (or restart Studio) and allow RoVibe to reach localhost."
 fi
 
 say "What RoVibe sees now"
