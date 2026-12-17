@@ -6,7 +6,7 @@
 //! Play tests (`tests/playtest.rs`): `playing` exists during a play test; `execute_luau` appends each
 //! script to `luau.log` and answers like the real server would for RoVibe's scripts (a log history from
 //! `logs_<Server|Client|Edit>.json`, the scenario's result from `scenario.json`); `screen_capture` returns
-//! a tiny PNG.
+//! a tiny PNG. `studio_perf` and `studio_ui_check` get fixed measures and a fixed screen.
 
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -85,6 +85,31 @@ impl Fake {
                 .ok()
                 .and_then(|t| serde_json::from_str(&t).ok())
                 .unwrap_or(serde_json::json!({ "ok": true, "message": "" }))
+        } else if a.code.contains("UnreliableRemoteEvent") {
+            serde_json::json!([{ "path": ["ReplicatedStorage", "Remotes", "Buy"], "class": "RemoteFunction" },
+                               { "path": ["ReplicatedStorage", "Remotes", "Ping"], "class": "RemoteEvent" }])
+        } else if a.code.contains("invokeErrors") {
+            // The first remote's handler breaks: its errors appear in the server's Output.
+            if let Ok(t) = std::fs::read_to_string(self.dir.join("fuzz_errors.json")) {
+                std::fs::write(self.dir.join("logs_Server.json"), t).unwrap();
+                let _ = std::fs::remove_file(self.dir.join("fuzz_errors.json"));
+            }
+            serde_json::json!({ "sent": 16, "refused": 0,
+                "hung": if a.code.contains("\"Buy\"") { 1 } else { 0 }, "still_here": true })
+        } else if a.code.contains("HeartbeatTime") {
+            serde_json::json!({ "heartbeat_ms": [16.0, 17.0, 40.0], "physics_ms": [2.0, 3.0],
+                "physics_fps": [60.0, 59.0], "memory_mb": 600.5, "categories": { "Script": 12.5 },
+                "instances": 12000, "moving": 3, "contacts": 10, "players": 1 })
+        } else if a.code.contains("RenderStepped") {
+            serde_json::json!({ "frame_ms": [16.6, 16.7, 17.0], "render_cpu_ms": [5.0],
+                "render_gpu_ms": [4.0], "drawcalls": 300, "triangles": 50000, "memory_mb": 900.0,
+                "instances": 13000 })
+        } else if a.code.contains("GetGuiInset") {
+            serde_json::json!({ "viewport": [1280, 720], "inset": 58, "items": [
+                { "p": "Shop.Frame.Buy", "c": "TextButton", "x": 100, "y": 300, "w": 30, "h": 30,
+                  "button": true, "text": "Buy", "fits": true },
+                { "p": "Hud.Title", "c": "TextLabel", "x": 1200, "y": 10, "w": 200, "h": 20,
+                  "text": "Welcome", "fits": false } ] })
         } else if a.code.contains("LookVector") {
             serde_json::json!({ "p": [1, 2, 3], "l": [0, 0, 0] })
         } else {

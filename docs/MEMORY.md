@@ -216,7 +216,7 @@ rovibe agent start --employee lea --game boat-race --task "…"
 
 ## In the window
 
-The **Memory** page (Ctrl+3): search with kind and game filters, the note with its links shown by label and
+The **Memory** page (Game group, Ctrl+2): search with kind and game filters, the note with its links shown by label and
 clickable, links and backlinks, a graph of the note's neighbourhood (click a node to open it), **Open in Obsidian**
 (`obsidian://open?vault=…&file=…`), open the file in your editor, open the vault folder, and **Map the code**
 (the module scan). The page re-reads the vault when it is shown, when the window gets the focus, and when files

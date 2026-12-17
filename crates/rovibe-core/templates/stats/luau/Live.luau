@@ -23,10 +23,11 @@ local MarketplaceService = game:GetService("MarketplaceService")
 local MemoryStoreService = game:GetService("MemoryStoreService")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local ScriptContext = game:GetService("ScriptContext")
 
 local Live = {}
 
-Live.VERSION = 4
+Live.VERSION = 5
 Live.NAME = "RoVibeLive" -- queue, sorted map and data store name (RoVibe reads these)
 Live.FLUSH_SECONDS = 10 -- a batch per server this often (also the heartbeat for players online)
 Live.IDLE_FLUSH_SECONDS = 60 -- an empty server only says it is alive this often
@@ -39,6 +40,7 @@ Live.CONSUMER_CHECK_SECONDS = 20
 Live.MAX_EVENTS_PER_ITEM = 150 -- keeps a queue item well under MemoryStore's 32 KB
 Live.MAX_BUFFERED = 20000 -- events or unsaved batches beyond this are dropped (and counted)
 Live.PLACES_EVERY = 60 -- the game's places go in one batch out of this many (and in the first one)
+Live.MAX_ERROR_KINDS = 40 -- distinct script errors kept per batch; more are counted together
 
 local inStudio = RunService:IsStudio()
 local server = if game.JobId ~= "" then game.JobId else "studio"
@@ -84,7 +86,8 @@ end
 -- One event: { kind, time, userId, ... }. Kinds: s (session start, with the place the player was
 -- teleported from when they came from another server of this game), e (session end, with its start),
 -- c (custom event), o (onboarding step), f (funnel step), $ (economy), p (progression), r (Robux
--- spent on a game pass or developer product), and from
+-- spent on a game pass or developer product), x (a script error on this server, with how many times it
+-- happened since the last batch), and from
 -- Feedback: fb (a player's feedback), fr (the rewards replies may give), fd (a reply delivered).
 local function push(event: Event)
 	if mode == "off" and not inStudio then
@@ -358,8 +361,48 @@ local function listPlaces()
 end
 
 -- Called once by LiveAuto.
+-- Script errors of this server, counted until the next batch: { message, script, first trace line, count }.
+local errors: { [string]: { any } } = {}
+local errorKinds = 0
+
+local function onError(message: string, trace: string, origin: Instance?)
+	local where = if origin then origin:GetFullName() else "?"
+	local short = string.sub(message, 1, 300)
+	local key = where .. "|" .. short
+	local known = errors[key]
+	if known then
+		known[4] += 1
+		return
+	end
+	if errorKinds >= Live.MAX_ERROR_KINDS then
+		key = "?|other errors"
+		known = errors[key]
+		if known then
+			known[4] += 1
+			return
+		end
+		short, where, trace = "other errors", "?", ""
+	end
+	errorKinds += 1
+	local line = string.match(trace or "", "^[^\n]*") or ""
+	errors[key] = { short, where, string.sub(line, 1, 200), 1 }
+end
+
+local function pushErrors()
+	if errorKinds == 0 then
+		return
+	end
+	local t = math.floor(now() * 10) / 10
+	for _, e in errors do
+		push({ "x", t, 0, e[1], e[2], e[3], e[4] })
+	end
+	errors = {}
+	errorKinds = 0
+end
+
 function Live.start()
 	checkConsumer()
+	ScriptContext.Error:Connect(onError)
 	if not inStudio then
 		task.spawn(listPlaces)
 	end
@@ -371,6 +414,7 @@ function Live.start()
 				lastCheck = os.clock()
 				checkConsumer()
 			end
+			pushErrors()
 			send(false)
 		end
 	end)
@@ -378,6 +422,7 @@ function Live.start()
 		for _, player in Players:GetPlayers() do
 			Live.left(player)
 		end
+		pushErrors()
 		send(true) -- saves the record at once
 	end)
 end

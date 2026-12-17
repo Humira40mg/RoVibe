@@ -673,6 +673,17 @@ fn session_briefing(ctx: &Ctx, input: &serde_json::Value, id: Option<i64>, agent
     {
         parts.push(d.trim_end().to_string());
     }
+    // The game map: what the code and the world hold, and the problems they show.
+    if let Some(m) = games::get(&ctx.db, &game).ok().and_then(|g| {
+        rovibe_core::gamemap::briefing(
+            &ctx.config,
+            &ctx.paths,
+            &g,
+            rovibe_core::gamemap::BRIEFING_CHARS,
+        )
+    }) {
+        parts.push(m.trim_end().to_string());
+    }
     if parts.is_empty() {
         return;
     }

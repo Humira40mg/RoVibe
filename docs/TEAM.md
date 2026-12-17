@@ -13,6 +13,20 @@ and never change it. *Learns on their own* off means the lessons they want to ad
 yes. Same thing on the command line: `rovibe team hire Lea --expect "…" --cli agy`. Rights (`--right studio`,
 `assets`, `publish`, `cloud`) are described in [MEMORY.md](MEMORY.md#employees).
 
+### Cloning an employee
+
+To hire someone who already knows the job, pick an employee in **Clone** in the recruit dialog (or press
+**Clone…** in a profile; `rovibe team hire Noe --from lea --expect "…"`). The form fills in with how they work:
+CLI, model, specialty, character, games and learning, all still editable. The new employee then starts with:
+
+- the lessons of their playbook (not those still waiting for your yes), marked `from lea`;
+- the lines of their memory index (`MEMORY.md`) and their `notes/`;
+- the books taken back from them in the library.
+
+What stays theirs: name, look, the sentence of what you expect (pre-filled, but yours to rewrite), reports,
+missions and archived sessions. Rights to publish and to touch the cloud are never copied: give them again if
+the clone needs them. `PROFIL.md` records `cloned_from`. From then on both learn on their own; nothing links them.
+
 ## Missions
 
 A mission is one piece of work, in `_equipe/<employee>/missions/<date>-<slug>/MISSION.md`. Each one runs in a fresh
@@ -30,6 +44,25 @@ Each mission also says what must pass before the employee may say it is done: "B
 dialog, `--check types,lint,build,playtest` on the command line (default `[checks] default`). A Claude Code
 employee cannot stop while its change has new errors or a proof is missing; what passed is written in
 `VERIFICATION.md` next to the mission ([`CHECKS.md`](CHECKS.md)).
+
+**Kind of mission** at the top of the dialog fills the mission for you: *New feature*, *Fix a bug*, *Interface*,
+*Performance*, *Stop cheaters*, *Review* (check someone else's work without changing it) or *Free*. Each kind writes
+a short template to complete (what, how a player meets it), a "Done when" line and the checks that fit: a bug fix
+starts with a scenario that shows the bug, an interface is checked with `studio_ui_check` and screenshots, a
+performance mission measures with `studio_perf` before and after, *Stop cheaters* runs `studio_fuzz_remotes`. A
+kind never overwrites what you typed.
+
+Each open mission shows what it cost so far: the time its sessions ran (start to last activity) and the tokens of
+their answers, read from Claude Code's transcripts (cache reads count for a tenth). The **Today** page adds them up
+per employee.
+
+## A tester
+
+Give an employee the specialty **Tester** (or QA, Testeur…) and they check the others' work instead of writing
+features: their briefing lists the team's latest finished missions on their games, with or without a
+`VERIFICATION.md`, and tells them to run `code_check`, play it with `studio_test` (writing a scenario when none
+covers it), look with `studio_views`, try what a player would do wrong, and report each problem with the steps,
+the file and line and who should fix it. Someone who checks their own work finds it good.
 
 ## The mission report
 

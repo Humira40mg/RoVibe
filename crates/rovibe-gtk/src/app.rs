@@ -17,6 +17,7 @@ use rovibe_core::{Ctx, games};
 use crate::assets_page::AssetsPage;
 use crate::blender_page::BlenderPage;
 use crate::dialogs::{self, Shared};
+use crate::health_page::HealthPage;
 use crate::library_page::{LibraryActions, LibraryPage};
 use crate::mcp_page::McpPage;
 use crate::memory_page::MemoryPage;
@@ -25,6 +26,7 @@ use crate::stats_page::StatsPage;
 use crate::studio_page::{StudioAction, StudioPage, run_rovibe};
 use crate::team_page::{TeamActions, TeamPage};
 use crate::terminals::Terminals;
+use crate::today_page::TodayPage;
 use rovibe_core::locks::Resource;
 
 enum SideRow {
@@ -82,6 +84,10 @@ pub struct App {
     stats: Rc<StatsPage>,
     mcp: Rc<McpPage>,
     blender: Rc<BlenderPage>,
+    _health: Rc<HealthPage>,
+    _today: Rc<TodayPage>,
+    /// The page last shown in each group, so a group tab goes back to it.
+    group_last: Rc<RefCell<[&'static str; 4]>>,
     /// Library state shown by the Assets page (count, last change), to reload it only when it changed.
     assets_sig: Cell<(i64, i64, i64)>,
     /// A refresh is already scheduled (debounce of database change events, or the minute tick).
@@ -96,28 +102,52 @@ pub struct App {
     _db_monitors: Vec<gio::FileMonitor>,
 }
 
-const PAGES: [(&str, &str, &str); 8] = [
+const PAGES: [(&str, &str, &str); 10] = [
     ("team", tr_noop!("Team"), "system-users-symbolic"),
+    ("today", tr_noop!("Today"), "x-office-calendar-symbolic"),
+    ("stats", tr_noop!("Stats"), "x-office-spreadsheet-symbolic"),
+    ("memory", tr_noop!("Memory"), "x-office-document-symbolic"),
     (
         "library",
         tr_noop!("Library"),
         "accessories-dictionary-symbolic",
     ),
     ("assets", tr_noop!("Assets"), "folder-pictures-symbolic"),
-    ("memory", tr_noop!("Memory"), "x-office-document-symbolic"),
-    ("stats", tr_noop!("Stats"), "x-office-spreadsheet-symbolic"),
+    (
+        "blender",
+        tr_noop!("Blender"),
+        "applications-graphics-symbolic",
+    ),
     (
         "studio",
         tr_noop!("Studio & locks"),
         "system-lock-screen-symbolic",
     ),
     ("mcp", tr_noop!("MCP Control"), "network-server-symbolic"),
+    ("health", tr_noop!("Health"), "emblem-ok-symbolic"),
+];
+
+/// The header shows four groups; the pages of the active group sit next to them.
+const GROUPS: [(&str, &str, &[&str]); 4] = [
+    ("office", tr_noop!("Office"), &["team", "today"]),
+    ("game", tr_noop!("Game"), &["stats", "memory"]),
     (
-        "blender",
-        tr_noop!("Blender"),
-        "applications-graphics-symbolic",
+        "resources",
+        tr_noop!("Resources"),
+        &["library", "assets", "blender"],
+    ),
+    (
+        "workshop",
+        tr_noop!("Workshop"),
+        &["studio", "mcp", "health"],
     ),
 ];
+
+fn group_of(page: &str) -> Option<usize> {
+    GROUPS
+        .iter()
+        .position(|(_, _, pages)| pages.contains(&page))
+}
 
 // French AZERTY keyboards type digits with Shift: register the unshifted symbols too.
 const AZERTY_DIGITS: [&str; 9] = [
@@ -342,31 +372,38 @@ impl App {
                 }
             }));
         }
-        for (i, (name, title, icon)) in PAGES.iter().enumerate() {
-            let _ = i;
-            let child: gtk::Widget = if *name == "studio" {
-                studio.root.clone()
-            } else if *name == "assets" {
-                assets.root.clone()
-            } else if *name == "memory" {
-                memory.root.clone()
-            } else if *name == "team" {
-                team.root.clone()
-            } else if *name == "library" {
-                library.root.clone()
-            } else if *name == "stats" {
-                stats.root.clone()
-            } else if *name == "blender" {
-                blender.root.clone()
-            } else {
-                mcp.root.clone()
+        let cell = app_cell.clone();
+        let health = HealthPage::new(
+            ctx.clone(),
+            Rc::new(move |m: &str| {
+                if let Some(app) = cell.borrow().upgrade() {
+                    app.toast(m);
+                }
+            }),
+        );
+        let today = TodayPage::new(ctx.clone());
+        for (name, title, icon) in PAGES.iter() {
+            let child: gtk::Widget = match *name {
+                "studio" => studio.root.clone(),
+                "assets" => assets.root.clone(),
+                "memory" => memory.root.clone(),
+                "team" => team.root.clone(),
+                "library" => library.root.clone(),
+                "stats" => stats.root.clone(),
+                "blender" => blender.root.clone(),
+                "health" => health.root.clone(),
+                "today" => today.root.clone(),
+                _ => mcp.root.clone(),
             };
             stack.add_titled_with_icon(&child, Some(name), rovibe_core::i18n::tr(title), icon);
         }
+        let group_last: Rc<RefCell<[&'static str; 4]>> =
+            Rc::new(RefCell::new(GROUPS.map(|(_, _, pages)| pages[0])));
         {
+            // Group tabs, then the pages of the active group as a smaller switcher.
             let mut first: Option<gtk::ToggleButton> = None;
-            let mut buttons = vec![];
-            for (name, title, _) in PAGES.iter() {
+            let mut group_buttons = vec![];
+            for (gi, (_, title, _)) in GROUPS.iter().enumerate() {
                 let b = gtk::ToggleButton::with_label(rovibe_core::i18n::tr(title));
                 b.add_css_class("rv-tab");
                 if let Some(f) = &first {
@@ -375,18 +412,72 @@ impl App {
                     first = Some(b.clone());
                 }
                 let st = stack.clone();
+                let last = group_last.clone();
                 b.connect_toggled(move |b| {
                     if b.is_active() {
-                        st.set_visible_child_name(name);
+                        let page = last.borrow()[gi];
+                        if group_of(st.visible_child_name().as_deref().unwrap_or("")) != Some(gi) {
+                            st.set_visible_child_name(page);
+                        }
                     }
                 });
                 tabs.append(&b);
-                buttons.push((*name, b));
+                group_buttons.push(b);
             }
+            let sub = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            sub.set_margin_start(10);
+            sub.set_valign(gtk::Align::Center);
+            tabs.append(&sub);
+            let mut sub_boxes = vec![];
+            let mut page_buttons = vec![];
+            for (_, _, pages) in GROUPS.iter() {
+                let seg = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                seg.add_css_class("rv-seg");
+                seg.add_css_class("rv-subtabs");
+                let mut first: Option<gtk::ToggleButton> = None;
+                for name in pages.iter() {
+                    let title = PAGES
+                        .iter()
+                        .find(|(n, _, _)| n == name)
+                        .map(|(_, t, _)| *t)
+                        .unwrap_or(name);
+                    let b = gtk::ToggleButton::with_label(rovibe_core::i18n::tr(title));
+                    if let Some(f) = &first {
+                        b.set_group(Some(f));
+                    } else {
+                        first = Some(b.clone());
+                    }
+                    let st = stack.clone();
+                    b.connect_toggled(move |b| {
+                        if b.is_active() {
+                            st.set_visible_child_name(name);
+                        }
+                    });
+                    seg.append(&b);
+                    page_buttons.push((*name, b));
+                }
+                seg.set_visible(false);
+                sub.append(&seg);
+                sub_boxes.push(seg);
+            }
+            let last = group_last.clone();
             let sync = move |st: &adw::ViewStack| {
                 let cur = st.visible_child_name();
-                for (n, b) in &buttons {
-                    if cur.as_deref() == Some(*n) && !b.is_active() {
+                let cur = cur.as_deref().unwrap_or("");
+                let Some(gi) = group_of(cur) else {
+                    return;
+                };
+                if let Some(p) = GROUPS[gi].2.iter().find(|p| **p == cur) {
+                    last.borrow_mut()[gi] = p;
+                }
+                if !group_buttons[gi].is_active() {
+                    group_buttons[gi].set_active(true);
+                }
+                for (i, seg) in sub_boxes.iter().enumerate() {
+                    seg.set_visible(i == gi);
+                }
+                for (n, b) in &page_buttons {
+                    if *n == cur && !b.is_active() {
                         b.set_active(true);
                     }
                 }
@@ -555,6 +646,9 @@ impl App {
             stats,
             mcp,
             blender,
+            _health: health,
+            _today: today,
+            group_last,
             assets_sig: Cell::new((-1, -1, -1)),
             refresh_pending: Cell::new(false),
             tick_pending: Cell::new(false),
@@ -615,6 +709,13 @@ impl App {
             a.discord_settings();
         }
         // Same, for screenshots: start on a page (agents, assets, stats, studio, mcp).
+        if let Ok(slug) = std::env::var("ROVIBE_MISSION_DIALOG") {
+            // After the team page has read the employees.
+            let team = a.team.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+                team.show_mission_dialog(&slug)
+            });
+        }
         if let Ok(p) = std::env::var("ROVIBE_PAGE") {
             if PAGES.iter().any(|(n, _, _)| *n == p) {
                 a.stack.set_visible_child_name(&p);
@@ -654,11 +755,29 @@ impl App {
                 });
             }
         }
+        // Screenshots: recruiting as a clone of an employee.
+        if let Ok(slug) = std::env::var("ROVIBE_TEAM_CLONE") {
+            let me = a.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
+                me.stack.set_visible_child_name("team");
+                me.team.clone_dialog(&slug);
+            });
+        }
         if let Ok(n) = std::env::var("ROVIBE_MEMORY_NOTE") {
             a.memory.open_note(&n);
         }
         a.stats.update_modules();
         crate::blender_page::autostart(&a.ctx);
+        // The bridge RoVibe's Studio plugin talks to (its "Ask your team" panel works while RoVibe runs).
+        {
+            let cfg = a.ctx.borrow().config.clone();
+            std::thread::spawn(move || {
+                let exe = crate::studio_page::rovibe_bin();
+                if let Err(e) = rovibe_core::studiobridge::ensure_running(&cfg, &exe) {
+                    eprintln!("rovibe: the Studio bridge did not start: {e:#}");
+                }
+            });
+        }
         // The Discord bot runs while the window is open (docs/DISCORD.md).
         crate::discord::start_if_enabled(&a.ctx);
         if let Ok(f) = std::env::var("ROVIBE_BLENDER_VIEW") {
@@ -1104,9 +1223,20 @@ impl App {
             }
         });
         app.add_action(&a);
-        for (i, (name, _, _)) in PAGES.iter().enumerate() {
+        let a = gio::SimpleAction::new("group", Some(glib::VariantTy::STRING));
+        let me = self.clone();
+        a.connect_activate(move |_, p| {
+            if let Some(name) = p.and_then(|v| v.get::<String>()) {
+                if let Some(gi) = GROUPS.iter().position(|(n, _, _)| *n == name) {
+                    let page = me.group_last.borrow()[gi];
+                    me.stack.set_visible_child_name(page);
+                }
+            }
+        });
+        app.add_action(&a);
+        for (i, (name, _, _)) in GROUPS.iter().enumerate() {
             app.set_accels_for_action(
-                &format!("app.page('{name}')"),
+                &format!("app.group('{name}')"),
                 &[
                     &format!("<Ctrl>{}", i + 1),
                     &format!("<Ctrl>{}", AZERTY_DIGITS[i]),
@@ -1361,11 +1491,21 @@ impl App {
             Command::new(tr!("Reset terminal zoom"), "Ctrl+0", "app.zoom-reset"),
             Command::new(tr!("Quit"), "Ctrl+Shift+Q", "app.quit"),
         ];
-        for (i, (name, title, _)) in PAGES.iter().enumerate() {
+        for (i, (name, title, _)) in GROUPS.iter().enumerate() {
             c.push(
                 Command::new(
                     tr!("Go to {title}", title = rovibe_core::i18n::tr(title)),
                     format!("Ctrl+{}", i + 1),
+                    "app.group",
+                )
+                .with_target(name.to_string()),
+            );
+        }
+        for (name, title, _) in PAGES.iter() {
+            c.push(
+                Command::new(
+                    tr!("Go to {title}", title = rovibe_core::i18n::tr(title)),
+                    "",
                     "app.page",
                 )
                 .with_target(name.to_string()),

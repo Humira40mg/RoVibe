@@ -142,7 +142,9 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
             "feedback_reply",
             "feedback_triage",
             "game_list",
+            "game_map",
             "game_show",
+            "live_errors",
             "live_summary",
             "lock_acquire",
             "lock_release",
@@ -153,11 +155,18 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
             "memory_related",
             "memory_search",
             "memory_write",
+            "place_lint",
             "publish_saved",
+            "roblox_api",
             "studio_errors",
+            "studio_fuzz_remotes",
+            "studio_multiplayer_test",
+            "studio_perf",
             "studio_switch",
             "studio_test",
-            "studio_views"
+            "studio_ui_check",
+            "studio_views",
+            "studio_world_diff"
         ]
     );
 

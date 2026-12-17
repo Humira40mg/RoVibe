@@ -33,6 +33,13 @@ lock), and code in `src/`.
 - Keep behaviour identical when restructuring: move code, then test in a scratch copy (`studio_switch` with
   `target: scratch`) before touching the real world.
 
+## Write less code
+
+Before writing anything, stop at the first rung that works: 1. does it need to exist? 2. does this game already do
+it (`game_map`, grep)? 3. does a Roblox service do it? 4. the Luau standard library? 5. a package in `Packages/`?
+6. one line? 7. otherwise the minimum, with no options nobody asked for. For features and bugs, follow the
+`roblox-method` skill (spec, small steps, scenario first, debugging).
+
 ## Checks
 
 You are not done until you have checked your work. Fix every problem you added; old ones are not yours.
@@ -48,6 +55,12 @@ You are not done until you have checked your work. Fix every problem you added; 
 - `studio_errors` lists what went wrong in Studio's Output since your last call, with the file and line here.
 - For anything visible, save a camera view once (`studio_views` action `save`) and `capture` after your change: you
   get the image and the previous one to compare.
+- After a change that adds parts, effects, loops or UI: `studio_perf` (what got heavier since the last measure).
+  After any UI change: `studio_ui_check` (text that doesn't fit, buttons too small or off the screen).
+- After adding or changing a remote: `studio_fuzz_remotes` (bad input from a cheater; every handler must hold).
+- What needs several players (spawns, teams, shared state): `studio_multiplayer_test`. Before changing the world
+  with `execute_luau`, `studio_world_diff` action `snapshot`; afterwards `diff`, to see you changed only that.
+- Once the game is live, `live_errors` lists the errors players hit, with the file and line here.
 - Your mission lists the checks it needs; do the ones it names.
 
 Never invent an API: check https://create.roblox.com/docs when unsure.

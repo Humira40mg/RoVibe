@@ -132,6 +132,45 @@ camera, or `position` and `look_at`); `remove` with `name`; `capture` (all views
 { "name": "studio_views", "arguments": { "action": "save", "name": "shop", "position": [10, 8, 20], "look_at": [0, 2, 0] } }
 ```
 
+### `studio_perf`
+
+`{ seconds?, sync_code? }`. Starts a play test and measures for `seconds` (default 20, 5 to 60) the server
+(heartbeat, physics steps, memory by kind, instances, moving parts, contacts, network) and for at most 10 s the
+player's client (frame time, render CPU and GPU, draw calls, triangles, memory), then stops. The answer lists the
+numbers, what is too heavy, and what got more than 20 % worse since the last measure of this game, kept in
+`captures/perf/` (`last.json` is the reference). Studio on a computer is faster than a phone: compare measures with
+each other. Needs the studio lock and an open session.
+
+### `studio_ui_check`
+
+`{ wait?, sync_code? }`. Starts a play test, waits `wait` seconds (default 2) after the player spawns, reads every
+visible element of the player's screen and reports, with each element's path: text that doesn't fit, elements
+partly off the screen, buttons smaller than 44 px (too small for a finger), buttons under Roblox's top bar when the
+screen ignores the inset, and buttons that cover each other. Returns a screenshot; everything is kept in
+`captures/ui/<date>-<game>/`. Needs the studio lock and an open session.
+
+### `studio_fuzz_remotes`
+
+`{ only?, sync_code? }`. In a play test, the player's client sends every `RemoteEvent` and `RemoteFunction` (or those
+whose path contains a word of `only`; at most 40) the input a cheater would: nothing, NaN, infinities, negative and
+huge numbers, a 60 kB string, deep tables, wrong types, instances. After each remote RoVibe reads the server's
+Output: the answer lists the remotes whose handler errors (with `file:line`) or whose `RemoteFunction` never
+answers, and the ones that held. Kept in `captures/fuzz/`. Needs the studio lock and an open session.
+
+### `studio_multiplayer_test`
+
+`{ players?, scenario? | code?, timeout?, sync_code? }`. Through RoVibe's Studio plugin
+([`STUDIO_PLUGIN.md`](STUDIO_PLUGIN.md)): a test with `players` Studio clients (2 by default, 1 to 8), the
+scenario running on the server once every player has a character. Returns passed or failed, how many joined, and
+the server's errors with `file:line`; counts as the `playtest` proof. Needs the studio lock, an open session and
+the plugin connected.
+
+### `studio_world_diff`
+
+`{ action, name? }`. Through the plugin: `snapshot` remembers the open place, `diff` lists the instances added,
+removed and changed since (position, size, look, physics, source, ui, text, value, attributes, tags), up to 300
+of each.
+
 ## Code checks
 
 ### `code_check`
@@ -143,6 +182,33 @@ Answers the errors and warnings with `file:line`, and which checks were skipped 
 
 ```json
 { "name": "code_check", "arguments": { "files": ["src/server/Shop.server.luau"], "checks": ["types", "lint"] } }
+```
+
+### `game_map`
+
+The game map, built from the Rojo project, the Luau code and the world file, without Studio or AI: scripts and what
+they require, remotes (who fires, who listens, whether the server checks the client's values), DataStore and
+MemoryStore names, tags and attributes (with the objects that carry them), and the problems this shows. Arguments:
+`game` (default: yours), `section` (`scripts`, `remotes`, `data`, `tags`, `attributes`, `problems`), `filter`.
+Without them: the one-page summary agents also get at the start of each session. See [`GAME_MAP.md`](GAME_MAP.md).
+
+### `place_lint`
+
+Checks the game's world file without Studio: unanchored parts that will fall, scripts where they never run, scripts
+living only in the world, empty asset ids, parts too large, too many shadow lights, streaming off on a big map.
+Argument: `game`. Needs no lock.
+
+### `roblox_api`
+
+Looks up Roblox's API dump: `query` is a class (`Humanoid`), a member (`Humanoid.MoveTo`), an enum
+(`Enum.Material.Wood`) or a member name alone. Answers the signature, deprecation (and the replacement when known),
+plugin-only security, enum items, or the close names when nothing matches.
+
+```json
+{ "name": "roblox_api", "arguments": { "query": "Humanoid:MoveTo" } }
+```
+```text
+Humanoid:MoveTo(location: Vector3, part: Instance = nil) -> nil (Function)
 ```
 
 ## Assets
@@ -283,6 +349,13 @@ Live stats of « Boat Race » (today since local midnight):
 - D1: 21.3 % (17/80) yesterday's new players back today; last full day 24.1 % (21/87)
 - Funnel Onboarding: Joined 87 (100 %) → FirstRace 61 (70 %) → FirstUpgrade 30 (34 %)
 ```
+
+### `live_errors`
+
+`{ game?, hours? }`. The errors players hit on the game's live servers over the last `hours` (default 24), grouped by
+message and script, counted, with `file:line` in the code folder when the map knows the script. Needs the Live
+module version 5 or later (it counts `ScriptContext.Error` on the server; client errors are not sent). Allowed
+without a prompt.
 
 ## Players' feedback
 

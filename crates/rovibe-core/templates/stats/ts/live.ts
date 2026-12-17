@@ -18,9 +18,10 @@ import {
 	MemoryStoreService,
 	Players,
 	RunService,
+	ScriptContext,
 } from "@rbxts/services";
 
-const VERSION = 4;
+const VERSION = 5;
 const NAME = "RoVibeLive"; // queue, sorted map and data store name (RoVibe reads these)
 const FLUSH_SECONDS = 10;
 const IDLE_FLUSH_SECONDS = 60;
@@ -67,7 +68,7 @@ function warnOnce(message: string) {
 
 const now = () => math.floor(DateTime.now().UnixTimestampMillis / 100) / 10;
 
-/** One event: [kind, time, userId, ...]. Kinds: s (with the place a teleported player came from), e (with its start), c, o, f, $, p, fb, fr, fd (see Live.luau). */
+/** One event: [kind, time, userId, ...]. Kinds: s (with the place a teleported player came from), e (with its start), c, o, f, $, p, x (a script error, counted), fb, fr, fd (see Live.luau). */
 function push(event: unknown[]) {
 	if (mode === "off" && !inStudio) return;
 	if (events.size() >= MAX_BUFFERED) {
@@ -259,8 +260,45 @@ function listPlaces() {
 	else warnOnce(`places of the game not listed: ${err}`);
 }
 
+/** Distinct script errors kept per batch; more are counted together. */
+const MAX_ERROR_KINDS = 40;
+/** Script errors of this server until the next batch: [message, script, first trace line, count]. */
+let errors = new Map<string, [string, string, string, number]>();
+
+function onError(message: string, trace: string, origin?: Instance) {
+	let where = origin ? origin.GetFullName() : "?";
+	let short = message.sub(1, 300);
+	let key = `${where}|${short}`;
+	const known = errors.get(key);
+	if (known) {
+		known[3] += 1;
+		return;
+	}
+	let line = (trace.match("^[^\n]*")[0] as string | undefined) ?? "";
+	if (errors.size() >= MAX_ERROR_KINDS) {
+		key = "?|other errors";
+		const other = errors.get(key);
+		if (other) {
+			other[3] += 1;
+			return;
+		}
+		short = "other errors";
+		where = "?";
+		line = "";
+	}
+	errors.set(key, [short, where, line.sub(1, 200), 1]);
+}
+
+function pushErrors() {
+	if (errors.size() === 0) return;
+	const t = now();
+	for (const [, e] of errors) push(["x", t, 0, e[0], e[1], e[2], e[3]]);
+	errors = new Map();
+}
+
 export function start() {
 	checkConsumer();
+	ScriptContext.Error.Connect(onError);
 	if (!inStudio) task.spawn(listPlaces);
 	task.spawn(() => {
 		let lastCheck = os.clock();
@@ -270,11 +308,13 @@ export function start() {
 				lastCheck = os.clock();
 				checkConsumer();
 			}
+			pushErrors();
 			send(false);
 		}
 	});
 	game.BindToClose(() => {
 		for (const player of Players.GetPlayers()) left(player);
+		pushErrors();
 		send(true);
 	});
 }

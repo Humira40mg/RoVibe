@@ -22,7 +22,7 @@ the place from `rojo sourcemap`, so `game.ReplicatedStorage.Shared.Util` is know
 imposes a style. A missing program is skipped and named in the report.
 
 ```sh
-rovibe check setup                 # which tools are found, and how to install the missing ones
+rovibe check setup                 # which tools are found, how to install the missing ones, Roblox API types (works anywhere)
 rovibe check setup --game boat-race   # also adds a selene.toml (std = "roblox") to the game's code folder
 rovibe check --game boat-race      # check the whole project: exit 1 on errors
 rovibe check src/shared/Util.luau --only types,lint
@@ -80,6 +80,19 @@ These MCP tools need the studio lock and an open session (`studio_switch`); see
 - `studio_views` keeps named camera views per game (`captures/views.json`): save the current camera or a
   position, then capture all views at once into `captures/views/<date>/`, with the previous capture of each view
   to compare before and after.
+
+- `studio_perf` plays for a few seconds and measures the server and the client (heartbeat, physics, memory,
+  frame time, draw calls, triangles), then says what is too heavy and what got worse than the last measure
+  (`captures/perf/`).
+- `studio_ui_check` plays, reads the player's screen and finds text that doesn't fit, elements off the screen,
+  buttons too small for a finger or under Roblox's top bar, and buttons covering each other (`captures/ui/`).
+
+- `studio_fuzz_remotes` sends every remote the input a cheater would and lists the handlers that break.
+- With RoVibe's Studio plugin, `studio_multiplayer_test` plays with 2 to 8 players and `studio_world_diff` says
+  what changed in the world ([`STUDIO_PLUGIN.md`](STUDIO_PLUGIN.md)).
+
+Once the game is live, `live_errors` lists the errors players hit on its servers, with the file and line
+([LIVE.md](LIVE.md#errors)).
 
 ```lua
 -- tests/buy.scenario.luau: runs on the server while the game plays

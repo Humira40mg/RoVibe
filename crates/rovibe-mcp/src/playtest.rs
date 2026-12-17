@@ -105,7 +105,7 @@ fn walk_strings(v: &Value, f: &mut dyn FnMut(&str)) {
 }
 
 /// Runs wrapped Luau and returns its value (a Luau error is an `Err`).
-async fn eval(
+pub(crate) async fn eval(
     m: &StudioMcp,
     studio_id: &str,
     datamodel: &str,
@@ -130,17 +130,17 @@ async fn eval(
 // ---------------------------------------------------------------------------------------------
 // The caller's place
 
-struct Session {
-    game: Game,
-    kind: String,
-    studio_id: String,
-    root: Option<PathBuf>,
-    captures: PathBuf,
-    mcp: PathBuf,
+pub(crate) struct Session {
+    pub game: Game,
+    pub kind: String,
+    pub studio_id: String,
+    pub root: Option<PathBuf>,
+    pub captures: PathBuf,
+    pub mcp: PathBuf,
 }
 
 /// The place this agent opened (`studio_switch`), while it holds the studio lock.
-fn own_session(ctx: &Mutex<Ctx>) -> anyhow::Result<Session> {
+pub(crate) fn own_session(ctx: &Mutex<Ctx>) -> anyhow::Result<Session> {
     let c = lock_ctx(ctx)?;
     let me = ProcId::current();
     if locks::held(&c.db, Resource::Studio, me)?.is_none() {
@@ -172,7 +172,10 @@ fn own_session(ctx: &Mutex<Ctx>) -> anyhow::Result<Session> {
 }
 
 /// The project's scripts and their files, from a fresh `rojo sourcemap`.
-fn project_scripts(ctx: &Mutex<Ctx>, root: &Path) -> anyhow::Result<Vec<checks::ScriptItem>> {
+pub(crate) fn project_scripts(
+    ctx: &Mutex<Ctx>,
+    root: &Path,
+) -> anyhow::Result<Vec<checks::ScriptItem>> {
     let (cfg, paths) = {
         let c = lock_ctx(ctx)?;
         (c.config.clone(), c.paths.clone())
@@ -199,7 +202,7 @@ end
 return out"#;
 
 #[derive(Debug, Clone, Deserialize)]
-struct LogEntry {
+pub(crate) struct LogEntry {
     m: String,
     t: String,
     #[serde(default)]
@@ -303,6 +306,30 @@ async fn logs_of(m: &StudioMcp, studio_id: &str, datamodel: &str) -> anyhow::Res
         return Ok(vec![]);
     }
     Ok(serde_json::from_value(v)?)
+}
+
+/// The server's recent errors and warnings, each with a key (time, text) to tell new lines from old.
+pub(crate) async fn server_log(
+    m: &StudioMcp,
+    studio_id: &str,
+) -> anyhow::Result<Vec<(String, String, LogEntry)>> {
+    Ok(logs_of(m, studio_id, "Server")
+        .await?
+        .into_iter()
+        .map(|e| (format!("{}", e.ts), e.m.clone(), e))
+        .collect())
+}
+
+/// Server Output lines as problems (file:line when the script is the code folder's).
+pub(crate) fn server_problems(
+    entries: &[LogEntry],
+    files: &BTreeMap<String, String>,
+) -> Vec<StudioProblem> {
+    let e: Vec<(String, LogEntry)> = entries
+        .iter()
+        .map(|e| ("server".to_string(), e.clone()))
+        .collect();
+    problems(&e, files)
 }
 
 /// Last Output time already reported per place and data model (`studio_errors` without `all`).
@@ -413,7 +440,7 @@ pub struct Synced {
 }
 
 /// Puts each script's file into the open place (changed ones only; nothing is deleted).
-async fn sync_code(
+pub(crate) async fn sync_code(
     m: &StudioMcp,
     studio_id: &str,
     root: &Path,
@@ -468,7 +495,7 @@ pub struct TestArgs {
 
 /// The scenario's Luau: a file or inline code. A scenario runs on the server during the play test and
 /// may `return { ok = false, message = "…" }` (or `false`, or a message); an error fails it.
-fn scenario_code(s: &Session, a: &TestArgs) -> anyhow::Result<Option<(String, String)>> {
+pub(crate) fn scenario_code(s: &Session, a: &TestArgs) -> anyhow::Result<Option<(String, String)>> {
     if let Some(c) = &a.code {
         return Ok(Some(("inline".into(), c.clone())));
     }
@@ -529,12 +556,46 @@ pub struct TestReport {
     pub seconds: u64,
 }
 
-fn image_ext(mime: &str) -> &'static str {
+pub(crate) fn image_ext(mime: &str) -> &'static str {
     match mime {
         "image/jpeg" => "jpg",
         "image/webp" => "webp",
         _ => "png",
     }
+}
+
+/// Starts a play test (stopping one left running) and waits until the game's server runs and its scripts
+/// had two seconds to start.
+pub(crate) async fn start_play(m: &StudioMcp, studio_id: &str) -> anyhow::Result<()> {
+    if m.play(studio_id, true).await.is_err() {
+        let _ = m.play(studio_id, false).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        m.play(studio_id, true).await?;
+    }
+    let started = std::time::Instant::now();
+    loop {
+        let ready = eval(
+            m,
+            studio_id,
+            "Server",
+            "return game:GetService(\"RunService\"):IsRunning()",
+            Duration::from_secs(10),
+        )
+        .await;
+        if matches!(ready, Ok(Value::Bool(true))) {
+            break;
+        }
+        if started.elapsed() > PLAY_START {
+            bail!(
+                "the play test did not start within {} s",
+                PLAY_START.as_secs()
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(700)).await;
+    }
+    // Let the game's scripts start.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    Ok(())
 }
 
 pub async fn studio_test(
@@ -562,36 +623,9 @@ pub async fn studio_test(
         None
     };
 
-    // Start (a play test left running is stopped first).
-    if m.play(&s.studio_id, true).await.is_err() {
-        let _ = m.play(&s.studio_id, false).await;
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        m.play(&s.studio_id, true).await?;
-    }
     let started = std::time::Instant::now();
     let run = async {
-        loop {
-            let ready = eval(
-                &m,
-                &s.studio_id,
-                "Server",
-                "return game:GetService(\"RunService\"):IsRunning()",
-                Duration::from_secs(10),
-            )
-            .await;
-            if matches!(ready, Ok(Value::Bool(true))) {
-                break;
-            }
-            if started.elapsed() > PLAY_START {
-                bail!(
-                    "the play test did not start within {} s",
-                    PLAY_START.as_secs()
-                );
-            }
-            tokio::time::sleep(Duration::from_millis(700)).await;
-        }
-        // Let the game's scripts start.
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        start_play(&m, &s.studio_id).await?;
         let outcome = match &scenario {
             Some((_, code)) => {
                 let body = SCENARIO_WRAP.replace("__CODE", code);

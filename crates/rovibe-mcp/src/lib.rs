@@ -7,10 +7,13 @@
 //! Every tool here is reachable by an agent. Nothing in this crate may publish a place to players
 //! (plan §8): `publish_saved` uploads versions players never see (`rovibe_core::places::Saved`).
 
+pub mod fuzz;
 pub mod gateway;
 pub mod ops;
 pub mod orchestrator;
 pub mod playtest;
+pub mod plugin_tools;
+pub mod studio_checks;
 pub mod studio_client;
 
 use std::sync::{Arc, Mutex};
@@ -131,6 +134,29 @@ pub struct CodeCheckArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct GameMapArgs {
+    /// The game (slug, id or name; default: yours).
+    pub game: Option<String>,
+    /// One section: scripts, remotes, data, tags, attributes, problems. Default: the one-page summary.
+    pub section: Option<String>,
+    /// Only entries whose name or file contains this (a remote, a module, a tag…).
+    pub filter: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PlaceLintArgs {
+    /// The game (slug, id or name; default: yours).
+    pub game: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RobloxApiArgs {
+    /// A class (`Humanoid`), a member (`Humanoid.MoveTo`, `Humanoid:MoveTo`), an enum (`Enum.Material`,
+    /// `Enum.Material.Wood`) or a member name alone (`GetTagged`).
+    pub query: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct StudioErrorsArgs {
     /// Everything in the Output, not only what came since your last call.
     pub all: Option<bool>,
@@ -164,6 +190,53 @@ pub struct StudioViewsArgs {
     pub position: Option<[f64; 3]>,
     /// Point the camera looks at [x, y, z].
     pub look_at: Option<[f64; 3]>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StudioPerfArgs {
+    /// How long to measure, in seconds (default 20, 5 to 60).
+    pub seconds: Option<u64>,
+    /// Put the code folder's scripts into the open place first (default true; never in the cloud place).
+    pub sync_code: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StudioUiCheckArgs {
+    /// Seconds to wait after the player spawns, for menus that open late (default 2, max 30).
+    pub wait: Option<u64>,
+    /// Put the code folder's scripts into the open place first (default true; never in the cloud place).
+    pub sync_code: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StudioFuzzArgs {
+    /// Only remotes whose path contains one of these words (default: all, at most 40).
+    pub only: Option<Vec<String>>,
+    /// Put the code folder's scripts into the open place first (default true; never in the cloud place).
+    pub sync_code: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StudioMultiplayerArgs {
+    /// Players (Studio clients), 1 to 8 (default 2).
+    pub players: Option<u32>,
+    /// A scenario file of the code folder's tests/ (e.g. "spawns" for tests/spawns.scenario.luau).
+    pub scenario: Option<String>,
+    /// Or inline scenario code. Runs on the server once every player has a character; fails by raising
+    /// an error or returning { ok = false, message = "…" }.
+    pub code: Option<String>,
+    /// Seconds before the test is ended as failed (default 60, max 600).
+    pub timeout: Option<u64>,
+    /// Put the code folder's scripts into the open place first (default true; never in the cloud place).
+    pub sync_code: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StudioWorldDiffArgs {
+    /// snapshot (remember the world now) or diff (what changed since the snapshot).
+    pub action: String,
+    /// Snapshot name (default: the game's slug).
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -424,6 +497,14 @@ pub struct CloudIconArgs {
     pub file: Option<String>,
     /// Or an image asset id already on Roblox.
     pub asset: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LiveErrorsArgs {
+    /// Game slug; defaults to the game you were started for.
+    pub game: Option<String>,
+    /// The last N hours (default 24, at most 720).
+    pub hours: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -998,6 +1079,96 @@ Run it after a change instead of guessing; RoVibe's own checks only block on pro
     }
 
     #[tool(
+        description = "The game map, built from the code and the world without Studio: scripts and what they require \
+(the real file behind each path), RemoteEvents/RemoteFunctions with who fires them and who listens (and whether the server \
+checks what the client sends), DataStore/MemoryStore names, tags and attributes with the objects that carry them, and the \
+problems this shows (a tag read but set nowhere, a remote nobody hears, a handler trusting the client). Read it before \
+changing code you did not write. Default: a one-page summary; `section` and `filter` for details."
+    )]
+    async fn game_map(&self, Parameters(a): Parameters<GameMapArgs>) -> Result<String, String> {
+        if let Some(s) = &a.section {
+            if ![
+                "scripts",
+                "remotes",
+                "data",
+                "tags",
+                "attributes",
+                "problems",
+            ]
+            .contains(&s.as_str())
+            {
+                return Err(format!(
+                    "unknown section « {s} »: scripts, remotes, data, tags, attributes, problems"
+                ));
+            }
+        }
+        let (cfg, paths, g) = {
+            let ctx = self
+                .ctx
+                .lock()
+                .map_err(|_| "internal lock poisoned".to_string())?;
+            let key = a
+                .game
+                .clone()
+                .or_else(own_game)
+                .ok_or_else(|| "which game? (game)".to_string())?;
+            let g = games::get(&ctx.db, &key).map_err(err)?;
+            (ctx.config.clone(), ctx.paths.clone(), g)
+        };
+        let m = blocking(move || rovibe_core::gamemap::get(&cfg, &paths, &g)).await?;
+        Ok(if a.section.is_none() && a.filter.is_none() {
+            m.summary(usize::MAX)
+        } else {
+            m.text(a.section.as_deref(), a.filter.as_deref())
+        })
+    }
+
+    #[tool(
+        description = "Check the game's world file (world.rbxl) without Studio, in a second: unanchored parts that will fall, \
+LocalScripts or Scripts where they never run, scripts living only in the world, empty mesh/image/sound ids, parts too large, \
+too many shadow lights, streaming off on a big map. Needs no lock (it reads the saved world, not what Studio has open)."
+    )]
+    async fn place_lint(&self, Parameters(a): Parameters<PlaceLintArgs>) -> Result<String, String> {
+        let world = {
+            let ctx = self
+                .ctx
+                .lock()
+                .map_err(|_| "internal lock poisoned".to_string())?;
+            let key = a
+                .game
+                .clone()
+                .or_else(own_game)
+                .ok_or_else(|| "which game? (game)".to_string())?;
+            let g = games::get(&ctx.db, &key).map_err(err)?;
+            games::world_file(&ctx.config, &g)
+                .filter(|w| w.is_file())
+                .ok_or_else(|| "this game has no world file yet".to_string())?
+        };
+        let r = blocking(move || rovibe_core::placelint::lint(&world)).await?;
+        Ok(r.text())
+    }
+
+    #[tool(
+        description = "Look up the Roblox engine API (Roblox's own API dump, refreshed weekly): does this class have this \
+member, its parameters and return type, deprecated or not (and what replaces it), plugin-only or usable by game scripts, \
+enum items. Use it whenever you are not sure an API exists: never invent one."
+    )]
+    async fn roblox_api(&self, Parameters(a): Parameters<RobloxApiArgs>) -> Result<String, String> {
+        let paths = {
+            let ctx = self
+                .ctx
+                .lock()
+                .map_err(|_| "internal lock poisoned".to_string())?;
+            ctx.paths.clone()
+        };
+        blocking(move || {
+            let api = rovibe_core::robloxapi::load(&rovibe_core::robloxapi::ensure(&paths)?)?;
+            Ok(rovibe_core::robloxapi::lookup(&api, &a.query))
+        })
+        .await
+    }
+
+    #[tool(
         description = "Errors and warnings of Roblox Studio's Output for the place you opened (studio_switch), deduplicated, \
 each with its file and line in the code folder when it comes from a script there. During a play test: the server's and \
 the client's. By default only what came since your last call (all: true for everything). Needs the studio lock."
@@ -1081,6 +1252,112 @@ after your last change. Needs the studio lock and your place open (studio_switch
             serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?,
             &images,
         ))
+    }
+
+    #[tool(
+        description = "Measure how heavy your game is while it plays: starts a play test, samples the server (heartbeat, \
+physics, memory by kind, instance count) and the player's client (frame time, draw calls, triangles), stops, and compares \
+with the previous measure of this place. Returns the numbers and what is too slow or got more than 20% worse. Run it \
+before and after a change that adds parts, effects, loops or UI. Needs the studio lock and your place open (studio_switch)."
+    )]
+    async fn studio_perf(
+        &self,
+        Parameters(a): Parameters<StudioPerfArgs>,
+    ) -> Result<String, String> {
+        studio_checks::studio_perf(
+            &self.ctx,
+            studio_checks::PerfArgs {
+                seconds: a.seconds,
+                sync_code: a.sync_code,
+            },
+        )
+        .await
+        .map_err(err)
+    }
+
+    #[tool(
+        description = "A play test with several players (2 to 8 Studio clients), through RoVibe's Studio plugin: runs \
+your scenario on the server once every player has a character, and returns passed or failed with the server's errors \
+(file:line). Use it for what one player cannot show: spawns, teams, matchmaking, shared state, replication, \
+leaderboards. Counts as the play test proof. Needs the studio lock, your place open (studio_switch) and the plugin \
+connected (the user installs it with `rovibe studio plugin install`)."
+    )]
+    async fn studio_multiplayer_test(
+        &self,
+        Parameters(a): Parameters<StudioMultiplayerArgs>,
+    ) -> Result<String, String> {
+        plugin_tools::studio_multiplayer_test(
+            &self.ctx,
+            plugin_tools::MultiArgs {
+                players: a.players.unwrap_or(2),
+                scenario: a.scenario,
+                code: a.code,
+                timeout: a.timeout,
+                sync_code: a.sync_code,
+            },
+        )
+        .await
+        .map_err(err)
+    }
+
+    #[tool(
+        description = "What changed in the world (the open place in Studio), through RoVibe's Studio plugin: action \
+snapshot before you change the world (with execute_luau or anything else), action diff after: instances added, \
+removed, and changed (position, size, look, physics, source, ui, text, value, attributes, tags). Use it to check you \
+changed only what you meant to, and to describe your world changes in your report. Needs the studio lock, your \
+place open (studio_switch) and the plugin connected."
+    )]
+    async fn studio_world_diff(
+        &self,
+        Parameters(a): Parameters<StudioWorldDiffArgs>,
+    ) -> Result<String, String> {
+        plugin_tools::studio_world_diff(&self.ctx, &a.action, a.name)
+            .await
+            .map_err(err)
+    }
+
+    #[tool(
+        description = "Attack your own remotes like a cheater would, in a play test: the player's client sends every \
+RemoteEvent and RemoteFunction bad input (nothing, NaN, infinities, negative numbers, a 60 kB string, deep tables, wrong \
+types, instances), one remote at a time, and RoVibe reads the server's errors after each. Returns the remotes whose \
+handler errors (with file:line) or never answers. Run it after adding or changing a remote. Never touches a live game. \
+Needs the studio lock and your place open (studio_switch)."
+    )]
+    async fn studio_fuzz_remotes(
+        &self,
+        Parameters(a): Parameters<StudioFuzzArgs>,
+    ) -> Result<String, String> {
+        fuzz::studio_fuzz_remotes(
+            &self.ctx,
+            fuzz::FuzzArgs {
+                only: a.only.unwrap_or_default(),
+                sync_code: a.sync_code,
+            },
+        )
+        .await
+        .map_err(err)
+    }
+
+    #[tool(
+        description = "Check the player's screen: starts a play test, reads every visible UI element and finds text \
+that doesn't fit, elements off the screen, buttons too small for a phone (under 44 px), buttons under Roblox's top bar, \
+and buttons that cover each other. Returns the problems with each element's path, plus screenshots. Run it after any \
+UI change. Needs the studio lock and your place open (studio_switch)."
+    )]
+    async fn studio_ui_check(
+        &self,
+        Parameters(a): Parameters<StudioUiCheckArgs>,
+    ) -> Result<rmcp::model::CallToolResult, String> {
+        let (text, images) = studio_checks::studio_ui_check(
+            &self.ctx,
+            studio_checks::UiArgs {
+                wait: a.wait,
+                sync_code: a.sync_code,
+            },
+        )
+        .await
+        .map_err(err)?;
+        Ok(with_images(text, &images))
     }
 
     #[tool(
@@ -2203,6 +2480,84 @@ effect; it needs the game's Live module (rovibe-stats skill)."
             None => rovibe_core::live::summary(&ctx.db, g.id, &g.name, now()),
         }
         .map_err(err)
+    }
+
+    #[tool(
+        description = "Script errors on the game's real servers, counted by its Live module (version 5 and later) \
+and read with the live stats: most frequent first, with how many times, since when, and the file and line in the code \
+folder when the map knows the script. Fix what players really hit, most frequent first; then check the count goes down."
+    )]
+    fn live_errors(&self, Parameters(a): Parameters<LiveErrorsArgs>) -> Result<String, String> {
+        let ctx = self
+            .ctx
+            .lock()
+            .map_err(|_| "internal lock poisoned".to_string())?;
+        let game = a
+            .game
+            .or_else(own_game)
+            .ok_or("give a game (slug): this session was not started for one")?;
+        let g = games::get(&ctx.db, &game).map_err(err)?;
+        let t = now();
+        let stale = rovibe_core::live::poll_state(&ctx.db, g.id)
+            .map_err(err)?
+            .is_none_or(|p| t - p.polled_at > 30);
+        if stale && g.universe_id.is_some() {
+            let _ =
+                rovibe_core::live::poll_games(&ctx.db, &ctx.paths, std::slice::from_ref(&g), false);
+        }
+        let hours = a.hours.unwrap_or(24).clamp(1, 720);
+        let since = (t - hours as i64 * 3600) as f64;
+        let list = rovibe_core::live::errors(&ctx.db, g.id, since, 30).map_err(err)?;
+        // Script names back to files, through the game map.
+        let files: std::collections::BTreeMap<String, String> =
+            rovibe_core::gamemap::get(&ctx.config, &ctx.paths, &g)
+                .map(|m| m.scripts.into_iter().map(|s| (s.path, s.file)).collect())
+                .unwrap_or_default();
+        let version: Option<i64> = ctx
+            .db
+            .query_row(
+                "SELECT MAX(module_version) FROM live_server WHERE game_id = ?1",
+                [g.id],
+                |r| r.get(0),
+            )
+            .unwrap_or(None);
+        if list.is_empty() {
+            return Ok(match version {
+                Some(v) if v >= 5 => format!(
+                    "No script error on {}'s servers in the last {hours} h.",
+                    g.name
+                ),
+                Some(v) => format!(
+                    "No error data: the servers run Live module version {v}; version 5 counts errors (RoVibe \
+                     updates it in the code, then publish)."
+                ),
+                None => {
+                    "No live data for this game yet (Live module not installed, or never read)."
+                        .into()
+                }
+            });
+        }
+        let mut out = format!("Script errors on {}'s servers, last {hours} h:\n", g.name);
+        for e in &list {
+            let place = rovibe_core::checks::locate(&e.message, &files)
+                .or_else(|| {
+                    e.trace
+                        .as_deref()
+                        .and_then(|t| rovibe_core::checks::locate(&format!("{t}:"), &files))
+                })
+                .map(|(f, l)| format!("{f}:{l}"))
+                .or_else(|| files.get(&e.script).cloned())
+                .unwrap_or_else(|| e.script.clone());
+            out.push_str(&format!(
+                "- {}× {} — {} (in {} batch(es), last {} min ago)\n",
+                e.count,
+                e.message,
+                place,
+                e.batches,
+                ((t as f64 - e.last_t) / 60.0).max(0.0).round()
+            ));
+        }
+        Ok(out)
     }
 
     #[tool(

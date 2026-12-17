@@ -26,6 +26,54 @@ async fn call(
     (r.is_error != Some(true), text, images)
 }
 
+/// A stand-in for the Studio plugin: polls the bridge and answers its jobs.
+fn fake_plugin(port: u16) {
+    use std::io::{Read, Write};
+    let http = |req: String| -> Option<serde_json::Value> {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+        s.write_all(req.as_bytes()).ok()?;
+        let mut out = String::new();
+        s.read_to_string(&mut out).ok()?;
+        serde_json::from_str(out.split("\r\n\r\n").nth(1)?).ok()
+    };
+    loop {
+        let Some(r) = http(format!(
+            "GET /poll?v=1&placeId=0&place=Boat HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+        )) else {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            continue;
+        };
+        let job = &r["job"];
+        if job.is_null() {
+            continue;
+        }
+        let answer = match job["kind"].as_str() {
+            Some("snapshot") => serde_json::json!({ "ok": true, "count": 12 }),
+            Some("diff") => serde_json::json!({ "ok": true, "count": 13, "added_count": 1,
+                "removed_count": 0, "changed_count": 1, "added": ["Workspace.Lamp (Part)"],
+                "removed": [], "changed": [{ "path": "Workspace.Door", "what": ["position"] }] }),
+            Some("multiplayer") => {
+                assert!(
+                    job["args"]["source"]
+                        .as_str()
+                        .unwrap()
+                        .contains("ok = true")
+                );
+                serde_json::json!({ "ok": true, "value": serde_json::json!({
+                    "ok": true, "message": "spawns apart", "players": 3,
+                    "errors": ["ServerScriptService.Server.Shop:1: attempt to index nil"] }).to_string() })
+            }
+            _ => serde_json::json!({ "ok": false, "error": "unknown" }),
+        };
+        let body = answer.to_string();
+        http(format!(
+            "POST /result/{} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{body}",
+            job["id"].as_str().unwrap(),
+            body.len()
+        ));
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn play_test_errors_and_views() -> anyhow::Result<()> {
     // SAFETY: single-threaded test binary; nothing else reads the environment yet.
@@ -52,6 +100,10 @@ async fn play_test_errors_and_views() -> anyhow::Result<()> {
     ctx.config.studio.process_match = "no-such-studio-process-for-tests".into();
     ctx.config.studio.open_timeout_s = 20;
     ctx.config.sync.inject_code = false;
+    // RoVibe's Studio plugin talks to a bridge on a free port (started below, with a fake plugin).
+    ctx.config.studio.bridge_port = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
     let g = games::add(
         &ctx.db,
         &ctx.config,
@@ -93,6 +145,15 @@ async fn play_test_errors_and_views() -> anyhow::Result<()> {
     unsafe { std::env::set_var("ROVIBE_AGENT_ID", agent_id.to_string()) };
     // SAFETY: as above.
     unsafe { std::env::set_var("FAKE_STUDIO_DIR", &fake) };
+
+    {
+        let (cfg, p) = (ctx.config.clone(), paths.clone());
+        std::thread::spawn(move || {
+            rovibe_core::studiobridge::serve(&cfg, &p, std::path::Path::new("rovibe"))
+        });
+        let port = ctx.config.studio.bridge_port;
+        std::thread::spawn(move || fake_plugin(port));
+    }
 
     let (srv_io, cli_io) = tokio::io::duplex(1 << 16);
     tokio::spawn(async move {
@@ -235,5 +296,113 @@ async fn play_test_errors_and_views() -> anyhow::Result<()> {
     )
     .await;
     assert!(ok);
+
+    // Performance: numbers and a saved measure; the second run compares with the first.
+    let (ok, t, _) = call(
+        &client,
+        "studio_perf",
+        serde_json::json!({ "seconds": 5, "sync_code": false }),
+    )
+    .await;
+    assert!(ok, "{t}");
+    assert!(t.contains("Server memory: Script 12.5 MB"), "{t}");
+    assert!(captures.join("perf").join("last.json").is_file());
+    // Pretend the place had fewer instances last time.
+    let last = captures.join("perf").join("last.json");
+    let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&last)?)?;
+    v["server_instances"] = 5000.into();
+    std::fs::write(&last, v.to_string())?;
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let (ok, t, _) = call(
+        &client,
+        "studio_perf",
+        serde_json::json!({ "seconds": 5, "sync_code": false }),
+    )
+    .await;
+    assert!(ok && t.contains("server instances: 12000 (was 5000"), "{t}");
+    assert!(
+        !fake.join("playing").exists(),
+        "the play test was not stopped"
+    );
+
+    // Interface: the small button and the text that doesn't fit, with a screenshot.
+    let (ok, t, images) = call(
+        &client,
+        "studio_ui_check",
+        serde_json::json!({ "wait": 0, "sync_code": false }),
+    )
+    .await;
+    assert!(ok, "{t}");
+    assert_eq!(images, 1);
+    assert!(t.contains("Shop.Frame.Buy"), "{t}");
+    assert!(t.contains("Hud.Title"), "{t}");
+    assert!(captures.join("ui").is_dir());
+
+    // Remote fuzzing: Buy breaks (a new server error, a call that never answers), Ping holds.
+    std::fs::write(fake.join("logs_Server.json"), "[]")?;
+    std::fs::write(
+        fake.join("fuzz_errors.json"),
+        r#"[{"m":"ServerScriptService.Server.Shop:1: attempt to compare number and nil","t":"MessageError","ts":50}]"#,
+    )?;
+    let (ok, t, _) = call(
+        &client,
+        "studio_fuzz_remotes",
+        serde_json::json!({ "sync_code": false }),
+    )
+    .await;
+    assert!(ok, "{t}");
+    assert!(
+        t.starts_with("2 remote(s) tried with bad input: 1 let it through badly."),
+        "{t}"
+    );
+    assert!(
+        t.contains("ReplicatedStorage.Remotes.Buy (RemoteFunction)"),
+        "{t}"
+    );
+    assert!(t.contains("attempt to compare number and nil"), "{t}");
+    assert!(t.contains("1 call(s) never answered"), "{t}");
+    assert!(t.contains("Held: ReplicatedStorage.Remotes.Ping."), "{t}");
+    assert!(!fake.join("playing").exists());
+
+    // Through the plugin: world differences and a multiplayer test.
+    let (ok, t, _) = call(
+        &client,
+        "studio_world_diff",
+        serde_json::json!({ "action": "snapshot" }),
+    )
+    .await;
+    assert!(ok && t.contains("12 instances"), "{t}");
+    let (ok, t, _) = call(
+        &client,
+        "studio_world_diff",
+        serde_json::json!({ "action": "diff" }),
+    )
+    .await;
+    assert!(ok, "{t}");
+    assert!(t.contains("1 added, 0 removed, 1 changed"), "{t}");
+    assert!(t.contains("~ Workspace.Door (position)"), "{t}");
+    let (ok, t, _) = call(
+        &client,
+        "studio_multiplayer_test",
+        serde_json::json!({ "players": 3, "scenario": "buy", "sync_code": false }),
+    )
+    .await;
+    assert!(ok, "{t}");
+    assert!(
+        t.starts_with(
+            "FAILED — 3 players asked, 3 joined, scenario tests/buy.scenario.luau: spawns apart"
+        ),
+        "{t}"
+    );
+    if has_rojo {
+        assert!(t.contains("src/server/Shop.server.luau:1"), "{t}");
+    }
+    let st = checks::load_state(&paths, agent_id);
+    assert!(
+        st.last_test
+            .as_ref()
+            .is_some_and(|p| !p.ok && p.summary.contains("3 players")),
+        "{st:?}"
+    );
     Ok(())
 }

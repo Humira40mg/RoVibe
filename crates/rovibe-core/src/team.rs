@@ -6,8 +6,8 @@
 //!   _toi/PREFERENCES.md        what the user likes, read by every employee
 //!   _equipe/<slug>/
 //!     PROFIL.md                front matter: name, cli, model, specialty, traits, games, rights,
-//!                              learning (auto | ask), hired; body: the user's own words on what they
-//!                              expect (agents never change it)
+//!                              learning (auto | ask), hired, cloned_from; body: the user's own words
+//!                              on what they expect (agents never change it)
 //!     CARNET.md                the playbook: one bullet per lesson, `<!-- c3 · date · source · +2 -0 -->`
 //!     MEMORY.md                short index (Claude Code's auto memory points here) + notes/
 //!     rapports/                one report per session (the pile of folders on the desk)
@@ -126,6 +126,8 @@ pub struct Profile {
     pub books_off: Vec<String>,
     /// What the user expects from them, in the user's words.
     pub expectation: String,
+    /// The employee whose experience they started with (hired as a clone).
+    pub cloned_from: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -156,6 +158,32 @@ pub struct Hire {
     /// Default `auto`.
     pub learning: Option<String>,
     pub expectation: String,
+    /// Start with the experience of this employee (current or former): their playbook, memory
+    /// index and notes, and the books they read. Not their reports, missions, archives or look.
+    pub clone_from: Option<String>,
+}
+
+impl Hire {
+    /// A hire that works like `p` (same CLI, model, specialty, character, games, learning), to
+    /// clone them. Rights that need the user's say (publish, cloud) are not carried over.
+    pub fn like(p: &Profile) -> Hire {
+        Hire {
+            cli: p.cli.clone(),
+            model: p.model.clone(),
+            specialty: p.specialty.clone(),
+            traits: p.traits.clone(),
+            games: p.games.clone(),
+            rights: p
+                .rights
+                .iter()
+                .filter(|r| !GUARDED_RIGHTS.contains(&r.as_str()))
+                .cloned()
+                .collect(),
+            learning: Some(p.learning.clone()),
+            clone_from: Some(p.slug.clone()),
+            ..Hire::default()
+        }
+    }
 }
 
 /// Changes to a profile (`None`: unchanged; an empty string or list clears).
@@ -211,6 +239,7 @@ fn profile_text(p: &Profile) -> String {
     if !p.books_off.is_empty() {
         fm.set("books_off", FmValue::List(p.books_off.clone()));
     }
+    set_opt(&mut fm, "cloned_from", &p.cloned_from);
     join_note(&fm, &format!("{}\n", p.expectation.trim()))
 }
 
@@ -239,6 +268,7 @@ pub fn read_profile(dir: &Path) -> anyhow::Result<Profile> {
         hired: fm.scalar("hired"),
         books_off: fm.list("books_off"),
         expectation: body.trim().to_string(),
+        cloned_from: opt(fm.scalar("cloned_from")),
     })
 }
 
@@ -282,6 +312,12 @@ pub fn hire(env: &Environment, h: &Hire, lang: &str, git: bool) -> anyhow::Resul
     if team_dir(env).join(FORMER).join(&slug).exists() {
         bail!("« {slug} » worked here before: hire them again with `rovibe team rehire {slug}`");
     }
+    let source = match &h.clone_from {
+        Some(from) => {
+            Some(get(env, from).with_context(|| format!("no employee « {from} » to clone"))?)
+        }
+        None => None,
+    };
     let cli = h.cli.trim();
     let p = Profile {
         slug: slug.clone(),
@@ -294,8 +330,12 @@ pub fn hire(env: &Environment, h: &Hire, lang: &str, git: bool) -> anyhow::Resul
         rights: clean_rights(&h.rights)?,
         learning,
         hired: Some(today()),
-        books_off: vec![],
+        books_off: source
+            .as_ref()
+            .map(|s| s.profile.books_off.clone())
+            .unwrap_or_default(),
         expectation: h.expectation.trim().to_string(),
+        cloned_from: source.as_ref().map(|s| s.profile.slug.clone()),
     };
     for sub in ["notes", "rapports", "missions", "archives"] {
         std::fs::create_dir_all(d.join(sub))?;
@@ -326,8 +366,59 @@ pub fn hire(env: &Environment, h: &Hire, lang: &str, git: bool) -> anyhow::Resul
     fm.set("kind", FmValue::Scalar("index".into()));
     crate::util::write_atomic(&d.join(INDEX_FILE), join_note(&fm, &idx).as_bytes())?;
     ensure_preferences(env, lang)?;
-    crate::vaultgit::commit_if(git, &memory::vault(env), &format!("Hired {name} ({slug})"));
+    let msg = match &source {
+        Some(s) => {
+            inherit(&s.dir, &d, &s.profile.slug)?;
+            format!("Hired {name} ({slug}), cloned from {}", s.profile.slug)
+        }
+        None => format!("Hired {name} ({slug})"),
+    };
+    crate::vaultgit::commit_if(git, &memory::vault(env), &msg);
     employee_at(&d, false)
+}
+
+/// Copies the experience of the employee in `from` (cloned as `slug`) into the new employee's
+/// folder `to`: the lessons of their playbook (not those still waiting for the user's yes), the
+/// lines of their memory index and their notes. Reports, missions and archives stay theirs.
+fn inherit(from: &Path, to: &Path, slug: &str) -> anyhow::Result<()> {
+    let lessons: Vec<Bullet> = playbook_at(from)?
+        .into_iter()
+        .filter(|b| !b.proposed)
+        .map(|b| Bullet {
+            source: Some(format!("from {slug}")),
+            ..b
+        })
+        .collect();
+    if !lessons.is_empty() {
+        edit_playbook(to, |bs| {
+            bs.extend(lessons);
+            Ok(())
+        })?;
+    }
+    // Memory index: their lines (not their title and intro) under the new one's.
+    let theirs = std::fs::read_to_string(from.join(INDEX_FILE)).unwrap_or_default();
+    let (_, their_body) = split_note(&theirs);
+    let lines: Vec<&str> = their_body
+        .lines()
+        .filter(|l| l.starts_with("- ") || l.starts_with("* "))
+        .collect();
+    if !lines.is_empty() {
+        let f = to.join(INDEX_FILE);
+        let text = std::fs::read_to_string(&f).unwrap_or_default();
+        let (fm, body) = split_note(&text);
+        let mut body = body.trim_end().to_string();
+        body.push_str("\n\n");
+        for l in lines {
+            body.push_str(l);
+            body.push('\n');
+        }
+        crate::util::write_atomic(&f, join_note(&fm, &body).as_bytes())?;
+    }
+    let notes = from.join("notes");
+    if notes.is_dir() {
+        crate::library::copy_dir(&notes, &to.join("notes"))?;
+    }
+    Ok(())
 }
 
 /// One employee, current or former.
@@ -1915,6 +2006,9 @@ pub fn briefing(
             "\n\nWhat the user expects from you, in their words:\n\n> {}\n",
             p.expectation.replace('\n', "\n> ")
         ));
+        if is_tester(p.specialty.as_deref()) {
+            out.push_str(&tester_text(env, &p.slug, &p.games));
+        }
         let bullets: Vec<Bullet> = playbook_at(&e.dir)
             .unwrap_or_default()
             .into_iter()
@@ -1966,6 +2060,71 @@ pub fn briefing(
     Some(out)
 }
 
+/// Whether a specialty makes the employee the team's tester (tester, testeur, QA…): they check the others'
+/// finished work instead of writing features. Someone who checks their own work finds it good.
+pub fn is_tester(specialty: Option<&str>) -> bool {
+    let Some(s) = specialty else { return false };
+    let s = s.to_lowercase();
+    s.split(|c: char| !c.is_alphanumeric())
+        .any(|w| w == "qa" || w.starts_with("test") || w == "tests")
+}
+
+/// How many finished missions of the others a tester's briefing lists.
+const TESTER_MISSIONS: usize = 6;
+
+/// The tester's part of the briefing: the role, and the others' latest finished missions on the tester's
+/// games, newest first, with their verification report when there is one.
+fn tester_text(env: &Environment, me: &str, games: &[String]) -> String {
+    let mut out = String::from(
+        "\n\n## Your role: tester\n\nYou do not write features. You check the work the others say is done: \
+         read their mission and VERIFICATION.md, run `code_check`, play it with `studio_test` (write a scenario in \
+         the code folder's tests/ when none covers it), look with `studio_views`, and try what a player would do \
+         wrong (twice in a row, with no money, leaving in the middle). Fix nothing yourself beyond a typo: report \
+         each problem in your report with the steps to see it, the file and line, and who should fix it. Say \
+         plainly when the work is good.\n",
+    );
+    let mut done: Vec<(String, String, Mission)> = vec![];
+    for e in list(env, false).unwrap_or_default() {
+        if e.profile.slug == me {
+            continue;
+        }
+        for m in missions(env, &e.profile.slug).unwrap_or_default() {
+            if m.state != "done" {
+                continue;
+            }
+            if !games.is_empty() && !m.game.as_ref().is_some_and(|g| games.contains(g)) {
+                continue;
+            }
+            done.push((e.profile.slug.clone(), e.profile.name.clone(), m));
+        }
+    }
+    // Mission ids start with their date: newest first.
+    done.sort_by(|a, b| b.2.id.cmp(&a.2.id));
+    if !done.is_empty() {
+        out.push_str("\nLatest finished missions of the team:\n\n");
+        for (slug, name, m) in done.iter().take(TESTER_MISSIONS) {
+            let dir = mission_dir(env, slug, &m.id).ok();
+            let proof = dir
+                .as_ref()
+                .map(|d| d.join("VERIFICATION.md"))
+                .filter(|f| f.is_file());
+            out.push_str(&format!(
+                "- {name}: {} ({}{}){}\n",
+                m.title,
+                m.game.as_deref().unwrap_or("no game"),
+                dir.map(|d| format!(", {}", d.display()))
+                    .unwrap_or_default(),
+                if proof.is_some() {
+                    ", has VERIFICATION.md"
+                } else {
+                    ", never verified"
+                }
+            ));
+        }
+    }
+    out
+}
+
 /// Seconds since the Unix epoch of a file's last change, 0 when unknown.
 pub fn mtime_s(p: &Path) -> i64 {
     std::fs::metadata(p)
@@ -1978,6 +2137,17 @@ pub fn mtime_s(p: &Path) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn testers_are_recognised() {
+        for s in ["Tester", "testeuse", "QA", "Tests et QA", "Testeur UI"] {
+            assert!(is_tester(Some(s)), "{s}");
+        }
+        for s in ["UI", "Contest maps", "Latest"] {
+            assert!(!is_tester(Some(s)), "{s}");
+        }
+        assert!(!is_tester(None));
+    }
+
     #[test]
     fn a_team_per_game() {
         let mut p = Profile::default();
@@ -2009,6 +2179,78 @@ mod tests {
             false,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_clone_starts_with_the_experience_not_the_history() {
+        let d = tempfile::tempdir().unwrap();
+        let e = env(d.path());
+        let l = lea(&e);
+        playbook_add(
+            &e,
+            "lea",
+            "Toujours tester la sauvegarde.",
+            "user",
+            false,
+            50,
+        )
+        .unwrap();
+        update_profile(
+            &e,
+            "lea",
+            &ProfileUpdate {
+                learning: Some("ask".into()),
+                rights: Some(vec!["studio".into(), "publish".into()]),
+                books_off: Some(vec!["blender".into()]),
+                ..ProfileUpdate::default()
+            },
+            false,
+        )
+        .unwrap();
+        // Waits for the user's yes: not carried over.
+        playbook_add(&e, "lea", "Peut-être ceci.", "session x", false, 50).unwrap();
+        std::fs::write(l.dir.join("notes").join("sauvegarde.md"), "# Sauvegarde\n").unwrap();
+        let idx = l.dir.join(INDEX_FILE);
+        let mut t = std::fs::read_to_string(&idx).unwrap();
+        t.push_str("- [[sauvegarde]] toutes les 60 s\n");
+        std::fs::write(&idx, t).unwrap();
+        std::fs::write(l.dir.join("rapports").join("r.md"), "x").unwrap();
+        let src = get(&e, "lea").unwrap();
+        let mut h = Hire::like(&src.profile);
+        assert_eq!(
+            h.rights,
+            vec!["studio".to_string()],
+            "publish needs the user's say"
+        );
+        h.name = "Noé".into();
+        h.expectation = "Comme Léa, mais sur l'interface.".into();
+        let n = hire(&e, &h, "fr", false).unwrap();
+        assert_eq!(n.profile.cloned_from.as_deref(), Some("lea"));
+        assert_eq!(n.profile.traits, vec!["calme".to_string()]);
+        assert_eq!(n.profile.learning, "ask");
+        assert_eq!(n.profile.books_off, vec!["blender".to_string()]);
+        let pb = playbook(&e, "noe").unwrap();
+        assert_eq!(pb.len(), 1);
+        assert_eq!(pb[0].text, "Toujours tester la sauvegarde.");
+        assert_eq!(pb[0].source.as_deref(), Some("from lea"));
+        assert!(n.dir.join("notes").join("sauvegarde.md").exists());
+        let idx = std::fs::read_to_string(n.dir.join(INDEX_FILE)).unwrap();
+        assert!(idx.starts_with("---") && idx.contains("# Mémoire de Noé"));
+        assert!(idx.contains("- [[sauvegarde]] toutes les 60 s"));
+        assert!(!n.dir.join("rapports").join("r.md").exists());
+        assert!(
+            read_profile(&n.dir)
+                .unwrap()
+                .expectation
+                .starts_with("Comme Léa")
+        );
+        // Unknown source.
+        let mut h = Hire::like(&src.profile);
+        h.clone_from = Some("personne".into());
+        h.name = "X".into();
+        h.expectation = "x".into();
+        assert!(hire(&e, &h, "fr", false).is_err());
+        assert!(!dir(&e, "x").exists());
     }
 
     #[test]
@@ -2294,6 +2536,53 @@ mod tests {
         assert!(set_mission_state(&e, "lea", &m.id, "fini", false).is_err());
         assert!(missions(&e, "lea").unwrap()[0].has_relay);
         assert!(write_relay(&e, "lea", "../x", "", false).is_err());
+    }
+
+    #[test]
+    fn the_tester_sees_the_others_finished_work() {
+        let d = tempfile::tempdir().unwrap();
+        let e = env(d.path());
+        lea(&e);
+        let m = create_mission(
+            &e,
+            "lea",
+            &NewMission {
+                title: "Shop v2".into(),
+                game: Some("boat".into()),
+                instruction: "Refais la boutique".into(),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+        set_mission_state(&e, "lea", &m.id, "done", false).unwrap();
+        std::fs::write(
+            mission_dir(&e, "lea", &m.id)
+                .unwrap()
+                .join("VERIFICATION.md"),
+            "# Verification\n",
+        )
+        .unwrap();
+        hire(
+            &e,
+            &Hire {
+                name: "Tom".into(),
+                cli: "claude".into(),
+                specialty: Some("Testeur".into()),
+                games: vec!["boat".into()],
+                expectation: "Teste tout.".into(),
+                ..Default::default()
+            },
+            "fr",
+            false,
+        )
+        .unwrap();
+        let b = briefing(&e, Some("tom"), false, 20_000).unwrap();
+        assert!(b.contains("Your role: tester"), "{b}");
+        assert!(b.contains("Léa: Shop v2 (boat"), "{b}");
+        assert!(b.contains("has VERIFICATION.md"), "{b}");
+        let b = briefing(&e, Some("lea"), false, 20_000).unwrap();
+        assert!(!b.contains("Your role: tester"));
     }
 
     #[test]

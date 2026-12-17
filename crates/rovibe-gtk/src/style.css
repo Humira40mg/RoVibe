@@ -206,3 +206,8 @@ levelbar block.empty { background: alpha(#3a2416, 0.18); }
   background-color: #e0a526; color: #3a2416; border-radius: 6px;
   padding: 0 6px; font-size: 0.8em; font-weight: 700;
 }
+.rv-subtabs { background: alpha(#5a3520, 0.85); }
+.rv-subtabs > togglebutton { padding: 2px 12px; font-size: smaller; }
+.rv-tile.rv-today-tile { min-width: 110px; }
+.rv-card-cream.rv-tile .rv-title { color: #e8622c; }
+.rv-card-mustard.rv-tile .rv-title { color: #3a2416; }

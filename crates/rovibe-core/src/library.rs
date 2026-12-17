@@ -84,6 +84,11 @@ const BUNDLED: &[(&str, &str, Option<&str>)] = &[
         Some("licenses/roblox-dev-skills-LICENSE"),
     ),
     (
+        "roblox-method",
+        "https://github.com/addyosmani/agent-skills",
+        Some("licenses/agent-skills-LICENSE"),
+    ),
+    (
         "blender-",
         "https://github.com/EL4CTEO/blender-skills",
         Some("licenses/blender-skills-LICENSE"),
@@ -376,7 +381,7 @@ fn write_meta(dir: &Path, m: &Meta) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn copy_dir(from: &Path, to: &Path) -> anyhow::Result<()> {
+pub(crate) fn copy_dir(from: &Path, to: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(to)?;
     for (rel, p) in files_of(from) {
         let dest = to.join(&rel);

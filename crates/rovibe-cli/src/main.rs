@@ -22,6 +22,7 @@ mod feedback_cmd;
 mod gdd_cmd;
 mod live_cmd;
 mod locks_cmd;
+mod map_cmd;
 mod memory_cmd;
 mod skills_cmd;
 mod stats_cmd;
@@ -73,6 +74,11 @@ enum Cmd {
     /// Check a game's code the way agents must before saying they are done: types (luau-lsp), lint
     /// (selene), format (stylua), build (rojo).
     Check(check_cmd::CheckArgs),
+    /// The game map: scripts, remotes, saved data, tags and attributes, and the problems they show;
+    /// `rovibe map lint` checks the world file.
+    Map(map_cmd::MapArgs),
+    /// Look up the Roblox API: a class, a member, an enum.
+    Api(map_cmd::ApiArgs),
     /// The library: agent skills as books on shelves, lent to employees, retouched by them.
     #[command(subcommand)]
     Skills(skills_cmd::SkillsCmd),
@@ -137,6 +143,9 @@ enum Cmd {
         cmd: Option<GatewayCmd>,
     },
     /// Recent actions on games, Studio, locks and uploads.
+    /// Is everything RoVibe relies on installed and answering (Claude Code, code checks, Studio's MCP
+    /// server and RoVibe's plugin, Blender, search by meaning, disk space)?
+    Health,
     Journal {
         #[arg(long)]
         game: Option<String>,
@@ -522,6 +531,8 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::Team(c) => team_cmd::team_cmd(c, json),
         Cmd::Skills(c) => skills_cmd::skills_cmd(c, json),
         Cmd::Check(c) => check_cmd::check_cmd(c, json),
+        Cmd::Map(c) => map_cmd::map_cmd(c, json),
+        Cmd::Api(c) => map_cmd::api_cmd(c),
         Cmd::Stats(c) => stats_cmd::stats_cmd(c, json),
         Cmd::Cloud(c) => cloud_cmd::cloud_cmd(c, json),
         Cmd::Live(c) => live_cmd::live_cmd(c, json),
@@ -532,6 +543,33 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::Gdd(c) => gdd_cmd::gdd_cmd(c, json),
         Cmd::Account(c) => account_cmd(c, json),
         Cmd::McpServers(c) => assets_cmd::servers_cmd(c, json),
+        Cmd::Health => {
+            let ctx = Ctx::open()?;
+            let items = rovibe_core::health::check(&ctx.config, &ctx.paths, Some(&ctx.db));
+            if json {
+                return print_json(&items);
+            }
+            let mut group = "";
+            for i in &items {
+                if i.group != group {
+                    group = i.group;
+                    println!("\n{group}");
+                }
+                let mark = match i.level {
+                    rovibe_core::health::Level::Ok => "ok  ",
+                    rovibe_core::health::Level::Warn => "warn",
+                    rovibe_core::health::Level::Bad => "BAD ",
+                    rovibe_core::health::Level::Off => "off ",
+                };
+                let fix = i
+                    .fix
+                    .as_ref()
+                    .map(|(_, a)| format!("  → rovibe {}", a.join(" ")))
+                    .unwrap_or_default();
+                println!("  {mark} {}: {}{fix}", i.name, i.detail);
+            }
+            Ok(())
+        }
         Cmd::Journal { game, since, limit } => {
             let ctx = Ctx::open()?;
             let game_id = match game {
