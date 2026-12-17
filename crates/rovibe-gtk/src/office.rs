@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
-use gtk::cairo::{Context, FontSlant, FontWeight};
+use gtk::cairo::{Context, FontSlant, FontWeight, Format, ImageSurface};
 use gtk::glib;
 use gtk::prelude::*;
 
@@ -63,6 +63,9 @@ const SKINS: [Rgb; 5] = [
     rgb(0x8d5524),
     rgb(0xffdbac),
 ];
+/// The inside of an employee's screen.
+const SCREEN_W: f64 = 58.0;
+const SCREEN_H: f64 = 34.0;
 const HAIRS: [Rgb; 4] = [rgb(0x2a1a10), rgb(0x6b3e22), rgb(0xa0522d), rgb(0xe8c07d)];
 
 /// What an employee is doing, as the office shows it.
@@ -90,6 +93,8 @@ pub struct Person {
     pub mission: Option<String>,
     /// Their sub-agents at work (interns at the side table): what each one does.
     pub interns: Vec<String>,
+    /// While they work: the newest Studio capture of their session, shown on their screen.
+    pub capture: Option<std::path::PathBuf>,
 }
 
 /// What a click hit.
@@ -147,6 +152,8 @@ pub struct Office {
     view: Cell<(f64, f64, f64)>,
     start: Instant,
     on_hit: Rc<dyn Fn(Hit)>,
+    /// Captures shrunk to the screen's size, by file.
+    thumbs: RefCell<std::collections::HashMap<std::path::PathBuf, ImageSurface>>,
 }
 
 fn hash(s: &str) -> usize {
@@ -418,6 +425,7 @@ impl Office {
             view: Cell::new((1.0, 0.0, 0.0)),
             start: Instant::now(),
             on_hit,
+            thumbs: RefCell::default(),
         });
         let weak = Rc::downgrade(&o);
         area.set_draw_func(move |_, cr, w, h| {
@@ -502,6 +510,39 @@ impl Office {
     }
 
     /// The team to show.
+    /// A capture shrunk to the screen (twice its size, for sharp HiDPI), cut to fill it.
+    fn thumb(&self, path: &std::path::Path) -> Option<ImageSurface> {
+        if let Some(t) = self.thumbs.borrow().get(path) {
+            return Some(t.clone());
+        }
+        let tex = gtk::gdk::Texture::from_filename(path).ok()?;
+        let (w, h) = (tex.width(), tex.height());
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let stride = w as usize * 4;
+        let mut data = vec![0u8; stride * h as usize];
+        // Premultiplied BGRA in memory: cairo's ARGB32 on little-endian machines.
+        tex.download(&mut data, stride);
+        let big = ImageSurface::create_for_data(data, Format::ARgb32, w, h, stride as i32).ok()?;
+        let (tw, th) = (SCREEN_W * 2.0, SCREEN_H * 2.0);
+        let small = ImageSurface::create(Format::ARgb32, tw as i32, th as i32).ok()?;
+        {
+            let cr = Context::new(&small).ok()?;
+            let sc = (tw / w as f64).max(th / h as f64);
+            cr.translate((tw - w as f64 * sc) / 2.0, (th - h as f64 * sc) / 2.0);
+            cr.scale(sc, sc);
+            cr.set_source_surface(&big, 0.0, 0.0).ok()?;
+            cr.paint().ok()?;
+        }
+        let mut cache = self.thumbs.borrow_mut();
+        if cache.len() > 16 {
+            cache.clear();
+        }
+        cache.insert(path.to_path_buf(), small.clone());
+        Some(small)
+    }
+
     pub fn set_people(&self, people: Vec<Person>) {
         *self.people.borrow_mut() = people;
         if self.floor.get() >= self.floors() {
@@ -1125,8 +1166,23 @@ impl Office {
             Doing::Done => SAGE,
             Doing::Free => INK,
         };
-        fill_rounded(cr, sx + 6.0, desk_y - 46.0, 58.0, 34.0, 3.0, glow);
-        if p.doing == Doing::Working {
+        fill_rounded(cr, sx + 6.0, desk_y - 46.0, SCREEN_W, SCREEN_H, 3.0, glow);
+        let thumb = p
+            .capture
+            .as_deref()
+            .filter(|_| p.doing == Doing::Working)
+            .and_then(|c| self.thumb(c));
+        if let Some(t) = thumb {
+            // What they see in Studio: their last play test or camera view.
+            cr.save().ok();
+            cr.rectangle(sx + 6.0, desk_y - 46.0, SCREEN_W, SCREEN_H);
+            cr.clip();
+            cr.translate(sx + 6.0, desk_y - 46.0);
+            cr.scale(0.5, 0.5);
+            cr.set_source_surface(&t, 0.0, 0.0).ok();
+            cr.paint().ok();
+            cr.restore().ok();
+        } else if p.doing == Doing::Working {
             set(cr, CREAM);
             for k in 0..3 {
                 let len = 18.0 + ((t * 3.0 + k as f64).sin() + 1.0) * 12.0;
