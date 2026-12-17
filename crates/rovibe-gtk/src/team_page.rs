@@ -1381,6 +1381,12 @@ impl TeamPage {
         if let Some(h) = &p.hired {
             rows.push(row(tr!("Hired"), h));
         }
+        if let Some(f) = &p.cloned_from {
+            let who = team::get(&env, f)
+                .map(|e| e.profile.name)
+                .unwrap_or_else(|_| f.clone());
+            rows.push(row(tr!("Cloned from"), &who));
+        }
         let folder = adw::ActionRow::builder()
             .title(tr!("Their folder"))
             .subtitle(rovibe_core::util::display_path(&e.dir))
@@ -1410,6 +1416,20 @@ impl TeamPage {
         fire.add_css_class("pill");
         fire.set_halign(gtk::Align::Center);
         let holder: Rc<RefCell<Option<adw::Dialog>>> = Rc::default();
+        let clone = gtk::Button::with_label(tr!("Clone…"));
+        clone.add_css_class("pill");
+        clone.set_tooltip_text(Some(tr!(
+            "Recruit someone new who starts with their experience: playbook, memory and notes"
+        )));
+        {
+            let (me, slug, holder) = (self.clone(), p.slug.clone(), holder.clone());
+            clone.connect_clicked(move |_| {
+                if let Some(d) = holder.borrow().as_ref() {
+                    d.close();
+                }
+                me.hire_dialog_from(Some(&slug));
+            });
+        }
         {
             let (me, slug, name, env, holder) = (
                 self.clone(),
@@ -1432,7 +1452,12 @@ impl TeamPage {
                 me.fire_dialog(&slug, &name, &env);
             });
         }
-        let d = self.list_dialog(&p.name, rows, "", Some(fire.upcast()));
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        actions.set_halign(gtk::Align::Center);
+        fire.set_halign(gtk::Align::Fill);
+        actions.append(&clone);
+        actions.append(&fire);
+        let d = self.list_dialog(&p.name, rows, "", Some(actions.upcast()));
         *holder.borrow_mut() = Some(d);
     }
 
@@ -1590,8 +1615,20 @@ impl TeamPage {
     }
 
     fn hire_dialog(self: &Rc<Self>) {
+        self.hire_dialog_from(None);
+    }
+
+    /// Recruiting someone who starts as a clone of `slug`.
+    pub fn clone_dialog(self: &Rc<Self>, slug: &str) {
+        self.hire_dialog_from(Some(slug));
+    }
+
+    /// Recruiting, optionally as a clone of `from` (an employee's slug), picked again in the dialog.
+    fn hire_dialog_from(self: &Rc<Self>, from: Option<&str>) {
         let Some(env) = self.env() else { return };
         let clis = self.ctx.borrow().config.agents.cli_names();
+        // Everyone on the team can be cloned, whatever game they work on.
+        let staff: Vec<Employee> = team::list(&env, false).unwrap_or_default();
         let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
         let who = adw::PreferencesGroup::builder()
             .description(tr!(
@@ -1601,6 +1638,27 @@ impl TeamPage {
             .build();
         let name = adw::EntryRow::builder().title(tr!("Name")).build();
         who.add(&name);
+        let mut sources = vec![tr!("Nobody: starts fresh").to_string()];
+        sources.extend(staff.iter().map(|e| {
+            tr!(
+                "{name} ({n} lesson(s))",
+                name = e.profile.name.as_str(),
+                n = e.playbook
+            )
+        }));
+        let clone_row = adw::ComboRow::builder()
+            .title(tr!("Clone"))
+            .subtitle(tr!(
+                "Starts with their playbook, memory and notes, and works like them. Their reports and \
+                 missions stay theirs; publish and cloud rights are not copied."
+            ))
+            .model(&gtk::StringList::new(
+                &sources.iter().map(String::as_str).collect::<Vec<_>>(),
+            ))
+            .build();
+        if !staff.is_empty() {
+            who.add(&clone_row);
+        }
         let labels: Vec<String> = clis.iter().map(|c| cli_name(c)).collect();
         let cli_model =
             gtk::StringList::new(&labels.iter().map(String::as_str).collect::<Vec<_>>());
@@ -1639,12 +1697,51 @@ impl TeamPage {
             .title(tr!("Model (optional)"))
             .build();
         how.add(&model);
+        // Picking someone to clone fills the form with how they work (still editable).
+        {
+            let (staff, clis) = (staff.clone(), clis.clone());
+            let (cli_row, specialty, traits, model, learning, expect) = (
+                cli_row.clone(),
+                specialty.clone(),
+                traits.clone(),
+                model.clone(),
+                learning.clone(),
+                expect.clone(),
+            );
+            clone_row.connect_selected_notify(move |r| {
+                let Some(e) = (r.selected() as usize)
+                    .checked_sub(1)
+                    .and_then(|i| staff.get(i))
+                else {
+                    return;
+                };
+                let p = &e.profile;
+                if let Some(i) = clis.iter().position(|c| c == &p.cli) {
+                    cli_row.set_selected(i as u32);
+                }
+                specialty.set_text(p.specialty.as_deref().unwrap_or(""));
+                traits.set_text(&p.traits.join(", "));
+                model.set_text(p.model.as_deref().unwrap_or(""));
+                learning.set_active(p.learning != "ask");
+                if text_of(&expect).is_empty() {
+                    expect.buffer().set_text(&p.expectation);
+                }
+            });
+        }
+        if let Some(i) = from.and_then(|f| staff.iter().position(|e| e.profile.slug == f)) {
+            clone_row.set_selected(i as u32 + 1);
+        }
         let err = error_label();
         body.append(&who);
         body.append(&expect_group);
         body.append(&how);
         body.append(&err);
-        let (dialog, ok) = frame(tr!("Recruit"), body.upcast_ref(), tr!("Recruit"));
+        let title = if from.is_some() {
+            tr!("Clone")
+        } else {
+            tr!("Recruit")
+        };
+        let (dialog, ok) = frame(title, body.upcast_ref(), tr!("Recruit"));
         let me = self.clone();
         let d = dialog.clone();
         let name2 = name.clone();
@@ -1679,6 +1776,12 @@ impl TeamPage {
             // They join the team of the game shown (lent to others from their profile).
             if let Some(g) = me.game.borrow().clone() {
                 args.extend(["--game".into(), g]);
+            }
+            if let Some(e) = (clone_row.selected() as usize)
+                .checked_sub(1)
+                .and_then(|i| staff.get(i))
+            {
+                args.extend(["--from".into(), e.profile.slug.clone()]);
             }
             let s = specialty.text().trim().to_string();
             if !s.is_empty() {

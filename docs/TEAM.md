@@ -13,6 +13,20 @@ and never change it. *Learns on their own* off means the lessons they want to ad
 yes. Same thing on the command line: `rovibe team hire Lea --expect "…" --cli agy`. Rights (`--right studio`,
 `assets`, `publish`, `cloud`) are described in [MEMORY.md](MEMORY.md#employees).
 
+### Cloning an employee
+
+To hire someone who already knows the job, pick an employee in **Clone** in the recruit dialog (or press
+**Clone…** in a profile; `rovibe team hire Noe --from lea --expect "…"`). The form fills in with how they work:
+CLI, model, specialty, character, games and learning, all still editable. The new employee then starts with:
+
+- the lessons of their playbook (not those still waiting for your yes), marked `from lea`;
+- the lines of their memory index (`MEMORY.md`) and their `notes/`;
+- the books taken back from them in the library.
+
+What stays theirs: name, look, the sentence of what you expect (pre-filled, but yours to rewrite), reports,
+missions and archived sessions. Rights to publish and to touch the cloud are never copied: give them again if
+the clone needs them. `PROFIL.md` records `cloned_from`. From then on both learn on their own; nothing links them.
+
 ## Missions
 
 A mission is one piece of work, in `_equipe/<employee>/missions/<date>-<slug>/MISSION.md`. Each one runs in a fresh

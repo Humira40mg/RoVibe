@@ -745,6 +745,14 @@ impl App {
                 });
             }
         }
+        // Screenshots: recruiting as a clone of an employee.
+        if let Ok(slug) = std::env::var("ROVIBE_TEAM_CLONE") {
+            let me = a.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
+                me.stack.set_visible_child_name("team");
+                me.team.clone_dialog(&slug);
+            });
+        }
         if let Ok(n) = std::env::var("ROVIBE_MEMORY_NOTE") {
             a.memory.open_note(&n);
         }

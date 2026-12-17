@@ -6,8 +6,8 @@
 //!   _toi/PREFERENCES.md        what the user likes, read by every employee
 //!   _equipe/<slug>/
 //!     PROFIL.md                front matter: name, cli, model, specialty, traits, games, rights,
-//!                              learning (auto | ask), hired; body: the user's own words on what they
-//!                              expect (agents never change it)
+//!                              learning (auto | ask), hired, cloned_from; body: the user's own words
+//!                              on what they expect (agents never change it)
 //!     CARNET.md                the playbook: one bullet per lesson, `<!-- c3 · date · source · +2 -0 -->`
 //!     MEMORY.md                short index (Claude Code's auto memory points here) + notes/
 //!     rapports/                one report per session (the pile of folders on the desk)
@@ -126,6 +126,8 @@ pub struct Profile {
     pub books_off: Vec<String>,
     /// What the user expects from them, in the user's words.
     pub expectation: String,
+    /// The employee whose experience they started with (hired as a clone).
+    pub cloned_from: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -156,6 +158,32 @@ pub struct Hire {
     /// Default `auto`.
     pub learning: Option<String>,
     pub expectation: String,
+    /// Start with the experience of this employee (current or former): their playbook, memory
+    /// index and notes, and the books they read. Not their reports, missions, archives or look.
+    pub clone_from: Option<String>,
+}
+
+impl Hire {
+    /// A hire that works like `p` (same CLI, model, specialty, character, games, learning), to
+    /// clone them. Rights that need the user's say (publish, cloud) are not carried over.
+    pub fn like(p: &Profile) -> Hire {
+        Hire {
+            cli: p.cli.clone(),
+            model: p.model.clone(),
+            specialty: p.specialty.clone(),
+            traits: p.traits.clone(),
+            games: p.games.clone(),
+            rights: p
+                .rights
+                .iter()
+                .filter(|r| !GUARDED_RIGHTS.contains(&r.as_str()))
+                .cloned()
+                .collect(),
+            learning: Some(p.learning.clone()),
+            clone_from: Some(p.slug.clone()),
+            ..Hire::default()
+        }
+    }
 }
 
 /// Changes to a profile (`None`: unchanged; an empty string or list clears).
@@ -211,6 +239,7 @@ fn profile_text(p: &Profile) -> String {
     if !p.books_off.is_empty() {
         fm.set("books_off", FmValue::List(p.books_off.clone()));
     }
+    set_opt(&mut fm, "cloned_from", &p.cloned_from);
     join_note(&fm, &format!("{}\n", p.expectation.trim()))
 }
 
@@ -239,6 +268,7 @@ pub fn read_profile(dir: &Path) -> anyhow::Result<Profile> {
         hired: fm.scalar("hired"),
         books_off: fm.list("books_off"),
         expectation: body.trim().to_string(),
+        cloned_from: opt(fm.scalar("cloned_from")),
     })
 }
 
@@ -282,6 +312,12 @@ pub fn hire(env: &Environment, h: &Hire, lang: &str, git: bool) -> anyhow::Resul
     if team_dir(env).join(FORMER).join(&slug).exists() {
         bail!("« {slug} » worked here before: hire them again with `rovibe team rehire {slug}`");
     }
+    let source = match &h.clone_from {
+        Some(from) => {
+            Some(get(env, from).with_context(|| format!("no employee « {from} » to clone"))?)
+        }
+        None => None,
+    };
     let cli = h.cli.trim();
     let p = Profile {
         slug: slug.clone(),
@@ -294,8 +330,12 @@ pub fn hire(env: &Environment, h: &Hire, lang: &str, git: bool) -> anyhow::Resul
         rights: clean_rights(&h.rights)?,
         learning,
         hired: Some(today()),
-        books_off: vec![],
+        books_off: source
+            .as_ref()
+            .map(|s| s.profile.books_off.clone())
+            .unwrap_or_default(),
         expectation: h.expectation.trim().to_string(),
+        cloned_from: source.as_ref().map(|s| s.profile.slug.clone()),
     };
     for sub in ["notes", "rapports", "missions", "archives"] {
         std::fs::create_dir_all(d.join(sub))?;
@@ -326,8 +366,59 @@ pub fn hire(env: &Environment, h: &Hire, lang: &str, git: bool) -> anyhow::Resul
     fm.set("kind", FmValue::Scalar("index".into()));
     crate::util::write_atomic(&d.join(INDEX_FILE), join_note(&fm, &idx).as_bytes())?;
     ensure_preferences(env, lang)?;
-    crate::vaultgit::commit_if(git, &memory::vault(env), &format!("Hired {name} ({slug})"));
+    let msg = match &source {
+        Some(s) => {
+            inherit(&s.dir, &d, &s.profile.slug)?;
+            format!("Hired {name} ({slug}), cloned from {}", s.profile.slug)
+        }
+        None => format!("Hired {name} ({slug})"),
+    };
+    crate::vaultgit::commit_if(git, &memory::vault(env), &msg);
     employee_at(&d, false)
+}
+
+/// Copies the experience of the employee in `from` (cloned as `slug`) into the new employee's
+/// folder `to`: the lessons of their playbook (not those still waiting for the user's yes), the
+/// lines of their memory index and their notes. Reports, missions and archives stay theirs.
+fn inherit(from: &Path, to: &Path, slug: &str) -> anyhow::Result<()> {
+    let lessons: Vec<Bullet> = playbook_at(from)?
+        .into_iter()
+        .filter(|b| !b.proposed)
+        .map(|b| Bullet {
+            source: Some(format!("from {slug}")),
+            ..b
+        })
+        .collect();
+    if !lessons.is_empty() {
+        edit_playbook(to, |bs| {
+            bs.extend(lessons);
+            Ok(())
+        })?;
+    }
+    // Memory index: their lines (not their title and intro) under the new one's.
+    let theirs = std::fs::read_to_string(from.join(INDEX_FILE)).unwrap_or_default();
+    let (_, their_body) = split_note(&theirs);
+    let lines: Vec<&str> = their_body
+        .lines()
+        .filter(|l| l.starts_with("- ") || l.starts_with("* "))
+        .collect();
+    if !lines.is_empty() {
+        let f = to.join(INDEX_FILE);
+        let text = std::fs::read_to_string(&f).unwrap_or_default();
+        let (fm, body) = split_note(&text);
+        let mut body = body.trim_end().to_string();
+        body.push_str("\n\n");
+        for l in lines {
+            body.push_str(l);
+            body.push('\n');
+        }
+        crate::util::write_atomic(&f, join_note(&fm, &body).as_bytes())?;
+    }
+    let notes = from.join("notes");
+    if notes.is_dir() {
+        crate::library::copy_dir(&notes, &to.join("notes"))?;
+    }
+    Ok(())
 }
 
 /// One employee, current or former.
@@ -2045,6 +2136,78 @@ mod tests {
             false,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_clone_starts_with_the_experience_not_the_history() {
+        let d = tempfile::tempdir().unwrap();
+        let e = env(d.path());
+        let l = lea(&e);
+        playbook_add(
+            &e,
+            "lea",
+            "Toujours tester la sauvegarde.",
+            "user",
+            false,
+            50,
+        )
+        .unwrap();
+        update_profile(
+            &e,
+            "lea",
+            &ProfileUpdate {
+                learning: Some("ask".into()),
+                rights: Some(vec!["studio".into(), "publish".into()]),
+                books_off: Some(vec!["blender".into()]),
+                ..ProfileUpdate::default()
+            },
+            false,
+        )
+        .unwrap();
+        // Waits for the user's yes: not carried over.
+        playbook_add(&e, "lea", "Peut-être ceci.", "session x", false, 50).unwrap();
+        std::fs::write(l.dir.join("notes").join("sauvegarde.md"), "# Sauvegarde\n").unwrap();
+        let idx = l.dir.join(INDEX_FILE);
+        let mut t = std::fs::read_to_string(&idx).unwrap();
+        t.push_str("- [[sauvegarde]] toutes les 60 s\n");
+        std::fs::write(&idx, t).unwrap();
+        std::fs::write(l.dir.join("rapports").join("r.md"), "x").unwrap();
+        let src = get(&e, "lea").unwrap();
+        let mut h = Hire::like(&src.profile);
+        assert_eq!(
+            h.rights,
+            vec!["studio".to_string()],
+            "publish needs the user's say"
+        );
+        h.name = "Noé".into();
+        h.expectation = "Comme Léa, mais sur l'interface.".into();
+        let n = hire(&e, &h, "fr", false).unwrap();
+        assert_eq!(n.profile.cloned_from.as_deref(), Some("lea"));
+        assert_eq!(n.profile.traits, vec!["calme".to_string()]);
+        assert_eq!(n.profile.learning, "ask");
+        assert_eq!(n.profile.books_off, vec!["blender".to_string()]);
+        let pb = playbook(&e, "noe").unwrap();
+        assert_eq!(pb.len(), 1);
+        assert_eq!(pb[0].text, "Toujours tester la sauvegarde.");
+        assert_eq!(pb[0].source.as_deref(), Some("from lea"));
+        assert!(n.dir.join("notes").join("sauvegarde.md").exists());
+        let idx = std::fs::read_to_string(n.dir.join(INDEX_FILE)).unwrap();
+        assert!(idx.starts_with("---") && idx.contains("# Mémoire de Noé"));
+        assert!(idx.contains("- [[sauvegarde]] toutes les 60 s"));
+        assert!(!n.dir.join("rapports").join("r.md").exists());
+        assert!(
+            read_profile(&n.dir)
+                .unwrap()
+                .expectation
+                .starts_with("Comme Léa")
+        );
+        // Unknown source.
+        let mut h = Hire::like(&src.profile);
+        h.clone_from = Some("personne".into());
+        h.name = "X".into();
+        h.expectation = "x".into();
+        assert!(hire(&e, &h, "fr", false).is_err());
+        assert!(!dir(&e, "x").exists());
     }
 
     #[test]
