@@ -15,6 +15,7 @@ pub mod playtest;
 pub mod plugin_tools;
 pub mod studio_checks;
 pub mod studio_client;
+pub mod visuals;
 
 use std::sync::{Arc, Mutex};
 
@@ -190,6 +191,40 @@ pub struct StudioViewsArgs {
     pub position: Option<[f64; 3]>,
     /// Point the camera looks at [x, y, z].
     pub look_at: Option<[f64; 3]>,
+    /// capture: write the names of the biggest things each view sees on its picture (default false).
+    pub labels: Option<bool>,
+    /// capture: show each view beside its previous capture, "before" on the left (default true).
+    pub compare: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StudioFilmArgs {
+    /// How many frames (default 8, 3 to 12).
+    pub frames: Option<u32>,
+    /// Time between two frames in milliseconds (default 500, 100 to 5000). Studio takes a little time per
+    /// screenshot, so the real times are written under each frame.
+    pub every_ms: Option<u64>,
+    /// Start a play test and film it (default true). false films the Edit view as it is (or a play test
+    /// you already started).
+    pub play: Option<bool>,
+    /// Luau to run once filming starts, on the server during a play test (Edit otherwise), beside the
+    /// camera: what you want to see happen (open a door, fire the effect, spawn the wave…). It may wait.
+    pub code: Option<String>,
+    /// Seconds to wait after the play test starts before the first frame (default 0, max 30).
+    pub warmup: Option<u64>,
+    /// Put the code folder's scripts into the open place first (default true; never in the cloud place).
+    pub sync_code: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StudioAnglesArgs {
+    /// What to look at, as a path from the game (Workspace.Boat, Workspace.Map.Shop). Default: what is
+    /// selected in Studio.
+    pub target: Option<String>,
+    /// Which angles (default all four): front, side, top, three-quarter.
+    pub angles: Option<Vec<String>>,
+    /// Write the names of the target's biggest parts on the pictures (default true).
+    pub labels: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1229,7 +1264,8 @@ folder. Missions that ask for a play test need one that passed after your last c
     #[tool(
         description = "Camera views saved for your game, to SEE your visual work the same way before and after a change. \
 action: list; save (name; the current Studio camera, or position + look_at); remove (name); capture (all views, or names): \
-returns the screenshots and where the previous ones are, for comparison. Missions that ask for screenshots need a capture \
+returns each screenshot beside its previous capture (before | after), labels writes the names of what each view \
+sees on the pictures. Missions that ask for screenshots need a capture \
 after your last change. Needs the studio lock and your place open (studio_switch)."
     )]
     async fn studio_views(
@@ -1244,6 +1280,8 @@ after your last change. Needs the studio lock and your place open (studio_switch
                 names: a.names.unwrap_or_default(),
                 position: a.position,
                 look_at: a.look_at,
+                labels: a.labels.unwrap_or(false),
+                compare: a.compare.unwrap_or(true),
             },
         )
         .await
@@ -1252,6 +1290,55 @@ after your last change. Needs the studio lock and your place open (studio_switch
             serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?,
             &images,
         ))
+    }
+
+    #[tool(
+        description = "Film your game: starts a play test (or films the Edit view), takes 3 to 12 screenshots in a row \
+and returns ONE sheet with the frames numbered and timed, to see movement, animations, effects, doors, spawns, \
+falls in a single image. Optional code runs on the server once filming starts (what you want to see happen). The \
+frames are kept in the game's captures/film folder. Needs the studio lock and your place open (studio_switch)."
+    )]
+    async fn studio_film(
+        &self,
+        Parameters(a): Parameters<StudioFilmArgs>,
+    ) -> Result<rmcp::model::CallToolResult, String> {
+        let f = visuals::studio_film(
+            &self.ctx,
+            visuals::FilmArgs {
+                frames: a.frames,
+                every_ms: a.every_ms,
+                play: a.play,
+                code: a.code,
+                warmup: a.warmup,
+                sync_code: a.sync_code,
+            },
+        )
+        .await
+        .map_err(err)?;
+        Ok(with_images(f.text, f.sheet.as_slice()))
+    }
+
+    #[tool(
+        description = "See a model or part from every side in ONE image: front, side, top and three-quarter views of \
+what is selected in Studio (or target, like Workspace.Boat), framed to fit, with the names of its biggest parts \
+written on the pictures. Use it to check a build's shape, scale and proportions after you make or change it. The \
+camera goes back where it was. Needs the studio lock and your place open (studio_switch)."
+    )]
+    async fn studio_angles(
+        &self,
+        Parameters(a): Parameters<StudioAnglesArgs>,
+    ) -> Result<rmcp::model::CallToolResult, String> {
+        let (text, sheet) = visuals::studio_angles(
+            &self.ctx,
+            visuals::AnglesArgs {
+                target: a.target,
+                labels: a.labels,
+                angles: a.angles.unwrap_or_default(),
+            },
+        )
+        .await
+        .map_err(err)?;
+        Ok(with_images(text, sheet.as_slice()))
     }
 
     #[tool(
@@ -1278,15 +1365,15 @@ before and after a change that adds parts, effects, loops or UI. Needs the studi
     #[tool(
         description = "A play test with several players (2 to 8 Studio clients), through RoVibe's Studio plugin: runs \
 your scenario on the server once every player has a character, and returns passed or failed with the server's errors \
-(file:line). Use it for what one player cannot show: spawns, teams, matchmaking, shared state, replication, \
+(file:line) and a picture of where each player went (seen from above, deaths marked). Use it for what one player cannot show: spawns, teams, matchmaking, shared state, replication, \
 leaderboards. Counts as the play test proof. Needs the studio lock, your place open (studio_switch) and the plugin \
 connected (the user installs it with `rovibe studio plugin install`)."
     )]
     async fn studio_multiplayer_test(
         &self,
         Parameters(a): Parameters<StudioMultiplayerArgs>,
-    ) -> Result<String, String> {
-        plugin_tools::studio_multiplayer_test(
+    ) -> Result<rmcp::model::CallToolResult, String> {
+        let (text, images) = plugin_tools::studio_multiplayer_test(
             &self.ctx,
             plugin_tools::MultiArgs {
                 players: a.players.unwrap_or(2),
@@ -1297,7 +1384,8 @@ connected (the user installs it with `rovibe studio plugin install`)."
             },
         )
         .await
-        .map_err(err)
+        .map_err(err)?;
+        Ok(with_images(text, &images))
     }
 
     #[tool(

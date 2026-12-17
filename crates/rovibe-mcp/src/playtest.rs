@@ -803,6 +803,10 @@ pub struct ViewArgs {
     pub names: Vec<String>,
     pub position: Option<[f64; 3]>,
     pub look_at: Option<[f64; 3]>,
+    /// Write the names of what the camera sees on the pictures.
+    pub labels: bool,
+    /// Put the previous capture of each view beside the new one (default true).
+    pub compare: bool,
 }
 
 fn num(v: f64) -> String {
@@ -896,41 +900,76 @@ pub async fn studio_views(
             let mut failed = vec![];
             for v in chosen.iter().take(8) {
                 let set = format!(
-                    "workspace.CurrentCamera.CFrame = CFrame.lookAt(Vector3.new({}, {}, {}), Vector3.new({}, {}, {}))\nreturn true",
+                    "{}\nlocal cam = workspace.CurrentCamera\ncam.CFrame = CFrame.lookAt(Vector3.new({}, {}, {}), Vector3.new({}, {}, {}))\n\
+                     return {}",
+                    if a.labels {
+                        crate::visuals::LABELS_FN
+                    } else {
+                        ""
+                    },
                     num(v.position[0]),
                     num(v.position[1]),
                     num(v.position[2]),
                     num(v.look_at[0]),
                     num(v.look_at[1]),
-                    num(v.look_at[2])
+                    num(v.look_at[2]),
+                    if a.labels {
+                        "__labels(workspace, cam, 16)"
+                    } else {
+                        "{}"
+                    }
                 );
-                if let Err(e) = eval(&m, &s.studio_id, "Edit", &set, Duration::from_secs(30)).await
-                {
-                    failed.push(format!("{}: {e:#}", v.name));
-                    continue;
-                }
+                let labels =
+                    match eval(&m, &s.studio_id, "Edit", &set, Duration::from_secs(30)).await {
+                        Ok(v) => crate::visuals::parse_labels(&v),
+                        Err(e) => {
+                            failed.push(format!("{}: {e:#}", v.name));
+                            continue;
+                        }
+                    };
                 tokio::time::sleep(Duration::from_millis(400)).await;
                 match m.capture(&s.studio_id, &format!("view-{}", v.name)).await {
                     Ok((imgs, _)) if !imgs.is_empty() => {
                         let (bytes, mime) = imgs[0].clone();
-                        let file = folder.join(format!(
-                            "{}.{}",
-                            rovibe_core::util::slugify(&v.name),
-                            image_ext(&mime)
-                        ));
+                        let slug = rovibe_core::util::slugify(&v.name);
+                        let file = folder.join(format!("{slug}.{}", image_ext(&mime)));
                         std::fs::write(&file, &bytes)?;
-                        let before = previous.as_ref().and_then(|p| {
-                            std::fs::read_dir(p)
-                                .ok()?
-                                .flatten()
-                                .map(|e| e.path())
-                                .find(|x| {
-                                    x.file_stem().and_then(|s| s.to_str())
-                                        == Some(rovibe_core::util::slugify(&v.name).as_str())
-                                })
-                        });
-                        shots.push(json!({ "view": v.name, "file": file, "before": before }));
-                        images.push((bytes, mime));
+                        let before = crate::visuals::previous_file(previous.as_ref(), &slug);
+                        // What goes back: the picture with its names, beside the previous one.
+                        let mut sent = (bytes.clone(), mime.clone());
+                        let mut compare = None;
+                        if a.labels || (a.compare && before.is_some()) {
+                            if let Ok(img) = rovibe_core::sheet::decode(&bytes) {
+                                let mut img =
+                                    rovibe_core::sheet::fit_width(&img, crate::visuals::VIEW_W);
+                                if a.labels {
+                                    rovibe_core::sheet::annotate(&mut img, &labels);
+                                }
+                                let old = before
+                                    .as_ref()
+                                    .filter(|_| a.compare)
+                                    .and_then(|b| std::fs::read(b).ok())
+                                    .and_then(|b| rovibe_core::sheet::decode(&b).ok());
+                                let out = match old {
+                                    Some(old) => {
+                                        let when = previous
+                                            .as_deref()
+                                            .map(crate::visuals::folder_when)
+                                            .unwrap_or_default();
+                                        let out =
+                                            crate::visuals::before_after(old, img, &v.name, &when)?;
+                                        let f = folder.join(format!("compare-{slug}.jpg"));
+                                        std::fs::write(&f, &out)?;
+                                        compare = Some(f);
+                                        out
+                                    }
+                                    None => rovibe_core::sheet::jpeg(&img, 80)?,
+                                };
+                                sent = (out, "image/jpeg".to_string());
+                            }
+                        }
+                        shots.push(json!({ "view": v.name, "file": file, "before": before, "compare": compare, "labels": labels.len() }));
+                        images.push(sent);
                     }
                     Ok(_) => failed.push(format!("{}: Studio returned no image", v.name)),
                     Err(e) => failed.push(format!("{}: {e:#}", v.name)),
