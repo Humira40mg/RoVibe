@@ -22,8 +22,11 @@ from your phone.
    direct messages, your messages that mention it, and slash commands; it tells you so once.)
 2. **OAuth2 › URL Generator**: scopes `bot` and `applications.commands`, permissions *Send Messages*,
    *Read Message History* and *Add Reactions*. Open the link and add the bot to a server you are in (a private
-   server of your own is fine): Discord only lets a bot write to people it shares a server with. A bot added
-   earlier with only the `bot` scope: open the new link once more so its slash commands show up.
+   server of your own is fine): Discord only lets a bot write to people it shares a server with.
+   Or, without any server: **Installation › Installation Contexts › User Install**, open the install link
+   and choose **Add to My Apps**. The bot then writes to you in direct messages, and its slash commands work
+   there (and in any server or DM where you type `/`). The commands are declared for both kinds of
+   installation, so nothing else has to be switched on.
 3. In Discord: **Settings › Advanced › Developer Mode**, then right-click your name › **Copy User ID**.
 4. In RoVibe: menu › **Discord bot…**: paste the token and your user id, Save (**Run the bot** is on by
    default).
