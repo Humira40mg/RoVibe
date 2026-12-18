@@ -73,6 +73,8 @@ pub struct TeamPage {
     as_office: gtk::ToggleButton,
     as_screens: gtk::ToggleButton,
     subtitle: gtk::Label,
+    /// Shown when the team cannot be read (its disk is not mounted), instead of an empty team.
+    banner: adw::Banner,
     /// The game whose team is shown (the one selected in the sidebar).
     game: RefCell<Option<String>>,
     on_view: RefCell<Option<Rc<dyn Fn()>>>,
@@ -287,6 +289,20 @@ fn live_session<'a>(agents: &'a [Agent], slug: &str) -> Option<&'a Agent> {
         .max_by_key(|a| a.id)
 }
 
+/// The session to open when you talk to an employee: the one they work in, or the one idle after its
+/// turn (it still takes messages). One employee works in one session at a time.
+fn open_session<'a>(agents: &'a [Agent], slug: &str) -> Option<&'a Agent> {
+    live_session(agents, slug).or_else(|| {
+        agents
+            .iter()
+            .filter(|a| {
+                a.employee.as_deref() == Some(slug)
+                    && rovibe_core::agents::OPEN.contains(&a.state.as_str())
+            })
+            .max_by_key(|a| a.id)
+    })
+}
+
 impl TeamPage {
     pub fn new(ctx: Shared, act: TeamActions) -> Rc<TeamPage> {
         let me: Rc<RefCell<std::rc::Weak<TeamPage>>> = Rc::default();
@@ -373,8 +389,11 @@ impl TeamPage {
             Some("office"),
         );
         views.add_named(&scroll, Some("list"));
+        let banner = adw::Banner::new("");
+        banner.set_button_label(Some(tr!("Try again")));
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.append(&head);
+        root.append(&banner);
         root.append(&views);
         for (b, name) in [
             (&as_office, "office"),
@@ -400,6 +419,7 @@ impl TeamPage {
             as_office,
             as_screens,
             subtitle,
+            banner: banner.clone(),
             game: RefCell::default(),
             on_view: RefCell::default(),
             data: RefCell::default(),
@@ -409,6 +429,21 @@ impl TeamPage {
             timer: Cell::new(false),
         });
         *me.borrow_mut() = Rc::downgrade(&page);
+        {
+            // `rovibe team list` asks udisks to mount the disk again, then the page reads it.
+            let p = Rc::downgrade(&page);
+            banner.connect_button_clicked(move |b| {
+                b.set_sensitive(false);
+                let p = p.clone();
+                let b = b.clone();
+                run_rovibe(vec!["team".into(), "list".into()], move |_| {
+                    b.set_sensitive(true);
+                    if let Some(p) = p.upgrade() {
+                        p.reload(true);
+                    }
+                });
+            });
+        }
         {
             let p = Rc::downgrade(&page);
             hire.connect_clicked(move |_| {
@@ -536,10 +571,20 @@ impl TeamPage {
         let env = self.env();
         let (people, agents, games): (Vec<Employee>, Vec<Agent>, Vec<games::Game>) = {
             let c = self.ctx.borrow();
+            let listed = env.as_ref().map(|e| team::list(e, false));
+            // A team that cannot be read (its disk is not mounted) is not an empty team: say so.
+            match &listed {
+                Some(Err(e)) => {
+                    self.banner.set_title(&glib::markup_escape_text(&tr!(
+                        "The team cannot be read, nothing was changed: {e}",
+                        e = format!("{e:#}")
+                    )));
+                    self.banner.set_revealed(true);
+                }
+                _ => self.banner.set_revealed(false),
+            }
             (
-                env.as_ref()
-                    .and_then(|e| team::list(e, false).ok())
-                    .unwrap_or_default(),
+                listed.and_then(|r| r.ok()).unwrap_or_default(),
                 rovibe_core::agents::list(&c.db, false, None).unwrap_or_default(),
                 games::list_active(&c.db, env.as_ref().map(|e| e.name.as_str()))
                     .unwrap_or_default(),
@@ -701,6 +746,21 @@ impl TeamPage {
             );
             return;
         };
+        if people.is_empty() && self.banner.is_revealed() {
+            // The team could not be read (the banner says why): no "recruit your first employee".
+            self.content.append(
+                &adw::StatusPage::builder()
+                    .icon_name("drive-harddisk-symbolic")
+                    .title(tr!("The team is out of reach"))
+                    .description(tr!(
+                        "Their folder is on a disk that is not mounted. Plug it in or mount it, then press Try again: \
+                         nothing was changed or deleted."
+                    ))
+                    .vexpand(true)
+                    .build(),
+            );
+            return;
+        }
         if people.is_empty() {
             let b = gtk::Button::with_label(tr!("Recruit your first employee…"));
             b.add_css_class("pill");
@@ -804,7 +864,8 @@ impl TeamPage {
         )));
         {
             let me = self.clone();
-            let live = live.map(|a| a.id);
+            // Their open session, idle ones too: never a second session for the same employee.
+            let live = open_session(agents, &p.slug).map(|a| a.id);
             let (slug, gs) = (p.slug.clone(), their_games.clone());
             talk.connect_clicked(move |_| match live {
                 Some(id) => (me.act.open_agent)(id),
@@ -1112,7 +1173,7 @@ impl TeamPage {
         let Some(i) = d.index(&slug) else { return };
         let e = d.people[i].clone();
         let games = d.their_games(i);
-        let live = live_session(&d.agents, &slug).map(|a| a.id);
+        let live = open_session(&d.agents, &slug).map(|a| a.id);
         drop(d);
         match h {
             Hit::Person(_) => {

@@ -296,6 +296,8 @@ pub fn hire(env: &Environment, h: &Hire, lang: &str, git: bool) -> anyhow::Resul
     anyhow::ensure!(!name.is_empty(), "give the employee a name");
     let slug = h.slug.clone().unwrap_or_else(|| slugify(name));
     check_slug(&slug)?;
+    // Not into an empty folder where the vault's disk should be mounted.
+    env.ensure_vault()?;
     anyhow::ensure!(
         !h.expectation.trim().is_empty(),
         "say in a sentence what you expect from {name}: it guides them in every session"
@@ -423,6 +425,7 @@ fn inherit(from: &Path, to: &Path, slug: &str) -> anyhow::Result<()> {
 
 /// One employee, current or former.
 pub fn get(env: &Environment, slug: &str) -> anyhow::Result<Employee> {
+    env.ensure_vault()?;
     let d = dir(env, slug);
     if slug != COMMON && d.join(PROFILE_FILE).is_file() {
         return employee_at(&d, false);
@@ -588,6 +591,8 @@ pub fn works_on(p: &Profile, game: Option<&str>) -> bool {
 }
 
 pub fn list(env: &Environment, former: bool) -> anyhow::Result<Vec<Employee>> {
+    // No vault (its disk is not mounted): say so, rather than show a team with nobody in it.
+    env.ensure_vault()?;
     let mut out = vec![];
     let mut scan = |root: PathBuf, is_former: bool| {
         let Ok(rd) = std::fs::read_dir(&root) else {
@@ -1722,7 +1727,8 @@ fn archive_head(text: &str) -> (Option<String>, Option<String>) {
 
 /// Brings the archive index in line with the files.
 pub fn sync_archives(conn: &Connection, env: &Environment) -> anyhow::Result<usize> {
-    let root = memory::vault(env);
+    // Not there (disk not mounted): the archives were not deleted, keep their index.
+    let root = env.ensure_vault()?;
     let mut files = vec![];
     if let Ok(rd) = std::fs::read_dir(team_dir(env)) {
         for e in rd.flatten() {
@@ -2163,6 +2169,37 @@ mod tests {
 
     fn env(root: &Path) -> Environment {
         Environment::new("main", &root.to_string_lossy())
+    }
+
+    #[test]
+    fn a_team_on_a_disk_that_is_not_mounted_is_not_an_empty_team() {
+        let e = env(Path::new("/run/media/nobody/NoSuchDisk-rovibe-test/Game"));
+        let err = list(&e, false).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("NoSuchDisk-rovibe-test"),
+            "{err:#}"
+        );
+        assert!(get(&e, "lea").is_err());
+        // Nothing is indexed away either: the notes and archives were not deleted.
+        let conn = crate::db::open_in_memory().unwrap();
+        conn.execute(
+            "INSERT INTO memory_note (environment, path, title, body, mtime, size) \
+             VALUES ('main', '_equipe/lea/CARNET.md', 'CARNET', '', 1, 1)",
+            [],
+        )
+        .unwrap();
+        assert!(crate::memory::sync(&conn, &e).is_err());
+        assert!(sync_archives(&conn, &e).is_err());
+        let n: i64 = conn
+            .query_row("SELECT count(*) FROM memory_note", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn a_new_environment_has_an_empty_team() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(list(&env(&d.path().join("new")), false).unwrap().is_empty());
     }
 
     fn lea(e: &Environment) -> Employee {
