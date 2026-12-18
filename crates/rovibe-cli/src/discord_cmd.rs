@@ -377,7 +377,6 @@ fn run(window: Option<u32>) -> anyhow::Result<()> {
     let mut events: Vec<AgentEvent> = vec![];
     let mut last_event = Instant::now();
     let mut running: Option<Running> = None;
-    let mut greeted = false;
     let mut app_id = String::new();
     let mut last_tick = Instant::now() - Duration::from_secs(60);
     let mut last_sync = Instant::now();
@@ -402,26 +401,19 @@ fn run(window: Option<u32>) -> anyhow::Result<()> {
             }) => {
                 if app_id != app {
                     app_id = app;
-                    if let Err(e) = discord::register(&token, &app_id) {
-                        eprintln!("rovibe discord: slash commands not registered: {e:#}");
+                    match discord::register(&token, &app_id) {
+                        Ok(()) => eprintln!("rovibe discord: slash commands registered"),
+                        Err(e) => {
+                            eprintln!("rovibe discord: slash commands not registered: {e:#}")
+                        }
                     }
                 }
                 status.connected = true;
                 status.error = None;
                 status.bot_name = Some(bot_name);
                 status.updated_at = now();
+                // No "online" message: the bot shows online in Discord, and RoVibe's window says so.
                 orchestrator::write_status(&paths, &status);
-                if !greeted {
-                    greeted = true;
-                    if let Some(ch) = &state.channel_id {
-                        let _ = discord::send(
-                            &token,
-                            ch,
-                            "🟢 RoVibe is online: write me anything, or type / for the commands.",
-                            None,
-                        );
-                    }
-                }
             }
             Ok(Event::Message(m)) => match command(&m.text) {
                 Some("help") => {
@@ -464,7 +456,10 @@ fn run(window: Option<u32>) -> anyhow::Result<()> {
                     owner_msgs.push_back(m);
                 }
             },
-            Ok(Event::ContentIntentMissing) => {
+            // Said once, not at every start.
+            Ok(Event::ContentIntentMissing) if !state.content_intent_told => {
+                state.content_intent_told = true;
+                let _ = state.save(&paths);
                 if let Some(ch) = &state.channel_id {
                     let _ = discord::send(
                         &token,
@@ -477,6 +472,7 @@ fn run(window: Option<u32>) -> anyhow::Result<()> {
                     );
                 }
             }
+            Ok(Event::ContentIntentMissing) => {}
             Ok(Event::Interaction(i)) => {
                 interaction(
                     &ctx,
@@ -775,14 +771,17 @@ fn interaction(
             (true, Some((what, typed))) => choices(ctx, what, typed),
             _ => vec![],
         };
-        let _ = discord::autocomplete(token, i, &list);
+        logged(discord::autocomplete(token, i, &list), "autocomplete");
         return;
     }
     if i["type"].as_u64() != Some(2) {
         return;
     }
     if !mine {
-        let _ = discord::reply_interaction(token, i, "🔒 This bot is private.", true);
+        logged(
+            discord::reply_interaction(token, i, "🔒 This bot is private.", true),
+            "answering a command",
+        );
         return;
     }
     let arg = |n: &str| discord::option(i, n).unwrap_or("").trim().to_string();
@@ -792,7 +791,10 @@ fn interaction(
         .unwrap_or_default()
         .to_string();
     let reply = |text: &str| {
-        let _ = discord::reply_interaction(token, i, text, false);
+        logged(
+            discord::reply_interaction(token, i, text, false),
+            "answering a command",
+        );
     };
     let name = i["data"]["name"].as_str().unwrap_or_default();
     match name {
@@ -836,7 +838,7 @@ fn interaction(
             if text.is_empty() {
                 return reply("Write your question in the message option.");
             }
-            if discord::defer_interaction(token, i).is_ok() {
+            if logged(discord::defer_interaction(token, i), "answering /ask") {
                 if i["guild_id"].is_null() {
                     state.channel_id = Some(channel.clone());
                 }
@@ -873,7 +875,7 @@ fn interaction(
         "start" | "send" | "stop-agent" => {
             let app = i["application_id"].as_str().unwrap_or_default().to_string();
             let itok = i["token"].as_str().unwrap_or_default().to_string();
-            if discord::defer_interaction(token, i).is_err() {
+            if !logged(discord::defer_interaction(token, i), "answering a command") {
                 return;
             }
             let result: anyhow::Result<String> = match name {
@@ -917,9 +919,23 @@ fn interaction(
                 }),
             };
             let text = result.unwrap_or_else(|e| format!("⚠️ {e:#}"));
-            let _ = discord::finish_interaction(token, &app, &itok, &text);
+            logged(
+                discord::finish_interaction(token, &app, &itok, &text),
+                "answering a command",
+            );
         }
         _ => reply("Unknown command: /help lists them."),
+    }
+}
+
+/// Discord refused an answer: say so in the bot's log (`<state>/logs/discord.log`). `true`: it went.
+fn logged(r: anyhow::Result<()>, what: &str) -> bool {
+    match r {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("rovibe discord: {what}: {e:#}");
+            false
+        }
     }
 }
 

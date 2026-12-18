@@ -654,9 +654,11 @@ fn cmd(name: &str, en: &str, fr: &str, options: Vec<Value>) -> Value {
         "name": name, "type": 1, "description": en,
         "description_localizations": { "fr": fr },
         "options": options,
-        // In servers and in direct messages with the bot.
-        "contexts": [0, 1],
-        "integration_types": [0],
+        // Usable whichever way the app was added: to a server (0) or to your own account (1, "Add
+        // to My Apps", the bot then shares no server with you). Contexts: servers, direct messages
+        // with the bot, and other DMs and group DMs (only for an app added to your account).
+        "contexts": [0, 1, 2],
+        "integration_types": [0, 1],
     })
 }
 
@@ -948,6 +950,9 @@ mod tests {
             for o in cm["options"].as_array().unwrap() {
                 assert!(o["description"].as_str().unwrap().chars().count() <= 100);
             }
+            // Shown for an app added to a server and for one added to the owner's account.
+            assert_eq!(cm["integration_types"], json!([0, 1]), "{name}");
+            assert_eq!(cm["contexts"], json!([0, 1, 2]), "{name}");
         }
         let i = json!({
             "member": { "user": { "id": OWNER } },
