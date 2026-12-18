@@ -1608,3 +1608,8 @@
 "The team is out of reach" = "Das Team ist nicht erreichbar"
 "Their folder is on a disk that is not mounted. Plug it in or mount it, then press Try again: nothing was changed or deleted." = "Sein Ordner liegt auf einem Laufwerk, das nicht eingehängt ist. Schließe es an oder hänge es ein und drücke dann Erneut versuchen: Nichts wurde geändert oder gelöscht."
 "Try again" = "Erneut versuchen"
+"Copying the files…" = "Dateien werden kopiert…"
+"Don't give it" = "Nicht mitgeben"
+"Give files" = "Dateien mitgeben"
+"Give pictures or files (you can also paste them with Ctrl+V or drop them here)" = "Bilder oder Dateien mitgeben (du kannst sie auch mit Strg+V einfügen oder hierher ziehen)"
+"Send (Enter; Shift+Enter: new line)" = "Senden (Eingabe; Umschalt+Eingabe: neue Zeile)"

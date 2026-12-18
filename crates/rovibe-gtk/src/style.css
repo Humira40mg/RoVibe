@@ -211,3 +211,11 @@ levelbar block.empty { background: alpha(#3a2416, 0.18); }
 .rv-tile.rv-today-tile { min-width: 110px; }
 .rv-card-cream.rv-tile .rv-title { color: #e8622c; }
 .rv-card-mustard.rv-tile .rv-title { color: #3a2416; }
+/* The employee chat: the writing box (it grows with the text) and the files given with a message. */
+.rv-compose { background: #f3e3c3; color: #3a2416; border-radius: 18px; }
+.rv-compose textview, .rv-compose textview text { background: transparent; color: #3a2416; }
+.rv-compose .dim-label { color: #3a2416; opacity: 0.55; }
+.rv-chip { background: alpha(#f3e3c3, 0.14); border-radius: 12px; padding: 3px 3px 3px 6px; }
+.rv-chip label { color: #f3e3c3; }
+button.rv-attached { padding: 2px; border-radius: 10px; }
+button.rv-attached picture { border-radius: 8px; }

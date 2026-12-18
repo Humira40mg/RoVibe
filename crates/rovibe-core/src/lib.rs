@@ -4,6 +4,7 @@
 pub mod account;
 pub mod agents;
 pub mod assets;
+pub mod attachments;
 pub mod backup;
 pub mod blender;
 pub mod checks;
