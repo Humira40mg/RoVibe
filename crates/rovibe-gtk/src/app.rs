@@ -717,6 +717,12 @@ impl App {
                 team.show_mission_dialog(&slug)
             });
         }
+        if let Ok(slug) = std::env::var("ROVIBE_CHAT") {
+            let team = a.team.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+                team.show_chat(&slug)
+            });
+        }
         if let Ok(p) = std::env::var("ROVIBE_PAGE") {
             if PAGES.iter().any(|(n, _, _)| *n == p) {
                 a.stack.set_visible_child_name(&p);

@@ -131,7 +131,8 @@ fn reachable(a: &Agent) -> bool {
     a.is_active() || (a.backend == "claude-bg" && a.session_id.is_some())
 }
 
-fn bubble(m: &ChatMessage, cache: &Thumbs) -> gtk::Widget {
+/// A message; `listen` (the button that reads it aloud) goes on its last line.
+fn bubble(m: &ChatMessage, cache: &Thumbs, listen: Option<gtk::Button>) -> gtk::Widget {
     let mine = m.role == "user";
     let (text, files) = attachments::split(&m.text);
     let b = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -162,12 +163,20 @@ fn bubble(m: &ChatMessage, cache: &Thumbs) -> gtk::Widget {
             b.append(&w);
         }
     }
+    let foot = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     if let Some(at) = &m.at {
         let t = gtk::Label::new(Some(at.get(11..16).unwrap_or(at)));
         t.add_css_class("caption");
         t.add_css_class("dim-label");
         t.set_xalign(if mine { 1.0 } else { 0.0 });
-        b.append(&t);
+        t.set_hexpand(mine);
+        foot.append(&t);
+    }
+    if let Some(l) = listen {
+        foot.append(&l);
+    }
+    if foot.first_child().is_some() {
+        b.append(&foot);
     }
     b.set_halign(if mine {
         gtk::Align::End
@@ -322,6 +331,16 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
     let screen = gtk::Button::with_label(tr!("Their screen"));
     screen.set_tooltip_text(Some(tr!("The CLI, live")));
     header.pack_end(&screen);
+    // Their new replies read aloud while this window is open (kept in [speech] auto_read).
+    let aloud = gtk::ToggleButton::builder()
+        .icon_name("audio-volume-high-symbolic")
+        .active(ctx.borrow().config.speech.auto_read)
+        .tooltip_text(tr!("Read their replies aloud"))
+        .build();
+    aloud.update_property(&[gtk::accessible::Property::Label(tr!(
+        "Read their replies aloud"
+    ))]);
+    header.pack_end(&aloud);
     let page = adw::ToolbarView::new();
     page.add_top_bar(&header);
     page.set_content(Some(&scroll));
@@ -338,8 +357,15 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
     let pending: Rc<RefCell<Option<String>>> = Rc::default();
     let thumbs: Thumbs = Rc::default();
     let open = Rc::new(Cell::new(true));
+    // Their last reply already there or already read (None until the first look: what was said before
+    // the window opened is not read).
+    let heard: Rc<RefCell<Option<String>>> = Rc::default();
+    let fail: Rc<dyn Fn(&str)> = {
+        let t = a.toast.clone();
+        Rc::new(move |m: &str| t(m))
+    };
     let refresh: Rc<dyn Fn()> = {
-        let (ctx, a, list, scroll, status, shown, pending, thumbs) = (
+        let (ctx, a, list, scroll, status, shown, pending, thumbs, heard, aloud, fail) = (
             ctx.clone(),
             a.clone(),
             list.clone(),
@@ -348,6 +374,9 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
             shown.clone(),
             pending.clone(),
             thumbs.clone(),
+            heard.clone(),
+            aloud.clone(),
+            fail.clone(),
         );
         Rc::new(move || {
             let s = session(&ctx, &a.slug);
@@ -386,6 +415,26 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
                 _ => tr!("No conversation yet: your message starts one (not a mission).",)
                     .to_string(),
             };
+            // A reply is read once their turn is over: the last one, not each step on the way.
+            let working = s.as_ref().is_some_and(|s| s.state == "working");
+            let last_reply = msgs
+                .last()
+                .filter(|m| m.role != "user")
+                .map(|m| m.text.clone());
+            let first_look = heard.borrow().is_none();
+            if first_look {
+                *heard.borrow_mut() = Some(last_reply.clone().unwrap_or_default());
+            } else if !working
+                && let Some(r) = last_reply
+                && heard.borrow().as_deref() != Some(r.as_str())
+            {
+                *heard.borrow_mut() = Some(r.clone());
+                if aloud.is_active()
+                    && let Err(e) = crate::speak::queue(&ctx, &r)
+                {
+                    fail(&e);
+                }
+            }
             let sig = format!("{state}|{}|{:?}", msgs.len(), msgs.last());
             if *shown.borrow() == sig {
                 return;
@@ -410,7 +459,10 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
             }
             let from = msgs.len().saturating_sub(SHOWN);
             for m in &msgs[from..] {
-                list.append(&bubble(m, &thumbs));
+                let listen = (m.role != "user"
+                    && !rovibe_core::speech::spoken_text(&m.text).is_empty())
+                .then(|| crate::speak::button(&ctx, &m.text, fail.clone()));
+                list.append(&bubble(m, &thumbs, listen));
             }
             // Follow the end of the conversation.
             let adj = scroll.vadjustment();
@@ -428,7 +480,30 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
             glib::ControlFlow::Continue
         });
     }
-    dialog.connect_closed(move |_| open.set(false));
+    dialog.connect_closed(move |_| {
+        open.set(false);
+        crate::speak::stop();
+    });
+    {
+        let (ctx, fail) = (ctx.clone(), fail.clone());
+        aloud.connect_toggled(move |t| {
+            let on = t.is_active();
+            if !on {
+                crate::speak::stop();
+            }
+            let r = {
+                let mut c = ctx.borrow_mut();
+                c.config.speech.auto_read = on;
+                c.save_config()
+            };
+            if let Err(e) = r {
+                fail(&format!("{e:#}"));
+            }
+            if on && !crate::speak::ready(&ctx) {
+                crate::speak::offer_setup(t.upcast_ref(), ctx.clone(), fail.clone(), None);
+            }
+        });
+    }
 
     {
         let (ctx, a, d) = (ctx.clone(), a.clone(), dialog.clone());

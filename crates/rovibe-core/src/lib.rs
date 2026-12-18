@@ -52,6 +52,7 @@ pub mod semantic;
 pub mod servers;
 pub mod sheet;
 pub mod skillpack;
+pub mod speech;
 pub mod stats;
 pub mod studiobridge;
 pub mod team;

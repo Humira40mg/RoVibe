@@ -27,6 +27,7 @@ mod office;
 mod palette;
 mod ptt;
 mod publish;
+mod speak;
 mod stats_page;
 mod studio_page;
 mod team_page;

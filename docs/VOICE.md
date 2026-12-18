@@ -1,7 +1,7 @@
 # Voice
 
 Two ways to talk to agents instead of typing, and a microphone in every text field of the window. Both type into the session you are looking at; neither sends a
-prompt for you unless you ask Claude Code to.
+prompt for you unless you ask Claude Code to. And employees can read their replies to you aloud (section 4).
 
 ## 1. Claude Code's `/voice` (recommended)
 
@@ -108,3 +108,59 @@ one exists.
 `[voice] language = "auto"` (the default) dictates in the window's language (*Settings › Language*): whisper
 guesses the language of a short sentence badly. Set a language code (`fr`, `en`…) to dictate in another one.
 The game design interview dictates in its own language.
+
+## 4. Replies read aloud
+
+Employees can answer out loud. In an employee's chat, the speaker button under a reply reads it; press it again
+to stop. The speaker in the chat's header reads their new replies by themselves while the window is open: the
+last reply of a turn, once they have finished, not each step on the way. Only one thing is read at a time; a
+reply that comes while another is read waits for its turn. Closing the chat stops reading.
+
+Code blocks, web addresses, file lists and Markdown marks are not read; a very long reply is read up to about
+6,000 characters.
+
+### The voice: Piper
+
+The voice is [Piper](https://github.com/OHF-Voice/piper1-gpl): small, on the processor (no graphics card), no
+internet once installed, and the same for everyone. The first time you press a speaker (or *Settings › Reading
+aloud › Install*), RoVibe installs it in its data folder:
+
+- `piper-tts` in a Python environment (`~/.local/share/rovibe/speech/piper`, about 200 MB; needs `python3`
+  with `venv`, on Debian and Ubuntu the `python3-venv` package);
+- the voice of the window's language (`speech/voices/`, about 60 MB) from
+  [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices): `en_US-lessac-medium`,
+  `fr_FR-siwis-medium`, `es_ES-davefx-medium`, `pt_BR-faber-medium` or `de_DE-thorsten-medium`.
+
+Sound goes to the first player found: `pw-play` (PipeWire), `paplay`, `aplay` or `ffplay`. Piper sends it
+sentence by sentence, so the first words come at once.
+
+From the command line:
+
+```bash
+rovibe voice speech-setup                       # or --voice fr_FR-tom-medium for another voice
+rovibe voice speech-check
+rovibe voice say "Salut, c'est Lina. J'ai fini le bouton Rejouer."
+```
+
+### Settings
+
+*Settings › Reading aloud* has the speed and whether replies are read by themselves. Everything is in
+`config.toml`:
+
+```toml
+[speech]
+engine = "auto"     # auto: Piper when its voice is there, else espeak-ng; or piper, espeak, command, off
+voice = ""          # empty: the window's language; or a Piper voice name, or a .onnx file (with its .onnx.json)
+speed = 1.0         # 1.25 reads a quarter faster
+player = ""         # empty: the first of pw-play, paplay, aplay, ffplay
+piper = ""          # empty: the one RoVibe installed, else piper-tts on the PATH
+command = ""        # engine "command": a shell command that reads the text on stdin and speaks it
+auto_read = false   # the chat's header speaker
+```
+
+Another voice: download it with `rovibe voice speech-setup --voice <name>` (names on
+[the voices page](https://huggingface.co/rhasspy/piper-voices)) and set `voice` to it.
+
+Any other speech program, a bigger local model for example, can read instead: set `engine = "command"` and a
+`command` that reads the text on stdin and plays it. It gets `ROVIBE_SPEECH_LANG` (`fr`…) and
+`ROVIBE_SPEECH_SPEED` in its environment, and is stopped (killed) when you press stop.

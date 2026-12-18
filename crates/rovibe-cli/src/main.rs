@@ -1244,6 +1244,19 @@ enum VoiceCmd {
     },
     /// Transcribe a WAV file (16 kHz mono) with whisper.cpp.
     Transcribe { file: PathBuf },
+    /// What reading employees' replies aloud uses and lacks.
+    SpeechCheck,
+    /// Install the voice that reads replies aloud: Piper (about 200 MB) and its voice (about 60 MB).
+    SpeechSetup {
+        /// A Piper voice name, like fr_FR-tom-medium (default: [speech] voice, else the window's language).
+        #[arg(long)]
+        voice: Option<String>,
+    },
+    /// Read a text aloud (Markdown is read without its marks), to try the voice.
+    Say {
+        /// The text; with none, it is read from stdin.
+        text: Vec<String>,
+    },
 }
 
 fn account_cmd(c: AccountCmd, json: bool) -> anyhow::Result<()> {
@@ -1275,9 +1288,10 @@ fn account_cmd(c: AccountCmd, json: bool) -> anyhow::Result<()> {
 }
 
 fn voice_cmd(c: VoiceCmd, json: bool) -> anyhow::Result<()> {
-    use rovibe_core::voice;
+    use rovibe_core::{speech, voice};
     let ctx = Ctx::open()?;
     let v = &ctx.config.voice;
+    let lang = rovibe_core::i18n::normalize(&ctx.config.ui.language).unwrap_or("en");
     match c {
         VoiceCmd::Check => {
             let r = voice::check(v);
@@ -1295,6 +1309,57 @@ fn voice_cmd(c: VoiceCmd, json: bool) -> anyhow::Result<()> {
                 println!("- {m}");
             }
             Ok(())
+        }
+        VoiceCmd::SpeechCheck => {
+            let r = speech::check(&ctx.config.speech, &ctx.paths, lang);
+            if json {
+                return print_json(&r);
+            }
+            let show = |o: &Option<String>| o.clone().unwrap_or_else(|| "missing".into());
+            println!("engine      {}", r.engine);
+            println!(
+                "speaks with {}",
+                r.speaks_with.as_deref().unwrap_or("nothing")
+            );
+            println!("piper       {}", show(&r.piper));
+            println!("voice       {} ({})", r.voice, show(&r.voice_file));
+            println!("player      {}", show(&r.player));
+            println!("espeak-ng   {}", show(&r.espeak));
+            for m in &r.missing {
+                println!("- {m}");
+            }
+            Ok(())
+        }
+        VoiceCmd::SpeechSetup { voice } => {
+            let r = speech::setup(
+                &ctx.config.speech,
+                &ctx.paths,
+                lang,
+                voice.as_deref(),
+                |m| {
+                    if !json {
+                        println!("{m}");
+                    }
+                },
+            )?;
+            if json {
+                return print_json(&r);
+            }
+            println!("piper {}", r.piper);
+            println!("voice {} ({})", r.voice, r.voice_file);
+            if voice.is_some_and(|v| v != ctx.config.speech.voice) {
+                println!("to use it: [speech] voice = \"{}\" in config.toml", r.voice);
+            }
+            Ok(())
+        }
+        VoiceCmd::Say { text } => {
+            let text = if text.is_empty() {
+                std::io::read_to_string(std::io::stdin())?
+            } else {
+                text.join(" ")
+            };
+            speech::speak(&ctx.config.speech, &ctx.paths, lang, &text)?
+                .wait(std::time::Duration::from_secs(600))
         }
         VoiceCmd::Record { seconds, out } => {
             let out = absolute(&out)?;

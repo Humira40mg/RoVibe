@@ -1329,6 +1329,11 @@ impl TeamPage {
         *holder.borrow_mut() = Some(d);
     }
 
+    /// The chat window of an employee, as a click on them opens it (for screenshots: ROVIBE_CHAT).
+    pub fn show_chat(self: &Rc<Self>, slug: &str) {
+        self.on_hit(Hit::Person(slug.to_string()));
+    }
+
     /// The "New mission" dialog for an employee (also for screenshots: ROVIBE_MISSION_DIALOG).
     pub fn show_mission_dialog(self: &Rc<Self>, slug: &str) {
         let d = self.data.borrow();
