@@ -220,6 +220,15 @@ impl Environment {
         self.resolve(&self.folders.memory, "")
     }
 
+    /// Makes sure the vault can be read: mounts its disk when it is not mounted (disk.rs). Fails,
+    /// naming the missing disk, when it still cannot be found; the caller must then change nothing.
+    pub fn ensure_vault(&self) -> anyhow::Result<PathBuf> {
+        let v = self.memory_root();
+        crate::disk::ensure(&v, false)
+            .map_err(|e| anyhow::anyhow!("environment « {} »: {e:#}", self.name))?;
+        Ok(v)
+    }
+
     pub fn folder(&self, key: &str, game_dir: &str) -> Option<PathBuf> {
         self.folders.get(key).map(|t| self.resolve(t, game_dir))
     }

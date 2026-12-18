@@ -1604,3 +1604,7 @@
 "Recording: let go of Space, or press here, to write it" = "Aufnahme läuft: Leertaste loslassen oder hier drücken, um es zu schreiben"
 "Tip: hold Space in an answer and talk, let go to write it (a short press still types a space). Or press the microphone, talk, press again." = "Tipp: Halte die Leertaste in einer Antwort gedrückt und sprich, lass los, um es zu schreiben (kurz drücken tippt weiterhin ein Leerzeichen). Oder drücke das Mikrofon, sprich, drücke erneut."
 "Transcribing… (you can already dictate the next part)" = "Transkription… (du kannst schon den nächsten Teil diktieren)"
+"The team cannot be read, nothing was changed: {e}" = "Das Team kann nicht gelesen werden, nichts wurde geändert: {e}"
+"The team is out of reach" = "Das Team ist nicht erreichbar"
+"Their folder is on a disk that is not mounted. Plug it in or mount it, then press Try again: nothing was changed or deleted." = "Sein Ordner liegt auf einem Laufwerk, das nicht eingehängt ist. Schließe es an oder hänge es ein und drücke dann Erneut versuchen: Nichts wurde geändert oder gelöscht."
+"Try again" = "Erneut versuchen"

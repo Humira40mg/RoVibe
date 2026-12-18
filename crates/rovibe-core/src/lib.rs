@@ -14,6 +14,7 @@ pub mod coffee;
 pub mod config;
 pub mod db;
 pub mod discord;
+pub mod disk;
 pub mod docs;
 pub mod drift;
 pub mod feedback;

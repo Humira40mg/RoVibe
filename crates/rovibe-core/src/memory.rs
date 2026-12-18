@@ -460,7 +460,9 @@ fn game_of(path: &str, fm: &FrontMatter) -> Option<String> {
 
 /// Brings the index of `env`'s vault in line with the files (by modification time and size).
 pub fn sync(conn: &Connection, env: &Environment) -> anyhow::Result<SyncReport> {
-    let root = vault(env);
+    // A vault that is not there (its disk is not mounted) is not a vault whose notes were all deleted:
+    // leave the index as it is.
+    let root = env.ensure_vault()?;
     let files = walk(&root);
     let mut known: HashMap<String, (i64, i64, i64)> = HashMap::new();
     {

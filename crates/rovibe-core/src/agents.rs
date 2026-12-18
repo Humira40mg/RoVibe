@@ -143,6 +143,53 @@ pub fn any_active(conn: &Connection) -> bool {
     .is_ok_and(|r| r.is_some())
 }
 
+/// States in which a session is still open: busy, waiting for the user, or idle after its turn (`done`:
+/// it still takes messages).
+pub const OPEN: [&str; 4] = ["working", "waiting", "blocked", "done"];
+
+/// The employee's open session, newest first (an archived one only while it still works). One
+/// employee works in one session at a time: their memory, playbook and reports are written by it.
+pub fn open_session(conn: &Connection, employee: &str) -> anyhow::Result<Option<Agent>> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "{SELECT} WHERE a.employee = ?1 AND a.state IN ('working','waiting','blocked','done') \
+                 AND (a.archived_at IS NULL OR a.state IN ('working','waiting','blocked')) \
+                 ORDER BY a.id DESC LIMIT 1"
+            ),
+            [employee],
+            from_row,
+        )
+        .optional()?)
+}
+
+/// Refuses a second session for an employee who already works in one (busy or waiting for the user),
+/// and closes their idle one (its conversation is kept: `rovibe agent attach` resumes it).
+fn one_session_per_employee(conn: &Connection, employee: &str, name: &str) -> anyhow::Result<()> {
+    let Some(mut a) = open_session(conn, employee)? else {
+        return Ok(());
+    };
+    if a.is_active() {
+        // It may have ended without RoVibe seeing it (a restart): ask Claude Code and tmux first.
+        let _ = sync_all(conn);
+        a = match open_session(conn, employee)? {
+            Some(a) => a,
+            None => return Ok(()),
+        };
+    }
+    if a.is_active() {
+        bail!(
+            "{name} already works in the session « {} » ({}): open that one, or stop it first \
+             (`rovibe agent stop {}`). An employee works in one session at a time.",
+            a.name,
+            a.state,
+            a.name
+        );
+    }
+    stop(conn, &a)?;
+    Ok(())
+}
+
 /// Archives (`true`) or brings back (`false`) an agent. Returns it, unchanged when it already was.
 pub fn set_archived(conn: &Connection, id: i64, archived: bool, at: i64) -> anyhow::Result<Agent> {
     conn.execute(
@@ -1762,6 +1809,7 @@ pub fn start(
                 g.slug,
                 e.profile.games.join(", ")
             );
+            one_session_per_employee(conn, slug, &e.profile.name)?;
             Some(e.profile)
         }
         None => None,
@@ -1869,6 +1917,25 @@ pub fn start(
         },
         at,
     )?;
+    // Two starts at once (a double click, the window and the command line): the first one keeps the
+    // employee, the other gives up before anything runs.
+    if let Some(slug) = &a.employee {
+        let first: Option<String> = conn
+            .query_row(
+                "SELECT name FROM agent WHERE employee = ?1 AND id < ?2 \
+                 AND state IN ('working','waiting','blocked') ORDER BY id LIMIT 1",
+                params![slug, a.id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(first) = first {
+            forget(conn, a.id)?;
+            bail!(
+                "{slug} already works in the session « {first} »: open that one. An employee works \
+                 in one session at a time."
+            );
+        }
+    }
     let launch = match &profile {
         Some(p) => {
             let memory = if cfg.memory.briefing {
@@ -2780,6 +2847,61 @@ mod tests {
 
     fn agent(conn: &Connection, g: &Game) -> Agent {
         agent_with(conn, g, "s-1")
+    }
+
+    #[test]
+    fn an_employee_works_in_one_session_at_a_time() {
+        let (conn, _cfg, g, _d) = setup();
+        let jack = |name: &str| {
+            create(
+                &conn,
+                &NewAgent {
+                    name: name.into(),
+                    game_id: Some(g.id),
+                    backend: "tmux".into(),
+                    employee: Some("jack".into()),
+                    ..NewAgent::default()
+                },
+                1,
+            )
+            .unwrap()
+        };
+        assert!(one_session_per_employee(&conn, "jack", "Jack").is_ok());
+        // Busy (working, waiting for you): a second session is refused, and says which one to open.
+        let a = jack("jack");
+        let e = one_session_per_employee(&conn, "jack", "Jack").unwrap_err();
+        assert!(format!("{e:#}").contains("« jack »"), "{e:#}");
+        update(
+            &conn,
+            a.id,
+            &Change {
+                state: Some("waiting".into()),
+                ..Change::default()
+            },
+            2,
+        )
+        .unwrap();
+        assert!(one_session_per_employee(&conn, "jack", "Jack").is_err());
+        // Idle after its turn: it is closed (the conversation is kept) and the new one may start.
+        update(
+            &conn,
+            a.id,
+            &Change {
+                state: Some("done".into()),
+                ..Change::default()
+            },
+            3,
+        )
+        .unwrap();
+        assert_eq!(
+            open_session(&conn, "jack").unwrap().map(|x| x.id),
+            Some(a.id)
+        );
+        one_session_per_employee(&conn, "jack", "Jack").unwrap();
+        assert_eq!(get(&conn, a.id).unwrap().state, "stopped");
+        assert!(open_session(&conn, "jack").unwrap().is_none());
+        // Someone else's sessions do not count.
+        assert!(one_session_per_employee(&conn, "bob", "Bob").is_ok());
     }
 
     fn agent_with(conn: &Connection, g: &Game, sid: &str) -> Agent {
