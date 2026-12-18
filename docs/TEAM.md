@@ -128,6 +128,13 @@ session runs, the first message starts one as a conversation (`rovibe agent star
 is not a mission. It reads the conversation back from Claude Code's transcript (`rovibe agent chat <id>`); other CLIs
 only have the CLI view.
 
+The box grows with the text up to about ten lines, then scrolls: Enter sends, Shift+Enter starts a new line. Pictures
+and files go with a message: paste them (Ctrl+V, a screenshot or files copied in the file manager), drop them on the
+window or pick them with the + button. They are copied to `~/.local/share/rovibe/attachments/<employee>/` (200 MB at
+most each) and the message names them under `Attached files (read them):`, one `📎 <path>` line each; Claude Code
+sessions get that folder as an extra directory, so reading them asks for no permission. The conversation shows the
+pictures and the files of each message (a click opens them).
+
 ## Interns (sub-agents)
 
 When a Claude Code employee starts a sub-agent (the `Agent` tool), an intern appears at the side table of their

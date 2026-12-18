@@ -1360,6 +1360,11 @@ pub fn plan_launch(
         );
     }
     let mut extra_dirs: Vec<PathBuf> = o.extra_dirs.clone();
+    // The files given in the chat window are read where they were copied, without a permission prompt.
+    let given = crate::attachments::root(paths);
+    if given.is_dir() {
+        extra_dirs.push(given);
+    }
     // The game's context documents are outside the code folder: reading them needs no permission prompt.
     if let Some(d) = crate::games::folders(cfg, g)
         .remove("docs")
