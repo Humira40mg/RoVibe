@@ -13,6 +13,17 @@ and never change it. *Learns on their own* off means the lessons they want to ad
 yes. Same thing on the command line: `rovibe team hire Lea --expect "…" --cli agy`. Rights (`--right studio`,
 `assets`, `publish`, `cloud`) are described in [MEMORY.md](MEMORY.md#employees).
 
+### Their look in the office
+
+Each employee gets a look at random when hired: a top among ten (t-shirt, ringer, sailor stripes, polo, sun
+t-shirt, hoodie, turtleneck, overalls, shirt and tie, cardigan), two colours among sixteen, a skin tone, a hair
+colour and style, sometimes glasses, a beard, a headband… It is kept in `_equipe/<employee>/apparence.json`, so
+they look the same every day (an employee hired before gets one the first time the office shows them). Their
+interns wear the same colours. A shirt never melts into the wall behind it: when their colour is too close to
+their office's wall (or to the break room and its sofa), the office draws the next colour of the list that
+stands out (ΔE ≥ 35, `crates/rovibe-core/src/look.rs`). The shuffle button on the profile's **Look in the office**
+row, or `rovibe team look lea --new`, gives them new clothes and hair.
+
 ### Cloning an employee
 
 To hire someone who already knows the job, pick an employee in **Clone** in the recruit dialog (or press

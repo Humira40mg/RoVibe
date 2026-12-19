@@ -343,6 +343,8 @@ pub fn hire(env: &Environment, h: &Hire, lang: &str, git: bool) -> anyhow::Resul
         std::fs::create_dir_all(d.join(sub))?;
     }
     crate::util::write_atomic(&d.join(PROFILE_FILE), profile_text(&p).as_bytes())?;
+    // Their look in the office, at random (a clone gets their own).
+    crate::look::write(&d, &crate::look::Look::random())?;
     let (pb, idx) = if fr(lang) {
         (
             format!(

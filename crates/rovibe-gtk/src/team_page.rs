@@ -719,6 +719,7 @@ impl TeamPage {
                         unread: e.unread_reports,
                         mission,
                         capture: capture.filter(|_| doing == Doing::Working),
+                        look: rovibe_core::look::get(&e.dir),
                     }
                 })
                 .collect(),
@@ -1622,6 +1623,7 @@ impl TeamPage {
         }
         folder.add_suffix(&open);
         rows.push(folder.upcast());
+        rows.push(self.look_row(&e.dir));
         let fire = gtk::Button::with_label(tr!("Let go…"));
         fire.add_css_class("destructive-action");
         fire.add_css_class("pill");
@@ -1670,6 +1672,68 @@ impl TeamPage {
         actions.append(&fire);
         let d = self.list_dialog(&p.name, rows, "", Some(actions.upcast()));
         *holder.borrow_mut() = Some(d);
+    }
+
+    /// Their look in the office (drawn at random when hired), and a button for a new one.
+    fn look_row(self: &Rc<Self>, dir: &std::path::Path) -> gtk::Widget {
+        let describe = |l: &rovibe_core::look::Look| {
+            let top = match l.top() {
+                "tshirt" => tr!("T-shirt"),
+                "ringer" => tr!("Ringer t-shirt"),
+                "stripes" => tr!("Striped top"),
+                "polo" => tr!("Polo"),
+                "graphic" => tr!("T-shirt with a sun"),
+                "hoodie" => tr!("Hoodie"),
+                "turtleneck" => tr!("Turtleneck"),
+                "overalls" => tr!("Overalls"),
+                "shirt_tie" => tr!("Shirt and tie"),
+                _ => tr!("Cardigan"),
+            };
+            let hair = match l.hairstyle() {
+                "short" => tr!("short hair"),
+                "long" => tr!("long hair"),
+                "bun" => tr!("a bun"),
+                "afro" => tr!("an afro"),
+                "bald" => tr!("bald"),
+                "mohawk" => tr!("a mohawk"),
+                "ponytail" => tr!("a ponytail"),
+                "curly" => tr!("curly hair"),
+                _ => tr!("a fringe"),
+            };
+            let extra = match l.extra() {
+                "glasses" | "round_glasses" => Some(tr!("glasses")),
+                "beard" => Some(tr!("a beard")),
+                "moustache" => Some(tr!("a moustache")),
+                "headband" => Some(tr!("a headband")),
+                "freckles" => Some(tr!("freckles")),
+                "earrings" => Some(tr!("earrings")),
+                _ => None,
+            };
+            match extra {
+                Some(e) => format!("{top}, {hair}, {e}"),
+                None => format!("{top}, {hair}"),
+            }
+        };
+        let row = adw::ActionRow::builder()
+            .title(tr!("Look in the office"))
+            .subtitle(describe(&rovibe_core::look::get(dir)))
+            .build();
+        let again = gtk::Button::from_icon_name("media-playlist-shuffle-symbolic");
+        again.set_valign(gtk::Align::Center);
+        again.add_css_class("flat");
+        again.set_tooltip_text(Some(tr!("New clothes and hair, at random")));
+        {
+            let (dir, me, row) = (dir.to_path_buf(), self.clone(), row.clone());
+            again.connect_clicked(move |_| match rovibe_core::look::reroll(&dir) {
+                Ok(l) => {
+                    row.set_subtitle(&describe(&l));
+                    me.reload(true);
+                }
+                Err(err) => (me.act.toast)(&err.to_string()),
+            });
+        }
+        row.add_suffix(&again);
+        row.upcast()
     }
 
     /// The games they work on, and the button to lend them to another game (or take them back).
