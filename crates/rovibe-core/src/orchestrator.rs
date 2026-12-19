@@ -59,6 +59,8 @@ pub struct State {
     pub seen: BTreeMap<i64, String>,
     /// Turns run on agent events alone since the owner last wrote.
     pub auto_turns: u32,
+    /// The owner was told once that the Message Content intent is off.
+    pub content_intent_told: bool,
 }
 
 impl State {

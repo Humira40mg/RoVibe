@@ -53,6 +53,9 @@ pub struct Config {
     #[serde(default)]
     pub voice: VoiceSettings,
 
+    #[serde(default, skip_serializing_if = "SpeechSettings::is_default")]
+    pub speech: SpeechSettings,
+
     #[serde(default)]
     pub blender: BlenderSettings,
 
@@ -1078,6 +1081,46 @@ impl Default for VoiceSettings {
             recorder: String::new(),
             hold_space: true,
         }
+    }
+}
+
+/// Employees' replies read aloud (docs/VOICE.md, rovibe_core::speech).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SpeechSettings {
+    /// `auto` (Piper when its voice is installed, else espeak-ng), `piper`, `espeak`, `command` or `off`.
+    pub engine: String,
+    /// Piper program; empty: the one `rovibe voice speech-setup` installs, else `piper-tts` on the PATH.
+    pub piper: String,
+    /// A Piper voice name (`fr_FR-siwis-medium`) or `.onnx` file; empty: the voice of the window's language.
+    pub voice: String,
+    /// 1.0 is the voice's own pace; 1.25 a quarter faster.
+    pub speed: f32,
+    /// `pw-play`, `paplay`, `aplay` or `ffplay`; empty: the first found.
+    pub player: String,
+    /// With engine `command`: a shell command that reads the text on stdin and speaks it.
+    pub command: String,
+    /// Read an employee's new replies aloud while their chat is open.
+    pub auto_read: bool,
+}
+
+impl Default for SpeechSettings {
+    fn default() -> Self {
+        SpeechSettings {
+            engine: "auto".into(),
+            piper: String::new(),
+            voice: String::new(),
+            speed: 1.0,
+            player: String::new(),
+            command: String::new(),
+            auto_read: false,
+        }
+    }
+}
+
+impl SpeechSettings {
+    pub fn is_default(&self) -> bool {
+        *self == SpeechSettings::default()
     }
 }
 
