@@ -497,8 +497,10 @@ pub fn settings(
         row
     });
     let err = error_label();
+    let (speech_group, aloud, speed) = speech_settings(&ctx, &err);
     body.append(&group);
     body.append(&locks_group);
+    body.append(&speech_group);
     body.append(&err);
     let (dialog, ok) = frame(tr!("Settings"), body.upcast_ref(), tr!("Save"));
     let d = dialog.clone();
@@ -512,6 +514,8 @@ pub fn settings(
             for (res, row) in [Resource::Studio, Resource::Gpu].into_iter().zip(&at_once) {
                 c.config.locks.set_holders(res, row.value() as u32);
             }
+            c.config.speech.auto_read = aloud.is_active();
+            c.config.speech.speed = (speed.value() * 100.0).round() as f32 / 100.0;
             c.save_config()
         };
         if let Err(e) = r {
@@ -546,6 +550,107 @@ pub fn settings(
         ask.present(Some(&parent2));
     });
     dialog.present(Some(parent));
+}
+
+/// The "Reading aloud" group of the settings: what reads, install or try the voice, read by themselves,
+/// speed. Messages (installation steps, errors) go to `say`.
+fn speech_settings(
+    ctx: &Shared,
+    say: &gtk::Label,
+) -> (adw::PreferencesGroup, adw::SwitchRow, adw::SpinRow) {
+    use rovibe_core::speech;
+    let group = adw::PreferencesGroup::builder()
+        .title(tr!("Reading aloud"))
+        .description(tr!(
+            "Employees' replies read with a small voice that runs on this computer (Piper), the same \
+             for everyone who installs RoVibe. In a chat, the speaker button reads a reply."
+        ))
+        .build();
+    let status = adw::ActionRow::builder().title(tr!("Voice")).build();
+    let install = gtk::Button::with_label(tr!("Install"));
+    install.set_valign(gtk::Align::Center);
+    install.add_css_class("suggested-action");
+    let try_it = gtk::Button::with_label(tr!("Try"));
+    try_it.set_valign(gtk::Align::Center);
+    status.add_suffix(&install);
+    status.add_suffix(&try_it);
+    group.add(&status);
+    let show: Rc<dyn Fn()> = {
+        let (ctx, status, install) = (ctx.clone(), status.clone(), install.clone());
+        Rc::new(move || {
+            let c = {
+                let c = ctx.borrow();
+                speech::check(&c.config.speech, &c.paths, rovibe_core::i18n::language())
+            };
+            let sub = match c.speaks_with.as_deref() {
+                Some("piper") => tr!("Piper, voice {voice}", voice = c.voice.as_str()),
+                Some("espeak") => {
+                    tr!("espeak-ng (robotic): install Piper for a natural voice").to_string()
+                }
+                Some(_) => tr!("Your own command ([speech] command)").to_string(),
+                None => tr!("Not installed").to_string(),
+            };
+            status.set_subtitle(&sub);
+            install.set_visible(c.can_set_up && matches!(c.engine.as_str(), "auto" | "piper"));
+        })
+    };
+    show();
+    let told: Rc<dyn Fn(&str)> = {
+        let (say, show) = (say.clone(), show.clone());
+        Rc::new(move |m: &str| {
+            say.set_text(m);
+            say.set_visible(!m.is_empty());
+            show();
+        })
+    };
+    {
+        let (ctx, told) = (ctx.clone(), told.clone());
+        install.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            let b = b.clone();
+            let told2 = told.clone();
+            let told: Rc<dyn Fn(&str)> = Rc::new(move |m: &str| {
+                told2(m);
+                b.set_sensitive(true);
+            });
+            crate::speak::install(
+                ctx.clone(),
+                told,
+                Some(tr!("Hello! This is how I will read my replies to you.").to_string()),
+            );
+        });
+    }
+    {
+        let (ctx, told) = (ctx.clone(), told.clone());
+        try_it.connect_clicked(move |b| {
+            let hello = tr!("Hello! This is how I will read my replies to you.");
+            if !crate::speak::ready(&ctx) {
+                crate::speak::offer_setup(
+                    b.upcast_ref(),
+                    ctx.clone(),
+                    told.clone(),
+                    Some(hello.into()),
+                );
+            } else if let Err(e) = crate::speak::say(&ctx, hello) {
+                told(&e);
+            }
+        });
+    }
+    let s = ctx.borrow().config.speech.clone();
+    let aloud = adw::SwitchRow::builder()
+        .title(tr!("Read replies by themselves"))
+        .subtitle(tr!(
+            "While an employee's chat is open, their new replies are read aloud."
+        ))
+        .active(s.auto_read)
+        .build();
+    group.add(&aloud);
+    let speed = adw::SpinRow::with_range(0.5, 2.0, 0.05);
+    speed.set_title(tr!("Speed"));
+    speed.set_digits(2);
+    speed.set_value(f64::from(s.speed).clamp(0.5, 2.0));
+    group.add(&speed);
+    (group, aloud, speed)
 }
 
 /// Settings of new agents: start at once or with the form, the command, the first message.
