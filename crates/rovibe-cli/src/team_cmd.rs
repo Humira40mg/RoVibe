@@ -96,6 +96,15 @@ pub enum TeamCmd {
         #[arg(long)]
         env: Option<String>,
     },
+    /// Show an employee's look in the office, or give them new clothes and hair at random.
+    Look {
+        employee: String,
+        /// Draw a new look at random.
+        #[arg(long)]
+        new: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
     /// A former employee comes back, with everything they learned.
     Rehire {
         employee: String,
@@ -464,6 +473,25 @@ pub fn team_cmd(c: TeamCmd, json: bool) -> anyhow::Result<()> {
                 "{} left the team (kept in {})",
                 emp.profile.name,
                 display_path(&emp.dir)
+            );
+            Ok(())
+        }
+        TeamCmd::Look { employee, new, env } => {
+            let emp = team::current(env_of(&ctx, env.as_deref())?, &employee)?;
+            let look = if new {
+                rovibe_core::look::reroll(&emp.dir)?
+            } else {
+                rovibe_core::look::get(&emp.dir)
+            };
+            if json {
+                return print_json(&look);
+            }
+            println!(
+                "{}: {}, {}, {}",
+                emp.profile.name,
+                look.top(),
+                look.hairstyle(),
+                look.extra()
             );
             Ok(())
         }

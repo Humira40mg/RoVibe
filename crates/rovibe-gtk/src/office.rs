@@ -14,6 +14,7 @@ use std::time::Instant;
 use gtk::cairo::{Context, FontSlant, FontWeight, Format, ImageSurface};
 use gtk::glib;
 use gtk::prelude::*;
+use rovibe_core::look::Look;
 
 /// Offices per floor.
 pub const PER_FLOOR: usize = 3;
@@ -47,26 +48,13 @@ const MUSTARD: Rgb = rgb(0xf2b33d);
 const RED: Rgb = rgb(0xc8341c);
 const TEAL: Rgb = rgb(0x2f7f7a);
 const SAGE: Rgb = rgb(0x5d8a8a);
-const WALLS: [Rgb; 3] = [rgb(0xe8a23a), rgb(0xd9643a), rgb(0x8f9a45)];
-const SHIRTS: [Rgb; 6] = [
-    rgb(0xe8622c),
-    rgb(0x2f7f7a),
-    rgb(0xf2b33d),
-    rgb(0xc8341c),
-    rgb(0x8f9a45),
-    rgb(0x5d8a8a),
-];
-const SKINS: [Rgb; 5] = [
-    rgb(0xf1c27d),
-    rgb(0xe0ac69),
-    rgb(0xc68642),
-    rgb(0x8d5524),
-    rgb(0xffdbac),
-];
+/// The offices' walls, in turn (hex, for `look::shirt_on`).
+const WALLS: [u32; 3] = [0xe8a23a, 0xd9643a, 0x8f9a45];
+/// Behind those on the break room's sofa: the room's wall and the sofa (SAGE, ORANGE).
+const SOFA_BEHIND: [u32; 2] = [0x5d8a8a, 0xe8622c];
 /// The inside of an employee's screen.
 const SCREEN_W: f64 = 58.0;
 const SCREEN_H: f64 = 34.0;
-const HAIRS: [Rgb; 4] = [rgb(0x2a1a10), rgb(0x6b3e22), rgb(0xa0522d), rgb(0xe8c07d)];
 
 /// What an employee is doing, as the office shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +83,8 @@ pub struct Person {
     pub interns: Vec<String>,
     /// While they work: the newest Studio capture of their session, shown on their screen.
     pub capture: Option<std::path::PathBuf>,
+    /// Their clothes, hair and face (kept in their folder, drawn at random when hired).
+    pub look: Look,
 }
 
 /// What a click hit.
@@ -154,11 +144,6 @@ pub struct Office {
     on_hit: Rc<dyn Fn(Hit)>,
     /// Captures shrunk to the screen's size, by file.
     thumbs: RefCell<std::collections::HashMap<std::path::PathBuf, ImageSurface>>,
-}
-
-fn hash(s: &str) -> usize {
-    s.bytes()
-        .fold(7usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize))
 }
 
 fn set(cr: &Context, c: Rgb) {
@@ -272,46 +257,85 @@ fn wrap(cr: &Context, t: &str, max: f64, lines: usize) -> Vec<String> {
     out.into_iter().map(|l| fit(cr, &l, max)).collect()
 }
 
-/// A simple character: `x` is the middle, `y` the seat (or the floor when standing), `s` the size.
-fn character(cr: &Context, slug: &str, x: f64, y: f64, s: f64, t: f64, typing: bool) {
-    character_in(cr, slug, slug, x, y, s, t, typing);
+fn hex(c: u32) -> Rgb {
+    rgb(c)
 }
 
-/// Same, with the shirt of `team` (an intern wears their employee's colour).
+/// `c`, darker (`k` < 1) or lighter (`k` > 1).
+fn shade(c: Rgb, k: f64) -> Rgb {
+    let f = |v: f64| {
+        if k <= 1.0 {
+            v * k
+        } else {
+            v + (1.0 - v) * (k - 1.0)
+        }
+    };
+    (f(c.0), f(c.1), f(c.2))
+}
+
+/// A character: `x` is the middle, `y` the seat (or the floor when standing), `s` the size.
+/// `behind` is the colour they are drawn on (their office's wall, the sofa…): their shirt never
+/// melts into it.
 #[allow(clippy::too_many_arguments)]
-fn character_in(
+fn character(
     cr: &Context,
-    slug: &str,
-    team: &str,
+    look: &Look,
+    behind: &[u32],
     x: f64,
     y: f64,
     s: f64,
     t: f64,
     typing: bool,
 ) {
-    let h = hash(slug);
-    let shirt = SHIRTS[hash(team) % SHIRTS.len()];
-    let skin = SKINS[(h / 7) % SKINS.len()];
-    let hair = HAIRS[(h / 13) % HAIRS.len()];
-    let phase = (h % 100) as f64 / 16.0;
+    use std::f64::consts::{PI, TAU};
+    let shirt = hex(look.shirt_on(behind));
+    let accent = hex(look.accent_on(behind));
+    let skin = hex(look.skin_rgb());
+    let hair = hex(look.hair_rgb());
+    let top = look.top();
+    let style = look.hairstyle();
+    let extra = look.extra();
+    let phase = (look.seed % 100) as f64 / 16.0;
     let bob = ((t * 2.2 + phase).sin() * 1.5).round() * s;
-    // Body.
-    fill_rounded(
-        cr,
-        x - 19.0 * s,
-        y - 44.0 * s + bob,
-        38.0 * s,
-        46.0 * s,
-        12.0 * s,
-        shirt,
-    );
-    // Collar.
-    set(cr, CREAM);
-    cr.move_to(x - 7.0 * s, y - 44.0 * s + bob);
-    cr.line_to(x, y - 36.0 * s + bob);
-    cr.line_to(x + 7.0 * s, y - 44.0 * s + bob);
-    let _ = cr.fill();
-    // Arms: typing moves them in turn.
+    // A point of the body, in units of the drawing (0 = the seat, up is negative).
+    let px = |v: f64| x + v * s;
+    let py = |v: f64| y + v * s + bob;
+    let hy = py(-60.0);
+
+    // Behind the head: hood, long hair, ponytail, afro.
+    if top == "hoodie" {
+        set(cr, shade(shirt, 0.82));
+        cr.arc(x, hy + 3.0 * s, 20.0 * s, 0.0, TAU);
+        let _ = cr.fill();
+    }
+    match style {
+        "long" => fill_rounded(
+            cr,
+            px(-17.0),
+            hy - 6.0 * s,
+            34.0 * s,
+            30.0 * s,
+            8.0 * s,
+            hair,
+        ),
+        "ponytail" => {
+            set(cr, hair);
+            cr.save().ok();
+            cr.translate(px(17.0), hy + 4.0 * s);
+            cr.scale(6.0 * s, 13.0 * s);
+            cr.arc(0.0, 0.0, 1.0, 0.0, TAU);
+            cr.restore().ok();
+            let _ = cr.fill();
+        }
+        "afro" => {
+            set(cr, hair);
+            cr.arc(x, hy - 4.0 * s, 22.0 * s, 0.0, TAU);
+            let _ = cr.fill();
+        }
+        _ => {}
+    }
+
+    // Arms: typing moves them in turn. Short sleeves show the forearm.
     let (la, ra) = if typing {
         (
             ((t * 9.0 + phase).sin() * 3.0) * s,
@@ -320,43 +344,274 @@ fn character_in(
     } else {
         (0.0, 0.0)
     };
-    fill_rounded(
-        cr,
-        x - 24.0 * s,
-        y - 34.0 * s + bob + la,
-        9.0 * s,
-        26.0 * s,
-        4.5 * s,
-        shirt,
-    );
-    fill_rounded(
-        cr,
-        x + 15.0 * s,
-        y - 34.0 * s + bob + ra,
-        9.0 * s,
-        26.0 * s,
-        4.5 * s,
-        shirt,
-    );
-    // Head.
-    let hy = y - 60.0 * s + bob;
-    set(cr, skin);
-    cr.arc(x, hy, 15.0 * s, 0.0, std::f64::consts::TAU);
-    let _ = cr.fill();
-    // Hair (a cap, sometimes long).
-    set(cr, hair);
-    cr.arc(
-        x,
-        hy - 2.0 * s,
-        16.0 * s,
-        std::f64::consts::PI,
-        std::f64::consts::TAU,
-    );
-    let _ = cr.fill();
-    if h % 3 == 0 {
-        rect(cr, x - 16.0 * s, hy - 2.0 * s, 6.0 * s, 20.0 * s, hair);
-        rect(cr, x + 10.0 * s, hy - 2.0 * s, 6.0 * s, 20.0 * s, hair);
+    let short = matches!(top, "tshirt" | "ringer" | "graphic" | "polo" | "overalls");
+    let sleeve = if top == "overalls" { accent } else { shirt };
+    for (ax, d) in [(-24.0, la), (15.0, ra)] {
+        if short {
+            fill_rounded(cr, px(ax), py(-34.0) + d, 9.0 * s, 26.0 * s, 4.5 * s, skin);
+            fill_rounded(
+                cr,
+                px(ax - 0.5),
+                py(-35.0) + d,
+                10.0 * s,
+                12.0 * s,
+                4.5 * s,
+                sleeve,
+            );
+            if top == "ringer" {
+                rect(cr, px(ax - 0.5), py(-26.0) + d, 10.0 * s, 2.5 * s, accent);
+            }
+        } else {
+            fill_rounded(cr, px(ax), py(-34.0) + d, 9.0 * s, 26.0 * s, 4.5 * s, shirt);
+            if top == "stripes" {
+                for k in 0..3 {
+                    rect(
+                        cr,
+                        px(ax),
+                        py(-29.0 + k as f64 * 7.0) + d,
+                        9.0 * s,
+                        2.5 * s,
+                        accent,
+                    );
+                }
+            }
+        }
     }
+
+    // Body.
+    let body = if top == "overalls" { accent } else { shirt };
+    fill_rounded(cr, px(-19.0), py(-44.0), 38.0 * s, 46.0 * s, 12.0 * s, body);
+    // A crew neck: a little skin under the chin.
+    let crew = |c: Rgb| {
+        set(cr, c);
+        cr.arc(x, py(-44.0), 6.5 * s, 0.0, PI);
+        let _ = cr.fill();
+    };
+    match top {
+        "tshirt" => crew(skin),
+        "ringer" => {
+            set(cr, accent);
+            cr.arc(x, py(-44.0), 8.5 * s, 0.0, PI);
+            let _ = cr.fill();
+            crew(skin);
+        }
+        "stripes" => {
+            cr.save().ok();
+            rounded(cr, px(-19.0), py(-44.0), 38.0 * s, 46.0 * s, 12.0 * s);
+            cr.clip();
+            for k in 0..7 {
+                rect(
+                    cr,
+                    px(-19.0),
+                    py(-38.0 + k as f64 * 7.0),
+                    38.0 * s,
+                    3.0 * s,
+                    accent,
+                );
+            }
+            cr.restore().ok();
+            crew(skin);
+        }
+        "polo" => {
+            set(cr, skin);
+            cr.move_to(px(-5.0), py(-44.0));
+            cr.line_to(x, py(-36.0));
+            cr.line_to(px(5.0), py(-44.0));
+            let _ = cr.fill();
+            set(cr, shade(shirt, 1.25));
+            for side in [-1.0, 1.0] {
+                cr.move_to(x, py(-44.0));
+                cr.line_to(px(side * 11.0), py(-45.0));
+                cr.line_to(px(side * 7.0), py(-38.0));
+                let _ = cr.fill();
+            }
+            set(cr, INK);
+            for k in 0..2 {
+                cr.arc(x, py(-32.0 + k as f64 * 6.0), 1.3 * s, 0.0, TAU);
+                let _ = cr.fill();
+            }
+        }
+        "graphic" => {
+            crew(skin);
+            // A 70s sun: a disc with bands.
+            cr.save().ok();
+            cr.arc(x, py(-22.0), 8.0 * s, 0.0, TAU);
+            cr.clip();
+            rect(cr, px(-8.0), py(-30.0), 16.0 * s, 16.0 * s, accent);
+            for k in 0..3 {
+                rect(
+                    cr,
+                    px(-8.0),
+                    py(-22.0 + k as f64 * 3.5),
+                    16.0 * s,
+                    1.6 * s,
+                    shirt,
+                );
+            }
+            cr.restore().ok();
+        }
+        "hoodie" => {
+            crew(skin);
+            // Strings and the front pocket.
+            set(cr, CREAM);
+            cr.set_line_width(1.4 * s);
+            for dx in [-4.0, 4.0] {
+                cr.move_to(px(dx), py(-42.0));
+                cr.line_to(px(dx), py(-30.0));
+            }
+            let _ = cr.stroke();
+            fill_rounded(
+                cr,
+                px(-11.0),
+                py(-18.0),
+                22.0 * s,
+                12.0 * s,
+                4.0 * s,
+                shade(shirt, 0.82),
+            );
+        }
+        "turtleneck" => {}
+        "overalls" => {
+            crew(skin);
+            // The bib and its straps.
+            set(cr, shirt);
+            cr.set_line_width(3.5 * s);
+            for side in [-1.0, 1.0] {
+                cr.move_to(px(side * 10.0), py(-26.0));
+                cr.line_to(px(side * 13.0), py(-44.0));
+            }
+            let _ = cr.stroke();
+            fill_rounded(cr, px(-12.0), py(-28.0), 24.0 * s, 30.0 * s, 4.0 * s, shirt);
+            rect(cr, px(-19.0), py(-12.0), 38.0 * s, 14.0 * s, shirt);
+            set(cr, MUSTARD);
+            for side in [-1.0, 1.0] {
+                cr.arc(px(side * 8.0), py(-25.0), 1.8 * s, 0.0, TAU);
+                let _ = cr.fill();
+            }
+        }
+        "shirt_tie" => {
+            set(cr, CREAM);
+            for side in [-1.0, 1.0] {
+                cr.move_to(x, py(-38.0));
+                cr.line_to(px(side * 9.0), py(-45.0));
+                cr.line_to(px(side * 9.0), py(-38.0));
+                let _ = cr.fill();
+            }
+            set(cr, accent);
+            cr.move_to(px(-2.5), py(-41.0));
+            cr.line_to(px(2.5), py(-41.0));
+            cr.line_to(px(4.0), py(-16.0));
+            cr.line_to(x, py(-12.0));
+            cr.line_to(px(-4.0), py(-16.0));
+            let _ = cr.fill();
+        }
+        "cardigan" => {
+            // Open over a cream top.
+            rect(cr, px(-6.0), py(-44.0), 12.0 * s, 46.0 * s, CREAM);
+            crew(skin);
+            set(cr, INK);
+            for k in 0..3 {
+                cr.arc(px(-8.5), py(-30.0 + k as f64 * 8.0), 1.3 * s, 0.0, TAU);
+                let _ = cr.fill();
+            }
+        }
+        _ => crew(skin),
+    }
+
+    // Head.
+    set(cr, skin);
+    cr.arc(x, hy, 15.0 * s, 0.0, TAU);
+    let _ = cr.fill();
+    if top == "turtleneck" {
+        fill_rounded(
+            cr,
+            px(-10.0),
+            py(-49.0),
+            20.0 * s,
+            9.0 * s,
+            4.0 * s,
+            shade(shirt, 0.88),
+        );
+    }
+
+    // Hair on top.
+    let cap = |r: f64| {
+        set(cr, hair);
+        cr.arc(x, hy - 2.0 * s, r * s, PI, TAU);
+        let _ = cr.fill();
+    };
+    match style {
+        "short" => cap(16.0),
+        "long" => {
+            cap(16.0);
+            rect(cr, px(-16.0), hy - 2.0 * s, 5.0 * s, 22.0 * s, hair);
+            rect(cr, px(11.0), hy - 2.0 * s, 5.0 * s, 22.0 * s, hair);
+        }
+        "bun" => {
+            cap(16.0);
+            set(cr, hair);
+            cr.arc(x, hy - 19.0 * s, 7.0 * s, 0.0, TAU);
+            let _ = cr.fill();
+        }
+        "afro" => cap(17.0),
+        "bald" => {
+            rect(cr, px(-15.5), hy - 3.0 * s, 4.0 * s, 7.0 * s, hair);
+            rect(cr, px(11.5), hy - 3.0 * s, 4.0 * s, 7.0 * s, hair);
+        }
+        "mohawk" => {
+            fill_rounded(
+                cr,
+                px(-3.5),
+                hy - 23.0 * s,
+                7.0 * s,
+                16.0 * s,
+                3.0 * s,
+                hair,
+            );
+        }
+        "ponytail" => {
+            cap(16.0);
+            rect(cr, px(14.0), hy - 3.0 * s, 4.0 * s, 4.0 * s, accent);
+        }
+        "curly" => {
+            set(cr, hair);
+            for k in 0..7 {
+                let a = PI + PI * k as f64 / 6.0;
+                cr.arc(
+                    x + a.cos() * 13.0 * s,
+                    hy - 3.0 * s + a.sin() * 12.0 * s,
+                    5.5 * s,
+                    0.0,
+                    TAU,
+                );
+                let _ = cr.fill();
+            }
+        }
+        "fringe" => {
+            cap(16.0);
+            fill_rounded(
+                cr,
+                px(-14.0),
+                hy - 9.0 * s,
+                28.0 * s,
+                6.5 * s,
+                3.0 * s,
+                hair,
+            );
+        }
+        _ => cap(16.0),
+    }
+    if extra == "headband" {
+        rect(cr, px(-15.0), hy - 8.0 * s, 30.0 * s, 4.0 * s, accent);
+    }
+
+    // Beard under the face, before the mouth.
+    if extra == "beard" {
+        set(cr, hair);
+        cr.arc(x, hy, 15.0 * s, 0.45, PI - 0.45);
+        let _ = cr.fill();
+    }
+
     // Eyes, blinking now and then.
     let blink = ((t + phase) % 4.0) < 0.12;
     set(cr, INK);
@@ -369,19 +624,62 @@ fn character_in(
         let _ = cr.stroke();
     } else {
         for dx in [-5.5, 5.5] {
-            cr.arc(
-                x + dx * s,
-                hy + 3.0 * s,
-                2.0 * s,
-                0.0,
-                std::f64::consts::TAU,
-            );
+            cr.arc(x + dx * s, hy + 3.0 * s, 2.0 * s, 0.0, TAU);
             let _ = cr.fill();
         }
     }
-    // Smile.
+    match extra {
+        "glasses" => {
+            set(cr, INK);
+            cr.set_line_width(1.3 * s);
+            for dx in [-5.5, 5.5] {
+                cr.rectangle(x + (dx - 4.5) * s, hy - 0.5 * s, 9.0 * s, 7.0 * s);
+            }
+            cr.move_to(px(-1.0), hy + 2.0 * s);
+            cr.line_to(px(1.0), hy + 2.0 * s);
+            let _ = cr.stroke();
+        }
+        "round_glasses" => {
+            set(cr, INK);
+            cr.set_line_width(1.3 * s);
+            for dx in [-5.5, 5.5] {
+                cr.new_sub_path();
+                cr.arc(x + dx * s, hy + 3.0 * s, 4.5 * s, 0.0, TAU);
+            }
+            let _ = cr.stroke();
+        }
+        "freckles" => {
+            set(cr, shade(skin, 0.72));
+            for (dx, dy) in [
+                (-8.0, 7.0),
+                (-6.0, 9.0),
+                (-9.5, 9.5),
+                (8.0, 7.0),
+                (6.0, 9.0),
+                (9.5, 9.5),
+            ] {
+                cr.arc(px(dx), hy + dy * s, 0.8 * s, 0.0, TAU);
+                let _ = cr.fill();
+            }
+        }
+        "earrings" => {
+            set(cr, MUSTARD);
+            for dx in [-15.0, 15.0] {
+                cr.arc(px(dx), hy + 7.0 * s, 1.8 * s, 0.0, TAU);
+                let _ = cr.fill();
+            }
+        }
+        "moustache" => {
+            fill_rounded(cr, px(-6.0), hy + 6.5 * s, 12.0 * s, 3.5 * s, 1.7 * s, hair);
+        }
+        _ => {}
+    }
+    // Smile (light on a beard).
+    set(cr, if extra == "beard" { CREAM } else { INK });
     cr.set_line_width(1.6 * s);
-    cr.arc(x, hy + 6.0 * s, 5.0 * s, 0.3, std::f64::consts::PI - 0.3);
+    let my = if extra == "moustache" { 7.5 } else { 6.0 };
+    cr.new_sub_path();
+    cr.arc(x, hy + my * s, 5.0 * s, 0.3, PI - 0.3);
     let _ = cr.stroke();
 }
 
@@ -811,7 +1109,7 @@ impl Office {
         let seat_y = floor_y - 34.0;
         for (i, p) in free.iter().take(3).enumerate() {
             let cx = sofa_x + sofa_w * (i as f64 + 0.5) / 3.0;
-            character(cr, &p.slug, cx, seat_y, 0.62, t, false);
+            character(cr, &p.look, &SOFA_BEHIND, cx, seat_y, 0.62, t, false);
             let hit = Hit::Person(p.slug.clone());
             self.hit(
                 cx - 16.0,
@@ -943,7 +1241,8 @@ impl Office {
     }
 
     fn office(&self, cr: &Context, x: f64, y0: f64, index: usize, p: &Person, t: f64) {
-        let wall = WALLS[index % WALLS.len()];
+        let wall_hex = WALLS[index % WALLS.len()];
+        let wall = rgb(wall_hex);
         let floor_y = y0 + ROOM_H - FLOOR_H;
         rect(cr, x, y0, OFFICE_W, ROOM_H, wall);
         rect(cr, x, y0, 4.0, ROOM_H, INK);
@@ -1052,7 +1351,8 @@ impl Office {
         if p.doing != Doing::Free {
             character(
                 cr,
-                &p.slug,
+                &p.look,
+                &[wall_hex],
                 cx,
                 desk_y + 6.0,
                 1.0,
@@ -1088,8 +1388,17 @@ impl Office {
             rect(cr, tx + 87.0, ty + 8.0, 5.0, 26.0, WOOD_LIGHT);
             for (k, what) in p.interns.iter().take(3).enumerate() {
                 let ix = tx + 18.0 + k as f64 * 31.0;
-                let id = format!("{}#{k}", p.slug);
-                character_in(cr, &id, &p.slug, ix, ty + 2.0, 0.5, t + k as f64, true);
+                let intern = p.look.intern(k);
+                character(
+                    cr,
+                    &intern,
+                    &[wall_hex],
+                    ix,
+                    ty + 2.0,
+                    0.5,
+                    t + k as f64,
+                    true,
+                );
                 // Badge.
                 rect(cr, ix - 5.0, ty - 15.0, 10.0, 6.0, MUSTARD);
                 self.hit(

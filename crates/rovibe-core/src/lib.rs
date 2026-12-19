@@ -33,6 +33,7 @@ pub mod library;
 pub mod live;
 pub mod live_chart;
 pub mod locks;
+pub mod look;
 pub mod mcp_setup;
 pub mod memhooks;
 pub mod memory;
