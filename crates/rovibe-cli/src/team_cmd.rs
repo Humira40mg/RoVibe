@@ -140,7 +140,7 @@ pub enum TeamCmd {
     Carnet {
         employee: String,
         /// Add a lesson.
-        #[arg(long, conflicts_with_all = ["edit", "remove", "accept"])]
+        #[arg(long, conflicts_with_all = ["edit", "remove", "accept", "forget", "unforget"])]
         add: Option<String>,
         /// Fix a lesson (its id, e.g. c3) with --text.
         #[arg(long, requires = "text")]
@@ -153,6 +153,15 @@ pub enum TeamCmd {
         /// Accept a proposed lesson (learning: ask).
         #[arg(long)]
         accept: Option<String>,
+        /// Remove a lesson for good (its id): it goes to OUBLIS.md and is never learned again.
+        #[arg(long)]
+        forget: Option<String>,
+        /// Allow a forgotten lesson again (its text): back in the playbook.
+        #[arg(long)]
+        unforget: Option<String>,
+        /// List the forgotten lessons.
+        #[arg(long)]
+        forgotten: bool,
         #[arg(long)]
         env: Option<String>,
     },
@@ -601,9 +610,22 @@ pub fn team_cmd(c: TeamCmd, json: bool) -> anyhow::Result<()> {
             text,
             remove,
             accept,
+            forget,
+            unforget,
+            forgotten,
             env,
         } => {
             let e = env_of(&ctx, env.as_deref())?;
+            if forgotten {
+                let f = team::forgotten(e, &employee)?;
+                if json {
+                    return print_json(&f);
+                }
+                for x in f {
+                    println!("{x}");
+                }
+                return Ok(());
+            }
             let change = if let Some(t) = add {
                 Some(team::playbook_add(e, &employee, &t, "user", git, max)?)
             } else if let Some(id) = edit {
@@ -619,6 +641,10 @@ pub fn team_cmd(c: TeamCmd, json: bool) -> anyhow::Result<()> {
                 Some(team::playbook_remove(e, &employee, &id, git, max)?)
             } else if let Some(id) = accept {
                 Some(team::playbook_accept(e, &employee, &id, git, max)?)
+            } else if let Some(id) = forget {
+                Some(team::playbook_forget(e, &employee, &id, git, max)?)
+            } else if let Some(t) = unforget {
+                Some(team::playbook_unforget(e, &employee, &t, git, max)?)
             } else {
                 None
             };

@@ -717,6 +717,18 @@ impl App {
                 team.show_mission_dialog(&slug)
             });
         }
+        if let Ok(slug) = std::env::var("ROVIBE_EMPLOYEE_MENU") {
+            let team = a.team.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(2000), move || {
+                team.show_employee_menu(&slug)
+            });
+        }
+        if let Ok(slug) = std::env::var("ROVIBE_LEARNED") {
+            let team = a.team.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+                team.show_learned(&slug)
+            });
+        }
         if let Ok(slug) = std::env::var("ROVIBE_CHAT") {
             let team = a.team.clone();
             glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
