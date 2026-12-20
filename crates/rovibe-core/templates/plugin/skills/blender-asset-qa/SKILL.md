@@ -17,11 +17,16 @@ bundled with RoVibe are not available.
 Never assume a generated or edited mesh is correct. Check it with numbers, then look at it.
 
 ## Procedure
+0. **RoVibe's quick check**: `mcp__rovibe__blender_check` (with `max_tris`, your budget) gives the model's numbers
+   against Roblox's limits in a few hundred tokens: triangles per mesh, materials, UVs, broken geometry, bone
+   influences, textures, size in studs, origin. Fix until `ok` is true before anything else, and look at the
+   numbers before any picture: they cost far less than renders and catch what renders hide.
 1. **Automated check**, passing one asset's objects together:
    `scripts/qa_check.py -- --objects Body Head Hat --profile game`
    Profiles: `game` (default), `render` (lenient), `print` (watertight required), `roblox` (20k tris/mesh, watertight, no n-gons, ≤4 influences).
 2. **Fix every `errors` entry** (table below), then re-run until `"pass": true`. Each warning must be either fixed or explicitly accepted, with the reason reported to the user.
-3. **Visual check, always**:
+3. **Visual check, always, once the numbers pass** (pictures cost many more tokens than numbers, and every picture is
+   read again at each later turn: ask for the views you need in one call, not one call per view):
    - RoVibe: `mcp__rovibe__blender_render` with several views (`iso`, `front`, `right`, `top`, `iso_back`). For one colour per object or wireframe, run `review_shots.run(objects=[...], out="/abs/path/sheet.png", mode="random")` (then `mode="wire"`) through `blender_run`, then put the sheet on RoVibe's Blender page with `mcp__rovibe__blender_show` (it comes back to you as an image).
    - Headless: `scripts/review_shots.py -- --objects ... --mode random` (one color per object, which makes detached pieces obvious), then `--mode wire` for topology. Open the returned PNG.
 4. Report: tris per object, issues fixed, and remaining accepted warnings.

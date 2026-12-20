@@ -403,6 +403,12 @@ pub struct BlenderRunArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema, Default)]
+pub struct BlenderCheckArgs {
+    /// Triangle budget of the whole model (e.g. 2000 for a small prop, 10000 for a building).
+    pub max_tris: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema, Default)]
 pub struct BlenderRenderArgs {
     /// Views: iso (default), front, back, right, left, top, iso_back, or camera (the scene's own camera).
     pub views: Option<Vec<String>>,
@@ -2401,6 +2407,24 @@ dimensions, polygons and materials."
         let (cfg, paths) = self.cfg_paths()?;
         let scene = blender_scene_name();
         let v = blocking(move || rovibe_core::blender::info(&cfg, &paths, &scene)).await?;
+        to_text(&v)
+    }
+
+    #[tool(
+        description = "CHECK your model in RoVibe's Blender against Roblox's limits, in numbers, before rendering: \
+triangles per mesh (Roblox: 20,000 max) and in all (max_tris: your budget), materials (one per mesh in Roblox), UV \
+maps and UVs outside 0-1, non-manifold edges, loose vertices, faces with no area, bone influences (4 max), textures \
+(1024 is enough, 4096 max), unapplied scale, size in metres and studs, and whether it sits on the origin. `ok` is \
+false while there is an error. Fix and check again until ok, THEN render once to look at it."
+    )]
+    async fn blender_check(
+        &self,
+        Parameters(a): Parameters<BlenderCheckArgs>,
+    ) -> Result<String, String> {
+        let (cfg, paths) = self.cfg_paths()?;
+        let scene = blender_scene_name();
+        let v = blocking(move || rovibe_core::blender::check(&cfg, &paths, &scene, a.max_tris))
+            .await?;
         to_text(&v)
     }
 

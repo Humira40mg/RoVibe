@@ -16,6 +16,22 @@ bundled with RoVibe are not available.
 
 The execution model is in `blender-core`. Run `blender-asset-qa` (and `blender-game-optimization` for budgets) **before** exporting.
 
+## Into a Roblox game (RoVibe)
+
+Every 3D model of a game goes this way; none is built from parts in Studio.
+
+1. `mcp__rovibe__blender_check` (with your triangle budget) until `ok`, then one render to look at it
+   (`blender-asset-qa`).
+2. Export with the `roblox_gltf` preset (or `roblox` for FBX) into the game's folder, in a folder that says what
+   it holds: `assets/models/props/crate.glb`. Register it: `assets_register` (name, description, keywords, style),
+   `assets_link_to_game`.
+3. **Upload** (permanent and moderated: before the first one, tell the user which files and wait for their
+   yes): through the Studio MCP's Open Cloud access (`open_cloud_invoke`, Assets API, type Model) when it can read
+   the file, or `node <roblox-vfx-animation>/scripts/upload.mjs Model crate.glb` with the game's API key. Then
+   `assets_mark_uploaded` with the id. Without either, ask the user to import the file with Studio's 3D Importer.
+4. In the game's **world** (`studio_switch` target `world`): `insert_asset` with the id, place it (relative to the
+   map's origin, see `building-maps`), and look at it once with `studio_angles`.
+
 ## One call
 ```
 scripts/export_asset.py -- --preset unreal_skeletal --objects SK_Hero --out //export/SK_Hero.fbx

@@ -450,13 +450,15 @@ None of these is pre-allowed: Claude Code asks the user before each call. An emp
 One shared `blender -b` process, started on demand (or with the window) and stopped after `[blender] idle_minutes`
 without a request. Each agent works in its own scene (named after the agent), so agents never see each other's
 objects; requests run one at a time. Renders also appear on the window's Blender page. See [BLENDER.md](BLENDER.md).
-`blender_scene`, `blender_render`, `blender_show`, `blender_view_asset`, `blender_import` and `blender_reset` are pre-allowed;
+`blender_scene`, `blender_check`, `blender_render`, `blender_show`, `blender_view_asset`, `blender_import` and `blender_reset` are
+pre-allowed;
 `blender_run` and `blender_export` ask the user (permission mode permitting).
 
 | Tool | Arguments | Does |
 |---|---|---|
 | `blender_run` | `code` | Runs Blender Python in the agent's scene (`bpy`, `scene`, `Vector`, `math` defined); returns what it prints and `result` |
 | `blender_scene` | | Objects of the scene: type, transform, dimensions, polygons, materials |
+| `blender_check` | `max_tris?` | The model's numbers against Roblox's limits (triangles per mesh and in all, materials, UVs, non-manifold edges, loose vertices, empty faces, bone influences, textures, unapplied scale, size in metres and studs, origin), with `ok` and a list of problems: a few hundred tokens, before any render |
 | `blender_render` | `views?`, `size?`, `engine?`, `yaw?`, `pitch?` | Renders the scene, framed on its objects, and returns the images (MCP image content) |
 | `blender_show` | `files`, `label?` | Puts images the agent made (VFX textures, flipbooks, QA sheets) on the Blender page, in its scene's history, and returns them |
 | `blender_view_asset` | `asset_id`, `views?` | Renders a 3D model of the asset library alone (iso and front by default) and returns the images |

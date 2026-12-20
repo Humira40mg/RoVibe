@@ -1011,7 +1011,7 @@ pub fn guard_hook(cfg: &Config, rovibe: &Path) -> Value {
 /// agent's own state, asset cards and reuse, and players' feedback (the developer hands it to agents; `stats.feedback_agent_replies =
 /// "draft"` keeps their replies for the developer's yes). Locks, `studio_switch` and asset changes still
 /// ask (permission mode permitting).
-pub const ROVIBE_ALLOWED: [&str; 35] = [
+pub const ROVIBE_ALLOWED: [&str; 36] = [
     "game_list",
     "game_show",
     "lock_status",
@@ -1042,6 +1042,7 @@ pub const ROVIBE_ALLOWED: [&str; 35] = [
     "feedback_triage",
     "feedback_reply",
     "blender_scene",
+    "blender_check",
     "blender_render",
     "blender_show",
     "blender_view_asset",
@@ -1336,7 +1337,10 @@ fn brief(g: &Game, name: &str) -> String {
          making any sound, texture or model; make every 3D model (prop, building, character, vehicle, weapon) in \
          RoVibe's Blender (blender_run, then export and upload it), never from Parts, Unions or CSG in Studio: \
          Studio is for laying out the map, terrain, lighting, placing models and scripts; search the game memory (memory_search) before building a system, \
-         and record what you built, where and why (memory_write) when you finish. To see a 3D model \
+         and record what you built, where and why (memory_write) when you finish. Read an instance or a \
+         script before you change it, never from memory. Every call sends the conversation again: do many \
+         Studio actions in one execute_luau script that returns only what you need, and prefer one sheet \
+         (studio_views, studio_angles, studio_film) to several screenshots. To see a 3D model \
          (an asset of the library or what you built), use RoVibe's shared headless Blender: blender_view_asset \
          for a library asset, blender_run then blender_render for your own scene; the images come back to you \
          and the user sees them on RoVibe's Blender page. Put images you make another way (VFX textures, flipbooks, \

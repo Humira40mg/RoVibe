@@ -319,8 +319,123 @@ def op_drop(s, req):
     return {"dropped": True}
 
 
+# Roblox's limits for an imported mesh (docs/BLENDER.md): beyond them the import fails or Roblox
+# simplifies the mesh on its own.
+ROBLOX_MAX_TRIS = 20000
+ROBLOX_MAX_TEXTURE = 4096
+TEXTURE_SANE = 1024
+STUD_M = 0.28  # one stud in metres
+
+
+def op_check(s, req):
+    """A model's numbers against Roblox's limits, without rendering: triangles, materials, UVs, broken
+    geometry, skin weights, textures, size in studs, origin. A few hundred tokens instead of images."""
+    import bmesh
+    budget = req.get("max_tris")
+    dg = bpy.context.evaluated_depsgraph_get()
+    meshes = [o for o in s.objects if o.type == "MESH" and not o.hide_render]
+    if not meshes:
+        raise ValueError("no mesh in the scene")
+    problems, rows, total, images = [], [], 0, {}
+
+    def say(level, obj, what):
+        problems.append({"level": level, "object": obj, "what": what})
+
+    for o in meshes:
+        me = o.evaluated_get(dg).to_mesh()
+        try:
+            bm = bmesh.new()
+            bm.from_mesh(me)
+            tris = sum(len(f.verts) - 2 for f in bm.faces)
+            non_manifold = sum(1 for e in bm.edges if len(e.link_faces) > 2)
+            boundary = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+            loose = sum(1 for v in bm.verts if not v.link_edges)
+            zero = sum(1 for f in bm.faces if f.calc_area() < 1e-10)
+            uv_out = 0
+            uv_n = 0
+            if bm.loops.layers.uv:
+                lay = bm.loops.layers.uv.active
+                for f in bm.faces:
+                    for l in f.loops:
+                        u, v = l[lay].uv
+                        uv_n += 1
+                        if u < -1e-4 or u > 1.0001 or v < -1e-4 or v > 1.0001:
+                            uv_out += 1
+            bm.free()
+        finally:
+            o.evaluated_get(dg).to_mesh_clear()
+        mats = [m for m in o.data.materials if m]
+        groups = len(o.vertex_groups)
+        influences = 0
+        if groups:
+            influences = max((sum(1 for g in v.groups if g.weight > 1e-4) for v in o.data.vertices), default=0)
+        total += tris
+        row = {"name": o.name, "tris": tris, "materials": len(mats), "uv_maps": len(o.data.uv_layers)}
+        for k, v in (("non_manifold_edges", non_manifold), ("open_edges", boundary), ("loose_verts", loose),
+                     ("zero_area_faces", zero), ("max_bone_influences", influences)):
+            if v:
+                row[k] = v
+        if uv_n and uv_out:
+            row["uv_outside_0_1"] = round(uv_out / uv_n, 3)
+        rows.append(row)
+        if tris > ROBLOX_MAX_TRIS:
+            say("error", o.name, "%d triangles: Roblox takes at most %d per mesh (decimate or split)" % (tris, ROBLOX_MAX_TRIS))
+        if len(mats) > 1:
+            say("warn", o.name, "%d materials: Roblox gives a mesh one material (SurfaceAppearance); bake them into one texture or split by material" % len(mats))
+        if not o.data.uv_layers:
+            say("error", o.name, "no UV map: textures cannot be applied")
+        elif len(o.data.uv_layers) > 1:
+            say("warn", o.name, "%d UV maps: Roblox reads only the first" % len(o.data.uv_layers))
+        if uv_n and uv_out:
+            say("warn", o.name, "%.0f%% of UVs outside 0-1 (tiling is lost in Roblox)" % (100.0 * uv_out / uv_n))
+        if non_manifold:
+            say("error", o.name, "%d non-manifold edges (more than two faces on an edge)" % non_manifold)
+        if loose:
+            say("warn", o.name, "%d loose vertices" % loose)
+        if zero:
+            say("warn", o.name, "%d faces with no area" % zero)
+        if influences > 4:
+            say("error", o.name, "up to %d bone influences on a vertex: Roblox takes 4" % influences)
+        if any(abs(v - 1.0) > 1e-4 for v in o.scale) or any(v < 0 for v in o.scale):
+            say("warn", o.name, "scale not applied (%s): apply it before export" % ", ".join("%.3g" % v for v in o.scale))
+        for m in mats:
+            if m.use_nodes:
+                for n in m.node_tree.nodes:
+                    if n.type == "TEX_IMAGE" and n.image is not None:
+                        images[n.image.name] = tuple(n.image.size)
+    for name, (w, h) in images.items():
+        if max(w, h) > ROBLOX_MAX_TEXTURE:
+            say("error", name, "texture %dx%d: Roblox takes at most %d" % (w, h, ROBLOX_MAX_TEXTURE))
+        elif max(w, h) > TEXTURE_SANE:
+            say("warn", name, "texture %dx%d: 1024 is enough for most props" % (w, h))
+    if budget and total > budget:
+        say("error", None, "%d triangles in all, over the budget of %d" % (total, budget))
+    lo, hi, _ = bbox(meshes)
+    size = hi - lo
+    centre = (lo + hi) / 2
+    origin = {"x": round(centre.x, 3), "y": round(centre.y, 3), "bottom_z": round(lo.z, 3)}
+    if abs(lo.z) > max(0.02, 0.05 * size.z):
+        say("warn", None, "the model's bottom is at z=%.3f: put it on the ground (z=0) so it sits on the floor in Roblox" % lo.z)
+    if max(abs(centre.x), abs(centre.y)) > max(0.02, 0.05 * max(size.x, size.y)):
+        say("warn", None, "not centred on the origin (x=%.3f, y=%.3f): Roblox pivots around it" % (centre.x, centre.y))
+    errors = sum(1 for p in problems if p["level"] == "error")
+    return {
+        "ok": errors == 0,
+        "errors": errors,
+        "warnings": len(problems) - errors,
+        "triangles": total,
+        "meshes": len(meshes),
+        "size_m": [round(v, 3) for v in size],
+        "size_studs": [round(v / STUD_M, 1) for v in size],
+        "origin": origin,
+        "textures": {k: list(v) for k, v in list(images.items())[:12]},
+        "objects": rows[:30],
+        "problems": problems[:40],
+    }
+
+
 OPS = {"ping": op_ping, "exec": op_exec, "info": op_info, "render": op_render, "import": op_import,
-       "export": op_export, "reset": op_reset, "drop": op_drop}
+       "export": op_export, "reset": op_reset, "drop": op_drop, "check": op_check}
 
 
 def handle(conn):
