@@ -30,6 +30,9 @@ pub enum AgentCmd {
         /// Claude model (alias such as `sonnet`, or a full name).
         #[arg(long)]
         model: Option<String>,
+        /// Claude Code effort for the whole session (low, medium, high, xhigh).
+        #[arg(long)]
+        effort: Option<String>,
         /// Claude Code permission mode (manual, acceptEdits, auto, plan…).
         #[arg(long)]
         permission_mode: Option<String>,
@@ -207,6 +210,7 @@ pub fn agent_cmd(c: AgentCmd, json: bool) -> anyhow::Result<()> {
             task,
             name,
             model,
+            effort,
             permission_mode,
             agent,
             backend,
@@ -228,6 +232,7 @@ pub fn agent_cmd(c: AgentCmd, json: bool) -> anyhow::Result<()> {
                     task,
                     name,
                     model,
+                    effort,
                     permission_mode,
                     agent,
                     backend,

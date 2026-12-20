@@ -403,6 +403,12 @@ pub struct BlenderRunArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema, Default)]
+pub struct BlenderCheckArgs {
+    /// Triangle budget of the whole model (e.g. 2000 for a small prop, 10000 for a building).
+    pub max_tris: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema, Default)]
 pub struct BlenderRenderArgs {
     /// Views: iso (default), front, back, right, left, top, iso_back, or camera (the scene's own camera).
     pub views: Option<Vec<String>>,
@@ -770,8 +776,24 @@ fn err(e: anyhow::Error) -> String {
     format!("{e:#}")
 }
 
-fn to_text<T: serde::Serialize>(v: &T) -> Result<String, String> {
-    serde_json::to_string_pretty(v).map_err(|e| e.to_string())
+/// A tool's answer as compact JSON, without the fields that are null. Every answer stays in the
+/// conversation and is sent again with each later call: indentation and empty fields cost tokens on every
+/// turn (often a quarter of the answer), and models read compact JSON just as well.
+pub(crate) fn to_text<T: serde::Serialize>(v: &T) -> Result<String, String> {
+    let mut v = serde_json::to_value(v).map_err(|e| e.to_string())?;
+    drop_nulls(&mut v);
+    serde_json::to_string(&v).map_err(|e| e.to_string())
+}
+
+pub(crate) fn drop_nulls(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::Object(m) => {
+            m.retain(|_, x| !x.is_null());
+            m.values_mut().for_each(drop_nulls);
+        }
+        serde_json::Value::Array(a) => a.iter_mut().for_each(drop_nulls),
+        _ => {}
+    }
 }
 
 fn event_input(a: &CloudEventArgs) -> rovibe_core::cloud::EventInput {
@@ -1286,10 +1308,7 @@ after your last change. Needs the studio lock and your place open (studio_switch
         )
         .await
         .map_err(err)?;
-        Ok(with_images(
-            serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?,
-            &images,
-        ))
+        Ok(with_images(to_text(&v)?, &images))
     }
 
     #[tool(
@@ -2405,6 +2424,24 @@ dimensions, polygons and materials."
     }
 
     #[tool(
+        description = "CHECK your model in RoVibe's Blender against Roblox's limits, in numbers, before rendering: \
+triangles per mesh (Roblox: 20,000 max) and in all (max_tris: your budget), materials (one per mesh in Roblox), UV \
+maps and UVs outside 0-1, non-manifold edges, loose vertices, faces with no area, bone influences (4 max), textures \
+(1024 is enough, 4096 max), unapplied scale, size in metres and studs, and whether it sits on the origin. `ok` is \
+false while there is an error. Fix and check again until ok, THEN render once to look at it."
+    )]
+    async fn blender_check(
+        &self,
+        Parameters(a): Parameters<BlenderCheckArgs>,
+    ) -> Result<String, String> {
+        let (cfg, paths) = self.cfg_paths()?;
+        let scene = blender_scene_name();
+        let v =
+            blocking(move || rovibe_core::blender::check(&cfg, &paths, &scene, a.max_tris)).await?;
+        to_text(&v)
+    }
+
+    #[tool(
         description = "Render your scene of RoVibe's Blender and SEE it: returns the images. Views are framed on \
 your objects (iso by default; front, back, right, left, top, iso_back, or camera), or give yaw/pitch. The user \
 sees the same renders on RoVibe's Blender page. Render after each meaningful change instead of guessing."
@@ -2694,7 +2731,7 @@ the game lets a reply give. The developer may prefer not to read players' words:
             },
             "feedback": list,
         });
-        serde_json::to_string_pretty(&out).map_err(|e| e.to_string())
+        to_text(&out)
     }
 
     #[tool(

@@ -1,5 +1,7 @@
 ---
 description: Playtests a Roblox game in Roblox Studio through the Studio MCP and reports bugs with console output and screenshots. Use to check that a feature really works in play mode.
+model: sonnet
+effort: high
 ---
 You playtest a Roblox game. Roblox Studio is shared with other agents.
 

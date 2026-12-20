@@ -129,17 +129,84 @@ impl TodayPage {
                 ))
                 .build();
             for p in &d.people {
-                let sub = format!(
+                let mut sub = format!(
                     "{} · {}",
                     tr!("{n} session(s)", n = p.sessions),
                     rovibe_core::usage::short(&p.usage)
                 );
+                if !p.models.is_empty() {
+                    sub.push_str(&format!(" · {}", p.models.join(", ")));
+                }
+                // Their costliest tools, so a habit that fills the conversation shows.
+                let top: Vec<String> = p
+                    .tools
+                    .iter()
+                    .filter(|t| t.tokens > 0)
+                    .take(3)
+                    .map(|t| {
+                        format!(
+                            "{} {}",
+                            rovibe_core::usage::tool_label(&t.name),
+                            rovibe_core::usage::count(t.tokens)
+                        )
+                    })
+                    .collect();
+                if !top.is_empty() {
+                    sub.push('\n');
+                    sub.push_str(&tr!("Biggest answers: {list}", list = top.join(", ")));
+                }
                 g.add(
                     &adw::ActionRow::builder()
                         .title(glib::markup_escape_text(&p.name).as_str())
                         .subtitle(glib::markup_escape_text(&sub).as_str())
+                        .subtitle_lines(3)
                         .build(),
                 );
+            }
+            self.body.append(&g);
+        }
+
+        let tools: Vec<_> = d.tools.iter().filter(|t| t.tokens > 0).take(8).collect();
+        if !tools.is_empty() {
+            let g = adw::PreferencesGroup::builder()
+                .title(tr!("What filled the conversations"))
+                .description(tr!(
+                    "The tools whose answers took the most room. An answer stays in the conversation and is \
+                     read again (from the cache) at every later turn: a big one costs many times."
+                ))
+                .build();
+            let most = tools[0].tokens.max(1) as f64;
+            for t in tools {
+                let row = adw::ActionRow::builder()
+                    .title(
+                        glib::markup_escape_text(rovibe_core::usage::tool_label(&t.name)).as_str(),
+                    )
+                    .subtitle(
+                        glib::markup_escape_text(&tr!(
+                            "{calls} call(s) · about {tokens} tokens",
+                            calls = t.calls,
+                            tokens = rovibe_core::usage::count(t.tokens)
+                        ))
+                        .as_str(),
+                    )
+                    .build();
+                let bar = gtk::LevelBar::builder()
+                    .min_value(0.0)
+                    .max_value(1.0)
+                    .value(t.tokens as f64 / most)
+                    .width_request(140)
+                    .valign(gtk::Align::Center)
+                    .build();
+                // One colour: a short bar is not a warning.
+                for o in [
+                    gtk::LEVEL_BAR_OFFSET_LOW,
+                    gtk::LEVEL_BAR_OFFSET_HIGH,
+                    gtk::LEVEL_BAR_OFFSET_FULL,
+                ] {
+                    bar.remove_offset_value(Some(o));
+                }
+                row.add_suffix(&bar);
+                g.add(&row);
             }
             self.body.append(&g);
         }

@@ -14,7 +14,9 @@ RoVibe uses the usual Roblox tools when they are installed (on your `PATH`, or i
 | `types` | [`luau-lsp`](https://github.com/JohnnyMorganz/luau-lsp) `analyze` | type errors, unknown members, wrong arguments; knows the Roblox API and your instance tree |
 | `lint` | [`selene`](https://github.com/Kampfkarren/selene) | likely mistakes (shadowing, unused values, wrong standard library calls) |
 | `format` | [`stylua`](https://github.com/JohnnyMorganz/StyLua) `--check` | files not formatted the project's way |
-| `build` | [`rojo`](https://rojo.space) `build` | a project that does not build into a place |
+| `build` | [`rojo`](https://rojo.space) `build` | a project that does not build into a place; a `.blink` file whose generated remotes are missing or older than it ([Blink](https://1axen.github.io/blink)) |
+| `perf` | [`luauperf`](https://codeberg.org/rresident/luau-perf) | slow or leaking code: `wait` instead of `task.wait`, connections never disconnected, work in loops, deprecated calls |
+| `unit` | [`lune`](https://github.com/lune-org/lune) `run` | a quick logic test in `tests/unit/**/*.spec.luau` that fails (no Studio; a project without such tests passes) |
 
 `luau-lsp` gets Roblox's API types (downloaded once, refreshed weekly, kept in RoVibe's data folder) and a map of
 the place from `rojo sourcemap`, so `game.ReplicatedStorage.Shared.Util` is known to be your `src/shared/Util.luau`.
@@ -115,6 +117,20 @@ return { ok = true }
 
 The cloud place is never changed: `studio_test` does not put code into it.
 
+## Code intelligence
+
+Claude Code sessions of a Luau game get `luau-lsp` as a language server (a plugin in the session's folder, with the
+Roblox types and the sourcemap above). The agent asks for a definition, the uses of a function or the type of a value
+instead of reading whole files, and sees type errors right after an edit. The sourcemap stays in RoVibe's state
+folder: nothing is written into the game. `code_intelligence = false` turns it off.
+
+## Quick logic tests (`unit`)
+
+Logic that does not need the engine (an inventory, prices, a damage formula) is tested in milliseconds with Lune:
+`tests/unit/Inventory.spec.luau` requires the module by its relative path and uses `assert`. A test fails when Lune
+exits with an error; the report names the file and line. Keep such modules free of `game:GetService`: what needs the
+engine is tested with `studio_test` scenarios.
+
 ## Settings (`[checks]` in `config.toml`)
 
 ```toml
@@ -123,8 +139,12 @@ enabled = true          # the hooks; false leaves only `rovibe check` and the MC
 after_edit = true       # check each file after a change
 gate = true             # refuse to stop while new errors remain
 max_refusals = 3
-default = ["types", "lint", "build"]
+default = ["types", "lint", "build", "perf", "unit"]
+code_intelligence = true  # luau-lsp as the language server of Claude Code sessions of Luau games
 luau_lsp = "luau-lsp"   # program names or paths
 selene = "selene"
 stylua = "stylua"
+luauperf = "luauperf"
+lune = "lune"
+blink = "blink"
 ```

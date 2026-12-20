@@ -297,6 +297,22 @@ pub fn info(cfg: &Config, paths: &Paths, scene: &str) -> anyhow::Result<Value> {
     )
 }
 
+/// The numbers of the model in `scene` against Roblox's limits (triangles per mesh, materials, UVs,
+/// broken geometry, bone influences, textures, size in studs, origin), with `ok` false on an error.
+/// `max_tris`: the budget of the whole model.
+pub fn check(
+    cfg: &Config,
+    paths: &Paths,
+    scene: &str,
+    max_tris: Option<u64>,
+) -> anyhow::Result<Value> {
+    let mut req = json!({ "op": "check", "scene": scene });
+    if let Some(m) = max_tris {
+        req["max_tris"] = json!(m);
+    }
+    call(cfg, paths, req, Duration::from_secs(120))
+}
+
 /// One rendered image.
 #[derive(Debug, Clone, Serialize)]
 pub struct Render {

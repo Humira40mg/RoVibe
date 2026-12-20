@@ -128,7 +128,7 @@ impl OrchestratorServer {
                 json!({ "game": g.slug, "name": g.name, "agents": ags })
             })
             .collect();
-        serde_json::to_string_pretty(&games).map_err(|e| e.to_string())
+        crate::to_text(&games)
     }
 
     #[tool(
@@ -152,7 +152,7 @@ impl OrchestratorServer {
             "last_answer": agents::last_answer(&ctx.paths, ag.id),
             "screen": screen,
         });
-        serde_json::to_string_pretty(&out).map_err(|e| e.to_string())
+        crate::to_text(&out)
     }
 
     #[tool(

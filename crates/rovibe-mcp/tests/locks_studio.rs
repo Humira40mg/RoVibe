@@ -116,6 +116,7 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
             "assets_search",
             "assets_styles",
             "assets_use",
+            "blender_check",
             "blender_export",
             "blender_import",
             "blender_render",
@@ -188,7 +189,7 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
     )
     .await;
     assert!(ok, "{t}");
-    assert!(t.contains("\"outcome\": \"acquired\""), "{t}");
+    assert!(t.contains("\"outcome\":\"acquired\""), "{t}");
     let (_, t) = call(
         &client,
         "lock_acquire",
@@ -220,7 +221,7 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
         serde_json::json!({ "game": "boat-game", "target": "world" }),
     )
     .await;
-    assert!(t.contains("\"reused\": true"), "{t}");
+    assert!(t.contains("\"reused\":true"), "{t}");
 
     // Another game's world, same file name: never taken for the open one. Saved, closed, launched.
     for (slug, w) in [("space-game", &world2), ("boat-game", &world)] {
@@ -325,7 +326,7 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
     .await;
     assert!(t.contains("expires_at"), "{t}");
     let (_, t) = call(&client, "lock_status", serde_json::json!({})).await;
-    assert!(t.contains("\"resource\": \"studio\""), "{t}");
+    assert!(t.contains("\"resource\":\"studio\""), "{t}");
 
     // Release ends the world session: saved, backed up, size checked.
     let (ok, t) = call(

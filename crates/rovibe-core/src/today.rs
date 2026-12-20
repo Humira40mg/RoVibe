@@ -71,6 +71,10 @@ pub struct Person {
     pub name: String,
     pub sessions: u64,
     pub usage: Usage,
+    /// The models their sessions ran on (`opus`, `sonnet`…), when RoVibe chose one.
+    pub models: Vec<String>,
+    /// Their tools, the ones that filled their conversations most first.
+    pub tools: Vec<usage::ToolCost>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -82,6 +86,8 @@ pub struct Digest {
     pub lines: Vec<Line>,
     /// Who worked today and what it cost.
     pub people: Vec<Person>,
+    /// Every session's tools together, the biggest answers first.
+    pub tools: Vec<usage::ToolCost>,
 }
 
 fn detail(action: &str, d: &Value) -> String {
@@ -175,6 +181,7 @@ pub fn digest(
         });
     }
     // Who worked: sessions started or active today.
+    let mut tools: Vec<usage::ToolCost> = vec![];
     let mut people: BTreeMap<String, Person> = BTreeMap::new();
     for a in agents
         .iter()
@@ -185,9 +192,17 @@ pub fn digest(
             name,
             sessions: 0,
             usage: Usage::default(),
+            models: vec![],
+            tools: vec![],
         });
         p.sessions += 1;
         p.usage.add(&usage::of_agent(paths, a));
+        if let Some(m) = a.model.as_ref().filter(|m| !p.models.contains(m)) {
+            p.models.push(m.clone());
+        }
+        let t = usage::tools_of_agent(paths, a);
+        usage::add_tools(&mut p.tools, &t);
+        usage::add_tools(&mut tools, &t);
     }
     let mut people: Vec<Person> = people.into_values().collect();
     people.sort_by_key(|p| std::cmp::Reverse(p.usage.tokens()));
@@ -199,6 +214,7 @@ pub fn digest(
             .collect(),
         lines,
         people,
+        tools,
     })
 }
 

@@ -13,6 +13,25 @@ and never change it. *Learns on their own* off means the lessons they want to ad
 yes. Same thing on the command line: `rovibe team hire Lea --expect "…" --cli agy`. Rights (`--right studio`,
 `assets`, `publish`, `cloud`) are described in [MEMORY.md](MEMORY.md#employees).
 
+### Model and effort
+
+A Claude Code employee works with a model and an effort (`effortLevel`), set once per session: changing either in
+the middle of a conversation makes some models read the whole conversation again without the cache.
+
+- **Automatic** (the default): RoVibe picks from the specialty. Anything that creates or judges the game (code,
+  3D in Blender, maps, VFX, UI, design, tests, or no specialty) gets **Opus at high effort**. Well-scoped reading
+  and answering gets **Sonnet**: stats and players' feedback at medium effort, music and sound prompts at high
+  effort. Proofreading gets **Haiku**. When a specialty names both kinds ("stats and code"), the strong one wins.
+- **Your choice**: *Model* and *Effort* in **Recruit…**, or **Change…** on the *Model* row of their profile, or
+  `rovibe team work lea --model sonnet --effort high` (`auto` goes back to RoVibe's pick).
+- **While they work**: *From their next session*, or *Now, in a new conversation* (`--now`): RoVibe archives
+  the conversation, writes the mission's handover note from it, ends the session and starts a new one on the new
+  model that goes on with the same mission from that note (a chat starts again as a new chat that can search the
+  old one). The new model never reads the old conversation, which would cost it in full.
+
+Other CLIs keep their own default model unless you give one. Agents started without an employee use `[agents]
+model` and `[agents] effort`.
+
 ### Their look in the office
 
 Each employee gets a look at random when hired: a top among ten (t-shirt, ringer, sailor stripes, polo, sun
@@ -152,6 +171,11 @@ When a Claude Code employee starts a sub-agent (the `Agent` tool), an intern app
 office, wearing their colour, with the sub-agent's task as a tooltip, and leaves when it ends (hooks `PreToolUse`,
 `SubagentStart`, `SubagentStop`; a session end sends every intern home). Its result goes to its boss, so it writes no
 report. Other CLIs give no such signal: their sub-agents stay invisible.
+
+The four interns come with their own model: the 3D artist (models in Blender) works with Opus at high effort; the
+checker, the playtester and the audio intern with Sonnet at high effort. A sub-agent has its own conversation, so
+its model never touches its boss's cache. `[agents.subagent_models]` changes them, as `rovibe-checker = "haiku"` or
+`rovibe-audio = "opus:xhigh"`.
 
 ## A team per game
 

@@ -110,9 +110,9 @@ mod tests {
         for name in [
             "roblox-vfx-animation",
             "building-maps",
-            "building-3d-objects",
             "roblox-method",
             "roblox-retention",
+            "roblox-libraries",
             "blender-core",
             "blender-asset-qa",
             "blender-export-pipelines",
@@ -126,8 +126,8 @@ mod tests {
         assert!(has("skills/roblox-vfx-animation/LICENSE"));
         assert!(has("licenses/blender-skills-LICENSE"));
         assert!(has("licenses/roblox-dev-skills-LICENSE"));
-        // building-maps reads its neighbour's sheets.
-        assert!(has("skills/building-3d-objects/docs/spatial-patterns.md"));
+        // 3D models are made in Blender: no book builds them from parts in Studio.
+        assert!(!s.contains(&"building-3d-objects"));
         // roblox-retention reads its topic files and lists its sources.
         assert!(has("skills/roblox-retention/references/first-minute.md"));
         assert!(has(

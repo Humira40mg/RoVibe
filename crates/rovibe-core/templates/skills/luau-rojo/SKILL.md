@@ -29,14 +29,16 @@ lock), and code in `src/`.
 - Start new modules with `--!strict` and type public functions.
 - `local Players = game:GetService("Players")` at the top; require modules by path from their service:
   `require(game:GetService("ReplicatedStorage").Shared.Module)`.
-- Validate every argument that arrives through a `RemoteEvent` / `RemoteFunction` on the server.
+- Validate every argument that arrives through a `RemoteEvent` / `RemoteFunction` on the server. In a game
+  that describes its remotes in a `.blink` file, add remotes there (`roblox-libraries` book), not by hand.
 - Keep behaviour identical when restructuring: move code, then test in a scratch copy (`studio_switch` with
   `target: scratch`) before touching the real world.
 
 ## Write less code
 
 Before writing anything, stop at the first rung that works: 1. does it need to exist? 2. does this game already do
-it (`game_map`, grep)? 3. does a Roblox service do it? 4. the Luau standard library? 5. a package in `Packages/`?
+it (`game_map`, grep)? 3. does a Roblox service do it? 4. the Luau standard library? 5. a package the game has, or a
+proven one from the `roblox-libraries` book (ProfileStore, Trove, Promise, Vide, Blink)?
 6. one line? 7. otherwise the minimum, with no options nobody asked for. For features and bugs, follow the
 `roblox-method` skill (spec, small steps, scenario first, debugging).
 
@@ -45,7 +47,8 @@ it (`game_map`, grep)? 3. does a Roblox service do it? 4. the Luau standard libr
 You are not done until you have checked your work. Fix every problem you added; old ones are not yours.
 
 - `code_check` (rovibe MCP) runs `luau-lsp` (types, with the Roblox API and this project's instance tree),
-  `selene`, `stylua` and `rojo build` and answers with `file:line`. Run it after a change and before you finish.
+  `selene`, `stylua`, `rojo build`, `luauperf` (slow or leaking code) and the Lune logic tests in
+  `tests/unit/*.spec.luau`, and answers with `file:line`. Run it after a change and before you finish.
   (`rovibe check` does the same from a shell.) Claude Code sessions are also checked after each edit and before
   they stop.
 - A feature is only done when it ran. With the studio lock and a session open (`studio_switch`, `scratch` for

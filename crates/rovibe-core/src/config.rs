@@ -254,6 +254,14 @@ pub struct AgentSettings {
     pub claude_args: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Claude Code effort of agents started without an employee (`low`, `medium`, `high`, `xhigh`);
+    /// Claude's default when unset. Employees have their own (team.rs `work_of`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Model (and effort, `sonnet:high`) of RoVibe's sub-agents, by name (`rovibe-checker`…), instead of
+    /// the ones they come with.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub subagent_models: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
     /// Claude Code skills that only make sense in roblox-ts games: switched off in the code folder of
@@ -392,6 +400,8 @@ impl Default for AgentSettings {
             backend: "claude-bg".into(),
             claude_args: vec![],
             model: None,
+            effort: None,
+            subagent_models: BTreeMap::new(),
             env: BTreeMap::new(),
             typescript_skills: vec![],
             typescript_plugins: vec![],
@@ -607,12 +617,18 @@ pub struct CheckSettings {
     pub gate: bool,
     /// After this many refusals in a row, let the agent stop anyway (its report says what fails).
     pub max_refusals: u32,
+    /// Claude Code agents of Luau games get luau-lsp as a language server: they jump to a definition,
+    /// find the uses of a function and see type errors without reading whole files.
+    pub code_intelligence: bool,
     /// Checks of a mission that names none: types, lint, format, build, playtest, views.
     pub default: Vec<String>,
     /// Programs (a name on the PATH or a full path).
     pub luau_lsp: String,
     pub selene: String,
     pub stylua: String,
+    pub luauperf: String,
+    pub lune: String,
+    pub blink: String,
 }
 
 impl Default for CheckSettings {
@@ -622,10 +638,20 @@ impl Default for CheckSettings {
             after_edit: true,
             gate: true,
             max_refusals: 3,
-            default: vec!["types".into(), "lint".into(), "build".into()],
+            code_intelligence: true,
+            default: vec![
+                "types".into(),
+                "lint".into(),
+                "build".into(),
+                "perf".into(),
+                "unit".into(),
+            ],
             luau_lsp: "luau-lsp".into(),
             selene: "selene".into(),
             stylua: "stylua".into(),
+            luauperf: "luauperf".into(),
+            lune: "lune".into(),
+            blink: "blink".into(),
         }
     }
 }

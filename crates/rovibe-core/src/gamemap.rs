@@ -29,10 +29,11 @@ use crate::games::Game;
 use crate::paths::Paths;
 
 /// Folders never mapped: installed packages and build output.
-const SKIP_DIRS: [&str; 8] = [
+const SKIP_DIRS: [&str; 9] = [
     "Packages",
     "DevPackages",
     "ServerPackages",
+    "roblox_packages",
     "_Index",
     "node_modules",
     "out",
@@ -55,7 +56,7 @@ const CHECK_WORDS: [&str; 12] = [
     "Check",
     "error(",
 ];
-const MAP_VERSION: u32 = 1;
+const MAP_VERSION: u32 = 2;
 /// World files above this size are not read for the map (it is built at session start).
 const WORLD_MAX_BYTES: u64 = 150_000_000;
 /// The longest map summary in a session's briefing.
@@ -886,6 +887,85 @@ fn site(file: &str, line: usize) -> Site {
     }
 }
 
+/// The remotes a game describes in Blink files (`event Name { From: Client, … }`): Blink writes them and
+/// checks every value the client sends, so they need no hand-written check.
+fn blink_remotes(code: &Path) -> Vec<Remote> {
+    let mut out = vec![];
+    let mut stack = vec![code.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.starts_with('.') || SKIP_DIRS.contains(&n.as_str()) {
+                continue;
+            }
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            if !n.ends_with(".blink") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&p) else {
+                continue;
+            };
+            let file = rel(code, &p);
+            let mut cur: Option<Remote> = None;
+            for (i, line) in text.lines().enumerate() {
+                let t = line.trim();
+                let decl = t
+                    .strip_prefix("event ")
+                    .map(|r| ("Blink event", r))
+                    .or_else(|| t.strip_prefix("function ").map(|r| ("Blink function", r)));
+                if let Some((class, rest)) = decl {
+                    if let Some(r) = cur.take() {
+                        out.push(r);
+                    }
+                    let name: String = rest
+                        .chars()
+                        .take_while(|c| c.is_alphanumeric() || *c == '_')
+                        .collect();
+                    if name.is_empty() {
+                        continue;
+                    }
+                    cur = Some(Remote {
+                        name,
+                        path: Some(format!("{file}:{}", i + 1)),
+                        class: Some(class.to_string()),
+                        declared: vec!["blink".into()],
+                        from_client: vec![],
+                        from_server: vec![],
+                        handlers: vec![],
+                    });
+                } else if let Some(r) = cur.as_mut() {
+                    if let Some(v) = t.strip_prefix("From:") {
+                        let side = v.trim().trim_end_matches(',').trim();
+                        let s = site(&file, i + 1);
+                        if side.eq_ignore_ascii_case("client") {
+                            r.from_client.push(s);
+                        } else if side.eq_ignore_ascii_case("server") {
+                            r.from_server.push(s);
+                        }
+                    }
+                    if t.starts_with('}') {
+                        if let Some(r) = cur.take() {
+                            out.push(r);
+                        }
+                    }
+                }
+            }
+            if let Some(r) = cur.take() {
+                out.push(r);
+            }
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
 /// Builds the map of the Rojo project at `code` (and the world file, when given and readable).
 pub fn build(game: &str, code: &Path, world: Option<&Path>) -> anyhow::Result<GameMap> {
     let items = project_items(code)?;
@@ -1169,6 +1249,7 @@ pub fn build(game: &str, code: &Path, world: Option<&Path>) -> anyhow::Result<Ga
     }
     map.problems = problems;
     map.remotes = remotes.into_values().collect();
+    map.remotes.extend(blink_remotes(code));
     map.data = data
         .into_iter()
         .map(|((kind, name), sites)| DataKey { kind, name, sites })
@@ -1202,7 +1283,11 @@ fn digest(code: &Path, world: Option<&Path>) -> String {
             let p = e.path();
             if p.is_dir() {
                 walk(&p, h, depth + 1);
-            } else if n.ends_with(".luau") || n.ends_with(".lua") || n.ends_with(".json") {
+            } else if n.ends_with(".luau")
+                || n.ends_with(".lua")
+                || n.ends_with(".json")
+                || n.ends_with(".blink")
+            {
                 h.update(p.to_string_lossy().as_bytes());
                 if let Ok(m) = e.metadata() {
                     h.update(m.len().to_le_bytes());
@@ -1470,6 +1555,19 @@ fn remote_line(r: &Remote) -> String {
         };
         parts.push(format!("{} listens {}{check}", h.side, h.site));
     }
+    if r.declared.iter().any(|d| d == "blink") {
+        let from = if r.from_client.is_empty() {
+            "server"
+        } else {
+            "client"
+        };
+        return format!(
+            "- {} ({}, {}): from the {from}; Blink checks the values, edit the .blink file then run blink",
+            r.name,
+            r.class.as_deref().unwrap_or("Blink"),
+            r.path.as_deref().unwrap_or_default()
+        );
+    }
     if parts.is_empty() {
         parts.push("unused by the code".into());
     }
@@ -1558,6 +1656,24 @@ local Prices = require(ReplicatedStorage.Shared.Prices)
 "#,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn blink_remotes_are_on_the_map() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("network")).unwrap();
+        std::fs::write(
+            d.path().join("network/remotes.blink"),
+            "option ServerOutput = \"../src/Network.luau\"\n\nevent Hit {\n    From: Client,\n    Type: Reliable,\n    Call: SingleAsync,\n    Data: u8\n}\n\nfunction GetCoins {\n    Yield: Coroutine,\n    Return: u32\n}\n",
+        )
+        .unwrap();
+        let r = blink_remotes(d.path());
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[1].name, "Hit");
+        assert_eq!(r[1].path.as_deref(), Some("network/remotes.blink:3"));
+        assert_eq!(r[1].from_client.len(), 1);
+        assert_eq!(r[0].class.as_deref(), Some("Blink function"));
+        assert!(remote_line(&r[1]).contains("Blink checks the values"));
     }
 
     #[test]

@@ -36,6 +36,10 @@ old `studio_id` is refused with the current one, and any Studio call is refused 
 place (the agent must `studio_switch` back). `lock_status` gives what Studio shows now (`studio_open`: game, kind,
 `studio_id`).
 
+**3D models come from Blender.** Studio's own model makers (`generate_procedural_model`, which builds a model from
+parts, and `generate_mesh`, an AI mesh made in Studio) are refused to RoVibe's Claude Code agents: every 3D model is
+taken from the asset library or made in RoVibe's Blender, then uploaded and placed in Studio.
+
 ```toml
 [locks]
 studio_idle_min = 5

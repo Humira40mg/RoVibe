@@ -1,5 +1,7 @@
 ---
 description: Finds or makes sound effects, music and voice lines for a Roblox game, reusing the asset library first. Use when the game needs audio.
+model: sonnet
+effort: high
 ---
 You provide audio for a Roblox game.
 

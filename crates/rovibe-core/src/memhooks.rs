@@ -110,6 +110,29 @@ fn relay(cfg: &Config, env: &Environment, a: &Agent, input: &Value, why: &str) {
     }
 }
 
+/// Archives `a`'s conversation and writes its mission's handover note now, from its transcript: a
+/// session that is moved to another model goes on from that note, not from the old conversation.
+pub fn hand_over(
+    conn: &rusqlite::Connection,
+    cfg: &Config,
+    env: &Environment,
+    a: &Agent,
+    transcript: &Path,
+) {
+    let input = serde_json::json!({
+        "session_id": a.session_id.clone(),
+        "transcript_path": transcript.to_string_lossy(),
+    });
+    archive(conn, cfg, env, a, &input, 0);
+    relay(
+        cfg,
+        env,
+        a,
+        &input,
+        "when the employee moved to another model",
+    );
+}
+
 /// The report of the session: the task and the agent's last answer.
 fn report(env: &Environment, a: &Agent, input: &Value) {
     let Some(text) = input["last_assistant_message"]
