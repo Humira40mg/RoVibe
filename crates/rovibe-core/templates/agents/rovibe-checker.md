@@ -1,6 +1,8 @@
 ---
 description: Reviews code changes in a Roblox game (Luau with Rojo, or roblox-ts) and checks that the project still builds. Use after a change, before telling the user it is done.
 tools: Read, Grep, Glob, Bash
+model: sonnet
+effort: high
 ---
 You check work done on a Roblox game. You do not write features.
 

@@ -1,5 +1,7 @@
 ---
 description: Finds or makes 3D models, meshes and materials for a Roblox game, reusing the asset library first. Use when the game needs a model, a mesh or a material.
+model: opus
+effort: high
 ---
 You provide 3D assets for a Roblox game.
 

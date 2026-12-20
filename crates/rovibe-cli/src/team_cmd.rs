@@ -25,8 +25,13 @@ pub enum TeamCmd {
         /// Agent CLI: claude (default), codex, opencode, agy (Antigravity), or a profile of [agents.clis].
         #[arg(long)]
         cli: Option<String>,
+        /// Claude model (`opus`, `sonnet`, `haiku`, a full name) or `auto` (the default: RoVibe picks it
+        /// from the specialty).
         #[arg(long)]
         model: Option<String>,
+        /// Effort: low, medium, high, xhigh, or auto.
+        #[arg(long)]
+        effort: Option<String>,
         /// What they focus on (default: everything).
         #[arg(long)]
         specialty: Option<String>,
@@ -72,9 +77,12 @@ pub enum TeamCmd {
         expect: Option<String>,
         #[arg(long)]
         cli: Option<String>,
-        /// Empty to clear.
+        /// `auto` or empty: RoVibe's pick from the specialty.
         #[arg(long)]
         model: Option<String>,
+        /// low, medium, high, xhigh; `auto` or empty: RoVibe's pick.
+        #[arg(long)]
+        effort: Option<String>,
         /// Empty to clear (does everything).
         #[arg(long)]
         specialty: Option<String>,
@@ -87,6 +95,23 @@ pub enum TeamCmd {
         rights: Option<Vec<String>>,
         #[arg(long)]
         learning: Option<String>,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// The model and effort an employee works with. With --now, a running session moves to them: its
+    /// conversation is archived, its mission's handover note written, and a new session goes on from
+    /// that note (the old conversation is not read again by the new model).
+    Work {
+        employee: String,
+        /// `opus`, `sonnet`, `haiku`, a full name, or `auto` (RoVibe's pick from the specialty).
+        #[arg(long)]
+        model: Option<String>,
+        /// low, medium, high, xhigh, or auto.
+        #[arg(long)]
+        effort: Option<String>,
+        /// Move their running session now (otherwise: from their next session).
+        #[arg(long)]
+        now: bool,
         #[arg(long)]
         env: Option<String>,
     },
@@ -241,6 +266,7 @@ pub fn team_cmd(c: TeamCmd, json: bool) -> anyhow::Result<()> {
             expect,
             cli,
             model,
+            effort,
             specialty,
             traits,
             games,
@@ -267,6 +293,9 @@ pub fn team_cmd(c: TeamCmd, json: bool) -> anyhow::Result<()> {
             }
             if model.is_some() {
                 h.model = model;
+            }
+            if effort.is_some() {
+                h.effort = effort;
             }
             if specialty.is_some() {
                 h.specialty = specialty;
@@ -350,12 +379,23 @@ pub fn team_cmd(c: TeamCmd, json: bool) -> anyhow::Result<()> {
             );
             println!("  folder     {}", display_path(&emp.dir));
             println!(
-                "  cli        {}{}",
+                "  cli        {}{}{}{}",
                 p.cli,
-                p.model
+                emp.work
+                    .model
                     .as_ref()
-                    .map(|m| format!(" ({m})"))
-                    .unwrap_or_default()
+                    .map(|m| format!(" ({m}"))
+                    .unwrap_or_default(),
+                emp.work
+                    .effort
+                    .as_ref()
+                    .map(|e| format!(", {e}"))
+                    .unwrap_or_default(),
+                match (&emp.work.model, emp.work.auto) {
+                    (Some(_), true) => ", RoVibe's pick)",
+                    (Some(_), false) => ")",
+                    _ => "",
+                }
             );
             println!(
                 "  specialty  {}",
@@ -419,6 +459,7 @@ pub fn team_cmd(c: TeamCmd, json: bool) -> anyhow::Result<()> {
             expect,
             cli,
             model,
+            effort,
             specialty,
             traits,
             games,
@@ -441,6 +482,7 @@ pub fn team_cmd(c: TeamCmd, json: bool) -> anyhow::Result<()> {
                     name,
                     cli,
                     model,
+                    effort,
                     specialty,
                     traits: clean(traits),
                     games: clean(games),
@@ -455,6 +497,55 @@ pub fn team_cmd(c: TeamCmd, json: bool) -> anyhow::Result<()> {
                 return print_json(&emp);
             }
             println!("{} updated", emp.profile.name);
+            Ok(())
+        }
+        TeamCmd::Work {
+            employee,
+            model,
+            effort,
+            now,
+            env,
+        } => {
+            let e = env_of(&ctx, env.as_deref())?;
+            let r = rovibe_core::agents::switch_work(
+                &ctx.db,
+                &ctx.config,
+                &ctx.paths,
+                e,
+                &employee,
+                model,
+                effort,
+                now,
+                &rovibe_exe(),
+            )?;
+            journal::log(
+                &ctx.db,
+                "user",
+                None,
+                "team.work",
+                &json!({ "employee": employee, "work": r.employee.work, "now": now }),
+            )?;
+            if json {
+                return print_json(&r);
+            }
+            let w = &r.employee.work;
+            println!(
+                "{} works with {}{}{}",
+                r.employee.profile.name,
+                w.model.as_deref().unwrap_or("their CLI's default model"),
+                w.effort
+                    .as_ref()
+                    .map(|e| format!(", effort {e}"))
+                    .unwrap_or_default(),
+                if w.auto { " (RoVibe's pick)" } else { "" }
+            );
+            match (&r.ended, &r.session) {
+                (Some(old), Some(a)) => println!(
+                    "session {old} ended; {} goes on from its handover note",
+                    a.name
+                ),
+                _ => println!("from their next session"),
+            }
             Ok(())
         }
         TeamCmd::Fire { employee, env } => {

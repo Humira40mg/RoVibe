@@ -289,6 +289,44 @@ fn live_session<'a>(agents: &'a [Agent], slug: &str) -> Option<&'a Agent> {
         .max_by_key(|a| a.id)
 }
 
+fn model_name(m: &str) -> String {
+    match m {
+        "opus" => "Opus".into(),
+        "sonnet" => "Sonnet".into(),
+        "haiku" => "Haiku".into(),
+        "fable" => "Fable".into(),
+        other => other.to_string(),
+    }
+}
+
+fn effort_name(e: Option<&str>) -> String {
+    match e {
+        Some("low") => tr!("low").into(),
+        Some("medium") => tr!("medium").into(),
+        Some("high") => tr!("high").into(),
+        Some("xhigh") => tr!("extra high").into(),
+        Some(other) => other.to_string(),
+        None => tr!("the model's default").into(),
+    }
+}
+
+/// "Opus, high · RoVibe's pick".
+fn work_label(w: &team::Work) -> String {
+    let Some(m) = &w.model else {
+        return tr!("their CLI's default").into();
+    };
+    let base = tr!(
+        "{model}, effort {effort}",
+        model = model_name(m),
+        effort = effort_name(w.effort.as_deref())
+    );
+    if w.auto {
+        tr!("{w} · RoVibe's pick", w = base.as_str())
+    } else {
+        base
+    }
+}
+
 /// The session to open when you talk to an employee: the one they work in, or the one idle after its
 /// turn (it still takes messages). One employee works in one session at a time.
 fn open_session<'a>(agents: &'a [Agent], slug: &str) -> Option<&'a Agent> {
@@ -1595,6 +1633,9 @@ impl TeamPage {
             rows.insert(2, row(tr!("Character"), &p.traits.join(", ")));
         }
         rows.insert(1, self.games_row(&env, p, &all_games));
+        if p.cli == "claude" {
+            rows.insert(1, self.work_row(&env, &e, busy));
+        }
         if let Some(h) = &p.hired {
             rows.push(row(tr!("Hired"), h));
         }
@@ -1738,6 +1779,165 @@ impl TeamPage {
             });
         }
         row.add_suffix(&again);
+        row.upcast()
+    }
+
+    /// The model and effort they work with, and the button to change them: from their next session, or
+    /// now in a new conversation that goes on from the handover note (`rovibe team work`).
+    fn work_row(self: &Rc<Self>, env: &Environment, e: &Employee, busy: bool) -> gtk::Widget {
+        let p = &e.profile;
+        let row = adw::ActionRow::builder()
+            .title(tr!("Model"))
+            .subtitle(work_label(&e.work))
+            .build();
+        let pick = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        pick.set_margin_top(10);
+        pick.set_margin_bottom(10);
+        pick.set_margin_start(10);
+        pick.set_margin_end(10);
+        let hint = gtk::Label::new(Some(tr!(
+            "Strong models for anything that creates (code, 3D in Blender, maps, tests); cheaper ones only for simple jobs (stats, players' feedback, proofreading)."
+        )));
+        hint.set_wrap(true);
+        hint.set_max_width_chars(38);
+        hint.set_xalign(0.0);
+        hint.add_css_class("dim-label");
+        pick.append(&hint);
+        let (auto_m, auto_e) = team::auto_work(p.specialty.as_deref());
+        let auto_label = tr!(
+            "Auto: {model}, {effort} for their specialty",
+            model = model_name(auto_m),
+            effort = effort_name(auto_e)
+        );
+        let mut models: Vec<String> = vec!["auto".into(), "opus".into(), "sonnet".into(), "haiku".into()];
+        if let Some(m) = p.model.as_ref().filter(|m| !models.contains(m)) {
+            models.push(m.clone());
+        }
+        let model_labels: Vec<String> = models
+            .iter()
+            .map(|m| if m == "auto" { auto_label.clone() } else { model_name(m) })
+            .collect();
+        let model_dd = gtk::DropDown::from_strings(
+            &model_labels.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        model_dd.set_selected(
+            models
+                .iter()
+                .position(|m| Some(m) == p.model.as_ref())
+                .unwrap_or(0) as u32,
+        );
+        let efforts = ["auto", "low", "medium", "high", "xhigh"];
+        let effort_labels: Vec<String> = efforts
+            .iter()
+            .map(|x| {
+                if *x == "auto" {
+                    tr!("Effort: automatic").to_string()
+                } else {
+                    tr!("Effort: {e}", e = effort_name(Some(x)))
+                }
+            })
+            .collect();
+        let effort_dd = gtk::DropDown::from_strings(
+            &effort_labels.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        effort_dd.set_selected(
+            efforts
+                .iter()
+                .position(|x| Some(*x) == p.effort.as_deref())
+                .unwrap_or(0) as u32,
+        );
+        pick.append(&model_dd);
+        pick.append(&effort_dd);
+        let pop = gtk::Popover::builder().child(&pick).build();
+        let apply = {
+            let (me, env, slug, name, models, row, pop) = (
+                self.clone(),
+                env.name.clone(),
+                p.slug.clone(),
+                p.name.clone(),
+                models.clone(),
+                row.clone(),
+                pop.clone(),
+            );
+            let (model_dd, effort_dd) = (model_dd.clone(), effort_dd.clone());
+            Rc::new(move |now: bool| {
+                let m = models[model_dd.selected() as usize].clone();
+                let x = efforts[effort_dd.selected() as usize].to_string();
+                let mut args = vec![
+                    "team".to_string(),
+                    "work".into(),
+                    slug.clone(),
+                    "--model".into(),
+                    m,
+                    "--effort".into(),
+                    x,
+                    "--env".into(),
+                    env.clone(),
+                ];
+                if now {
+                    args.push("--now".into());
+                }
+                pop.popdown();
+                let (me, name, row) = (me.clone(), name.clone(), row.clone());
+                run_rovibe(args, move |r| match r {
+                    Ok(v) => {
+                        let w: Option<team::Work> =
+                            serde_json::from_value(v["employee"]["work"].clone()).ok();
+                        if let Some(w) = &w {
+                            row.set_subtitle(&work_label(w));
+                        }
+                        let label = w.as_ref().map(work_label).unwrap_or_default();
+                        (me.act.toast)(&if v["session"].is_object() {
+                            tr!(
+                                "{n} goes on with {w} in a new conversation",
+                                n = name.as_str(),
+                                w = label.as_str()
+                            )
+                        } else {
+                            tr!(
+                                "{n} will work with {w} from their next session",
+                                n = name.as_str(),
+                                w = label.as_str()
+                            )
+                        });
+                        me.reload(true);
+                    }
+                    Err(e) => (me.act.toast)(&e),
+                });
+            })
+        };
+        if busy {
+            let why = gtk::Label::new(Some(tr!(
+                "Now: their session ends and a new one goes on with the same mission from its handover note. The new model does not read the old conversation again, which would cost it in full."
+            )));
+            why.set_wrap(true);
+            why.set_max_width_chars(38);
+            why.set_xalign(0.0);
+            why.add_css_class("dim-label");
+            pick.append(&why);
+            let later = gtk::Button::with_label(tr!("From their next session"));
+            let now = gtk::Button::with_label(tr!("Now, in a new conversation"));
+            now.add_css_class("suggested-action");
+            let a = apply.clone();
+            later.connect_clicked(move |_| a(false));
+            let a = apply.clone();
+            now.connect_clicked(move |_| a(true));
+            pick.append(&later);
+            pick.append(&now);
+        } else {
+            let ok = gtk::Button::with_label(tr!("Apply"));
+            ok.add_css_class("suggested-action");
+            let a = apply.clone();
+            ok.connect_clicked(move |_| a(false));
+            pick.append(&ok);
+        }
+        let change = gtk::MenuButton::builder()
+            .label(tr!("Change…"))
+            .popover(&pop)
+            .valign(gtk::Align::Center)
+            .tooltip_text(tr!("Choose their model and effort"))
+            .build();
+        row.add_suffix(&change);
         row.upcast()
     }
 
@@ -1976,10 +2176,45 @@ impl TeamPage {
             .active(true)
             .build();
         how.add(&learning);
-        let model = adw::EntryRow::builder()
-            .title(tr!("Model (optional)"))
+        // The model: RoVibe's pick from the specialty unless you choose one (Claude Code only).
+        let models = ["auto", "opus", "sonnet", "haiku"];
+        let model_list = gtk::StringList::new(&[
+            tr!("Automatic"),
+            "Opus",
+            "Sonnet",
+            "Haiku",
+        ]);
+        let model = adw::ComboRow::builder()
+            .title(tr!("Model"))
+            .model(&model_list)
             .build();
+        let efforts = ["auto", "low", "medium", "high", "xhigh"];
+        let effort_list = gtk::StringList::new(&[
+            tr!("Automatic"),
+            &effort_name(Some("low")),
+            &effort_name(Some("medium")),
+            &effort_name(Some("high")),
+            &effort_name(Some("xhigh")),
+        ]);
+        let effort = adw::ComboRow::builder()
+            .title(tr!("Effort"))
+            .model(&effort_list)
+            .build();
+        let explain = {
+            let (model, specialty) = (model.clone(), specialty.clone());
+            move || {
+                let (m, e) = team::auto_work(Some(specialty.text().as_str()));
+                model.set_subtitle(&tr!(
+                    "Automatic: {model}, {effort} for this specialty",
+                    model = model_name(m),
+                    effort = effort_name(e)
+                ));
+            }
+        };
+        explain();
+        specialty.connect_changed(move |_| explain());
         how.add(&model);
+        how.add(&effort);
         // Picking someone to clone fills the form with how they work (still editable).
         {
             let (staff, clis) = (staff.clone(), clis.clone());
@@ -2004,7 +2239,12 @@ impl TeamPage {
                 }
                 specialty.set_text(p.specialty.as_deref().unwrap_or(""));
                 traits.set_text(&p.traits.join(", "));
-                model.set_text(p.model.as_deref().unwrap_or(""));
+                model.set_selected(
+                    models
+                        .iter()
+                        .position(|m| Some(*m) == p.model.as_deref())
+                        .unwrap_or(0) as u32,
+                );
                 learning.set_active(p.learning != "ask");
                 if text_of(&expect).is_empty() {
                     expect.buffer().set_text(&p.expectation);
@@ -2070,9 +2310,11 @@ impl TeamPage {
             if !s.is_empty() {
                 args.extend(["--specialty".into(), s]);
             }
-            let m = model.text().trim().to_string();
-            if !m.is_empty() {
-                args.extend(["--model".into(), m]);
+            if model.selected() > 0 {
+                args.extend(["--model".into(), models[model.selected() as usize].into()]);
+            }
+            if effort.selected() > 0 {
+                args.extend(["--effort".into(), efforts[effort.selected() as usize].into()]);
             }
             for t in traits
                 .text()

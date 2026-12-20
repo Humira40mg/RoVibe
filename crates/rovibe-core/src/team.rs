@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::Environment;
@@ -111,7 +111,11 @@ pub struct Profile {
     pub name: String,
     /// `claude` or another agent CLI profile (`codex`, `opencode`, `agy`…).
     pub cli: String,
+    /// None (or `auto`): RoVibe picks it from the specialty ([`work_of`]).
     pub model: Option<String>,
+    /// Claude Code effort (`low`, `medium`, `high`, `xhigh`); None: RoVibe's pick with an auto model,
+    /// Claude's default with a chosen one.
+    pub effort: Option<String>,
     /// None: does everything.
     pub specialty: Option<String>,
     pub traits: Vec<String>,
@@ -141,6 +145,8 @@ pub struct Employee {
     pub playbook: usize,
     pub proposed: usize,
     pub unread_reports: usize,
+    /// The model and effort their sessions run with.
+    pub work: Work,
 }
 
 /// What hiring takes.
@@ -151,6 +157,7 @@ pub struct Hire {
     pub slug: Option<String>,
     pub cli: String,
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub specialty: Option<String>,
     pub traits: Vec<String>,
     pub games: Vec<String>,
@@ -170,6 +177,7 @@ impl Hire {
         Hire {
             cli: p.cli.clone(),
             model: p.model.clone(),
+            effort: p.effort.clone(),
             specialty: p.specialty.clone(),
             traits: p.traits.clone(),
             games: p.games.clone(),
@@ -192,6 +200,7 @@ pub struct ProfileUpdate {
     pub name: Option<String>,
     pub cli: Option<String>,
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub specialty: Option<String>,
     pub traits: Option<Vec<String>>,
     pub games: Option<Vec<String>>,
@@ -213,6 +222,139 @@ fn check_slug(slug: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Effort levels Claude Code takes (`effortLevel`).
+pub const EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
+
+fn check_effort(e: Option<String>) -> anyhow::Result<Option<String>> {
+    match e {
+        Some(x) if x == "auto" => Ok(None),
+        Some(x) => {
+            anyhow::ensure!(
+                EFFORTS.contains(&x.as_str()),
+                "effort is one of {} (or auto)",
+                EFFORTS.join(", ")
+            );
+            Ok(Some(x))
+        }
+        None => Ok(None),
+    }
+}
+
+/// The model and effort an employee's Claude Code sessions run with, and whether RoVibe picked them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Work {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// The model comes from the specialty, not from the profile.
+    pub auto: bool,
+}
+
+/// RoVibe's pick from a specialty, for Claude Code: the strongest model at high effort for anything that
+/// creates or judges the game (code, 3D in Blender, maps, VFX, design, tests); Sonnet for well-scoped
+/// reading and answering (stats, players' feedback), at high effort for music and sound prompts; Haiku
+/// for proofreading. When in doubt: the strong one.
+pub fn auto_work(specialty: Option<&str>) -> (&'static str, Option<&'static str>) {
+    let words: Vec<String> = specialty
+        .unwrap_or_default()
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(String::from)
+        .collect();
+    let has = |stems: &[&str]| words.iter().any(|w| stems.iter().any(|s| w.starts_with(s)));
+    // Anything that creates wins over a reading job named beside it ("stats et code").
+    if has(&[
+        "code",
+        "dev",
+        "program",
+        "script",
+        "gameplay",
+        "3d",
+        "model",
+        "modél",
+        "blender",
+        "map",
+        "level",
+        "playtest",
+        "build",
+        "constru",
+        "vfx",
+        "effet",
+        "anim",
+        "ui",
+        "interface",
+        "design",
+        "concep",
+        "test",
+        "qa",
+        "créa",
+        "crea",
+        "art",
+        "graphis",
+    ]) {
+        return ("opus", Some("high"));
+    }
+    if has(&[
+        "relecture",
+        "relire",
+        "relecteur",
+        "relectrice",
+        "proofread",
+        "orthograph",
+        "typo",
+    ]) {
+        return ("haiku", None);
+    }
+    if has(&[
+        "musique", "music", "audio", "son", "sons", "sound", "sfx", "bruitage", "compos",
+    ]) {
+        return ("sonnet", Some("high"));
+    }
+    if has(&[
+        "stat",
+        "analytic",
+        "chiffre",
+        "feedback",
+        "avis",
+        "retour",
+        "support",
+        "communaut",
+        "community",
+        "modérat",
+        "moderat",
+        "joueur",
+        "player",
+    ]) {
+        return ("sonnet", Some("medium"));
+    }
+    ("opus", Some("high"))
+}
+
+/// How `p` works: the profile's model and effort, or RoVibe's pick from their specialty. Only Claude
+/// Code gets a pick (other CLIs name their models differently): None leaves their own default.
+pub fn work_of(p: &Profile) -> Work {
+    match &p.model {
+        Some(m) => Work {
+            model: Some(m.clone()),
+            effort: p.effort.clone(),
+            auto: false,
+        },
+        None if p.cli == "claude" => {
+            let (m, e) = auto_work(p.specialty.as_deref());
+            Work {
+                model: Some(m.into()),
+                effort: p.effort.clone().or(e.map(String::from)),
+                auto: true,
+            }
+        }
+        None => Work {
+            model: None,
+            effort: p.effort.clone(),
+            auto: true,
+        },
+    }
+}
+
 fn opt(s: Option<String>) -> Option<String> {
     s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
@@ -230,6 +372,7 @@ fn profile_text(p: &Profile) -> String {
     fm.set("name", FmValue::Scalar(p.name.clone()));
     fm.set("cli", FmValue::Scalar(p.cli.clone()));
     set_opt(&mut fm, "model", &p.model);
+    set_opt(&mut fm, "effort", &p.effort);
     set_opt(&mut fm, "specialty", &p.specialty);
     fm.set("traits", FmValue::List(p.traits.clone()));
     fm.set("games", FmValue::List(p.games.clone()));
@@ -256,7 +399,8 @@ pub fn read_profile(dir: &Path) -> anyhow::Result<Profile> {
         name: fm.scalar("name").unwrap_or_else(|| slug.clone()),
         slug,
         cli: fm.scalar("cli").unwrap_or_else(|| "claude".into()),
-        model: opt(fm.scalar("model")),
+        model: opt(fm.scalar("model")).filter(|m| m != "auto"),
+        effort: opt(fm.scalar("effort")).filter(|e| EFFORTS.contains(&e.as_str())),
         specialty: opt(fm.scalar("specialty")),
         traits: fm.list("traits"),
         games: fm.list("games"),
@@ -281,6 +425,7 @@ fn employee_at(dir: &Path, former: bool) -> anyhow::Result<Employee> {
         .filter(|r| !r.read)
         .count();
     Ok(Employee {
+        work: work_of(&profile),
         profile,
         dir: dir.to_path_buf(),
         former,
@@ -325,7 +470,8 @@ pub fn hire(env: &Environment, h: &Hire, lang: &str, git: bool) -> anyhow::Resul
         slug: slug.clone(),
         name: name.to_string(),
         cli: if cli.is_empty() { "claude" } else { cli }.to_string(),
-        model: opt(h.model.clone()),
+        model: opt(h.model.clone()).filter(|m| m != "auto"),
+        effort: check_effort(opt(h.effort.clone()))?,
         specialty: opt(h.specialty.clone()),
         traits: h.traits.clone(),
         games: h.games.clone(),
@@ -640,7 +786,10 @@ pub fn update_profile(
         p.cli = c;
     }
     if let Some(m) = &u.model {
-        p.model = opt(Some(m.clone()));
+        p.model = opt(Some(m.clone())).filter(|m| m != "auto");
+    }
+    if let Some(x) = &u.effort {
+        p.effort = check_effort(opt(Some(x.clone())))?;
     }
     if let Some(s) = &u.specialty {
         p.specialty = opt(Some(s.clone()));
@@ -2145,6 +2294,26 @@ pub fn mtime_s(p: &Path) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rovibe_picks_a_strong_model_unless_the_job_is_simple() {
+        let w = |s: &str| auto_work(Some(s));
+        assert_eq!(auto_work(None), ("opus", Some("high")));
+        assert_eq!(w("Modélisation 3D"), ("opus", Some("high")));
+        assert_eq!(w("Gameplay, code serveur"), ("opus", Some("high")));
+        assert_eq!(w("Testeur"), ("opus", Some("high")));
+        assert_eq!(w("Analyse des statistiques"), ("sonnet", Some("medium")));
+        assert_eq!(
+            w("Répondre aux avis des joueurs"),
+            ("sonnet", Some("medium"))
+        );
+        assert_eq!(w("Prompts de musique"), ("sonnet", Some("high")));
+        assert_eq!(w("Relecture des textes"), ("haiku", None));
+        // Creation named beside a reading job keeps the strong model.
+        assert_eq!(w("Stats et code"), ("opus", Some("high")));
+        // "son" is a word, not the start of « saison ».
+        assert_eq!(w("Saison"), ("opus", Some("high")));
+    }
+
     #[test]
     fn testers_are_recognised() {
         for s in ["Tester", "testeuse", "QA", "Tests et QA", "Testeur UI"] {

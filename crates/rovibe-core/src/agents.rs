@@ -190,6 +190,90 @@ fn one_session_per_employee(conn: &Connection, employee: &str, name: &str) -> an
     Ok(())
 }
 
+/// What [`switch_work`] did.
+#[derive(Debug, Clone, Serialize)]
+pub struct Switched {
+    pub employee: crate::team::Employee,
+    /// The session that went on with the new model (None: the change waits for their next session).
+    pub session: Option<Agent>,
+    /// The session that was ended for it.
+    pub ended: Option<String>,
+}
+
+/// Changes how an employee works (`model`, `effort`: Some("") or "auto" back to RoVibe's pick).
+///
+/// With `now` and a session running, the session moves to the new settings without carrying its
+/// conversation over: continuing the same conversation on another model would read all of it again,
+/// uncached. The conversation is archived and the mission's handover note written from it, the session
+/// ends, and a new one goes on with the same mission (or a new chat) reading that note. Without `now`, the
+/// next session uses the new settings.
+#[allow(clippy::too_many_arguments)]
+pub fn switch_work(
+    conn: &Connection,
+    cfg: &Config,
+    paths: &Paths,
+    env: &crate::config::Environment,
+    slug: &str,
+    model: Option<String>,
+    effort: Option<String>,
+    now: bool,
+    rovibe: &Path,
+) -> anyhow::Result<Switched> {
+    let employee = crate::team::update_profile(
+        env,
+        slug,
+        &crate::team::ProfileUpdate {
+            model,
+            effort,
+            ..Default::default()
+        },
+        cfg.memory.git,
+    )?;
+    let running = match open_session(conn, slug)? {
+        Some(a) if now && a.is_active() => a,
+        _ => {
+            return Ok(Switched {
+                employee,
+                session: None,
+                ended: None,
+            });
+        }
+    };
+    let game = running
+        .game
+        .as_deref()
+        .context("the running session has no game")?;
+    let g = crate::games::get(conn, game)?;
+    if let Some(t) = transcript_path(paths, running.id).filter(|t| t.is_file()) {
+        crate::memhooks::hand_over(conn, cfg, env, &running, &t);
+    }
+    stop(conn, &running)?;
+    let o = match &running.mission {
+        Some(id) => StartOptions {
+            employee: Some(slug.to_string()),
+            mission: Some(id.clone()),
+            ..Default::default()
+        },
+        None => StartOptions {
+            employee: Some(slug.to_string()),
+            chat: true,
+            task: SWITCHED_CHAT.into(),
+            ..Default::default()
+        },
+    };
+    let a = start(conn, cfg, paths, &g, &o, rovibe)?;
+    Ok(Switched {
+        employee,
+        session: Some(a),
+        ended: Some(running.name),
+    })
+}
+
+/// First message of a chat that moved to another model.
+pub const SWITCHED_CHAT: &str = "Your model or effort was just changed, so this is a new conversation. \
+The previous one is archived: search it with memory_recall if the user refers to it. Say in one line that \
+you are ready, then wait for the user's message.";
+
 /// Archives (`true`) or brings back (`false`) an agent. Returns it, unchanged when it already was.
 pub fn set_archived(conn: &Connection, id: i64, archived: bool, at: i64) -> anyhow::Result<Agent> {
     conn.execute(
@@ -1049,6 +1133,12 @@ pub fn session_settings(
             "PreToolUse": [guard, studio_gate, quick(Some("^(Agent|Task)$"))[0].clone()],
         }
     });
+    // A session left alone stays quiet: no goal check-ins and no messages from other sessions, each of
+    // which would send the whole conversation again (RoVibe talks to sessions itself).
+    if v["env"]["CLAUDE_CODE_GOAL_CHECKIN_MINUTES"].is_null() {
+        v["env"]["CLAUDE_CODE_GOAL_CHECKIN_MINUTES"] = json!("0");
+    }
+    v["crossSessionInbound"] = json!("hold");
     // The work's checks (checks.rs): a Luau file's problems before the first change, the new ones after
     // each change, and the mission's checks before the agent may stop (Claude waits for all three).
     if cfg.checks.enabled {
@@ -1204,10 +1294,35 @@ pub fn subagent_definition(md: &str) -> Value {
 
 /// The `--agents` JSON with RoVibe's sub-agents.
 pub fn subagents_json() -> Value {
+    subagents_json_with(&BTreeMap::new())
+}
+
+/// The `--agents` JSON, with the models of `[agents] subagent_models` (`sonnet`, or `sonnet:high`)
+/// instead of those the sub-agents come with. A sub-agent has its own conversation and cache: its
+/// model never touches the main session's cache.
+pub fn subagents_json_with(models: &BTreeMap<String, String>) -> Value {
     Value::Object(
         SUBAGENTS
             .iter()
-            .map(|(n, md)| (n.to_string(), subagent_definition(md)))
+            .map(|(n, md)| {
+                let mut d = subagent_definition(md);
+                if let Some(m) = models.get(*n).map(|m| m.trim()).filter(|m| !m.is_empty()) {
+                    let (model, effort) = match m.split_once(':') {
+                        Some((m, e)) => (m.trim(), Some(e.trim())),
+                        None => (m, None),
+                    };
+                    d["model"] = json!(model);
+                    match effort.filter(|e| crate::team::EFFORTS.contains(e)) {
+                        Some(e) => d["effort"] = json!(e),
+                        None => {
+                            if let Some(o) = d.as_object_mut() {
+                                o.remove("effort");
+                            }
+                        }
+                    }
+                }
+                (n.to_string(), d)
+            })
             .collect(),
     )
 }
@@ -1240,6 +1355,8 @@ pub struct StartOptions {
     pub task: String,
     pub name: Option<String>,
     pub model: Option<String>,
+    /// Claude Code effort (`effortLevel` of the session's settings).
+    pub effort: Option<String>,
     pub permission_mode: Option<String>,
     /// A Claude Code agent definition to run as the main agent (`--agent`).
     pub agent: Option<String>,
@@ -1365,6 +1482,17 @@ pub fn plan_launch(
     let books = session_books(cfg, paths, g, a, &dir);
     let settings = dir.join("settings.json");
     let mut s = session_settings(cfg, rovibe, a.id, &env);
+    // One effort for the whole session: changing it, or the model, in the middle re-reads the whole
+    // conversation without the cache on some models. A switch starts a new session instead
+    // (`switch_work`).
+    if let Some(e) = o
+        .effort
+        .as_ref()
+        .or(cfg.agents.effort.as_ref())
+        .filter(|e| crate::team::EFFORTS.contains(&e.as_str()))
+    {
+        s["effortLevel"] = json!(e);
+    }
     // Personal skills the employee does not borrow are switched off for this session only.
     if let Some(b) = books.as_ref().filter(|b| !b.claude_off.is_empty()) {
         s["skillOverrides"] = Value::Object(
@@ -1444,7 +1572,10 @@ pub fn plan_launch(
     }
     if cfg.agents.subagents {
         // Inline JSON: a file path is only read in non-interactive mode.
-        claude.extend(["--agents".into(), subagents_json().to_string()]);
+        claude.extend([
+            "--agents".into(),
+            subagents_json_with(&cfg.agents.subagent_models).to_string(),
+        ]);
     }
     // The library books this session borrowed (library.rs).
     if let Some(d) = books.as_ref().and_then(|b| b.plugin.as_ref()) {
@@ -1877,9 +2008,21 @@ pub fn start(
     let with_employee;
     let o = match &employee {
         Some(p) => {
+            // Their model and effort, or RoVibe's pick from their specialty (team::work_of); a model
+            // given for this start comes with its own effort.
+            let cli = o.cli.clone().unwrap_or(p.cli.clone());
+            let work = crate::team::work_of(&crate::team::Profile {
+                cli: cli.clone(),
+                ..p.clone()
+            });
+            let effort = match &o.model {
+                Some(_) => o.effort.clone(),
+                None => o.effort.clone().or(work.effort),
+            };
             with_employee = StartOptions {
-                cli: o.cli.clone().or(Some(p.cli.clone())),
-                model: o.model.clone().or(p.model.clone()),
+                cli: Some(cli),
+                model: o.model.clone().or(work.model),
+                effort,
                 name: o.name.clone().or(Some(p.slug.clone())),
                 ..o.clone()
             };
@@ -3559,6 +3702,7 @@ mod tests {
         let o = StartOptions {
             task: "-fix the shop".into(),
             model: Some("sonnet".into()),
+            effort: Some("high".into()),
             ..StartOptions::default()
         };
         let l = plan_launch(
@@ -3628,6 +3772,10 @@ mod tests {
         );
         assert_eq!(s["env"]["ROVIBE_AGENT_ID"], a.id.to_string());
         assert_eq!(s["env"]["ROVIBE_GAME"], "boat-race");
+        // One effort for the whole session; nothing wakes a session left alone.
+        assert_eq!(s["effortLevel"], "high");
+        assert_eq!(s["env"]["CLAUDE_CODE_GOAL_CHECKIN_MINUTES"], "0");
+        assert_eq!(s["crossSessionInbound"], "hold");
         let allow = s["permissions"]["allow"].as_array().unwrap();
         assert!(allow.iter().any(|t| t == "mcp__rovibe__memory_search"));
         assert!(
@@ -3867,6 +4015,110 @@ mod tests {
             v["rovibe-playtester"].get("tools").is_none(),
             "inherits every tool, MCP included"
         );
+        // 3D in Blender is creation: the strong model; the others a well-scoped Sonnet.
+        assert_eq!(
+            (
+                &v["rovibe-3d-artist"]["model"],
+                &v["rovibe-3d-artist"]["effort"]
+            ),
+            (&json!("opus"), &json!("high"))
+        );
+        assert_eq!(v["rovibe-audio"]["model"], "sonnet");
+        // The user's own choice wins, with or without an effort.
+        let mine = BTreeMap::from([
+            ("rovibe-checker".to_string(), "haiku".to_string()),
+            ("rovibe-audio".to_string(), "opus:xhigh".to_string()),
+        ]);
+        let v = subagents_json_with(&mine);
+        assert_eq!(v["rovibe-checker"]["model"], "haiku");
+        assert!(v["rovibe-checker"].get("effort").is_none());
+        assert_eq!(
+            (&v["rovibe-audio"]["model"], &v["rovibe-audio"]["effort"]),
+            (&json!("opus"), &json!("xhigh"))
+        );
+    }
+
+    #[test]
+    fn an_employee_works_with_their_model_or_rovibes_pick() {
+        let (conn, cfg, g, d) = setup();
+        let paths = Paths::under(d.path());
+        let env = cfg.environments[0].clone();
+        let hire = |name: &str, specialty: Option<&str>, model: Option<&str>| {
+            crate::team::hire(
+                &env,
+                &crate::team::Hire {
+                    name: name.into(),
+                    cli: "claude".into(),
+                    specialty: specialty.map(String::from),
+                    model: model.map(String::from),
+                    expectation: "Bien faire.".into(),
+                    ..Default::default()
+                },
+                "fr",
+                false,
+            )
+            .unwrap()
+        };
+        let lea = hire("Léa", Some("Stats et avis des joueurs"), None);
+        assert_eq!(
+            (
+                lea.work.model.as_deref(),
+                lea.work.effort.as_deref(),
+                lea.work.auto
+            ),
+            (Some("sonnet"), Some("medium"), true)
+        );
+        let max = hire("Max", Some("Modélisation 3D dans Blender"), None);
+        assert_eq!(
+            (max.work.model.as_deref(), max.work.effort.as_deref()),
+            (Some("opus"), Some("high"))
+        );
+        let zoe = hire("Zoé", None, Some("sonnet"));
+        assert_eq!(
+            (
+                zoe.work.model.as_deref(),
+                zoe.work.effort.as_deref(),
+                zoe.work.auto
+            ),
+            (Some("sonnet"), None, false)
+        );
+        // Changed later: from the next session when none is running.
+        let r = switch_work(
+            &conn,
+            &cfg,
+            &paths,
+            &env,
+            "lea",
+            Some("opus".into()),
+            Some("xhigh".into()),
+            true,
+            Path::new("/usr/bin/rovibe"),
+        )
+        .unwrap();
+        assert!(r.session.is_none() && r.ended.is_none());
+        assert_eq!(
+            (
+                r.employee.work.model.as_deref(),
+                r.employee.work.effort.as_deref()
+            ),
+            (Some("opus"), Some("xhigh"))
+        );
+        // Back to RoVibe's pick.
+        let r = switch_work(
+            &conn,
+            &cfg,
+            &paths,
+            &env,
+            "lea",
+            Some("auto".into()),
+            Some("auto".into()),
+            false,
+            Path::new("/usr/bin/rovibe"),
+        )
+        .unwrap();
+        assert!(r.employee.work.auto);
+        assert_eq!(r.employee.profile.model, None);
+        let _ = g;
     }
 
     #[test]

@@ -254,6 +254,14 @@ pub struct AgentSettings {
     pub claude_args: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Claude Code effort of agents started without an employee (`low`, `medium`, `high`, `xhigh`);
+    /// Claude's default when unset. Employees have their own (team.rs `work_of`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Model (and effort, `sonnet:high`) of RoVibe's sub-agents, by name (`rovibe-checker`…), instead of
+    /// the ones they come with.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub subagent_models: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
     /// Claude Code skills that only make sense in roblox-ts games: switched off in the code folder of
@@ -392,6 +400,8 @@ impl Default for AgentSettings {
             backend: "claude-bg".into(),
             claude_args: vec![],
             model: None,
+            effort: None,
+            subagent_models: BTreeMap::new(),
             env: BTreeMap::new(),
             typescript_skills: vec![],
             typescript_plugins: vec![],
