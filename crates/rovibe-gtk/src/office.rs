@@ -106,6 +106,18 @@ pub enum Hit {
     Reserve,
 }
 
+impl Hit {
+    /// The employee it belongs to (themselves or their desk).
+    pub fn employee(&self) -> Option<&str> {
+        match self {
+            Hit::Person(s) | Hit::Screen(s) | Hit::Reports(s) | Hit::Board(s) | Hit::Plate(s) => {
+                Some(s)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// What the reserve's shelf shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Reserve {
@@ -142,6 +154,8 @@ pub struct Office {
     view: Cell<(f64, f64, f64)>,
     start: Instant,
     on_hit: Rc<dyn Fn(Hit)>,
+    /// A right click on an employee or their desk: their slug and where (widget coordinates).
+    on_menu: Rc<dyn Fn(String, f64, f64)>,
     /// Captures shrunk to the screen's size, by file.
     thumbs: RefCell<std::collections::HashMap<std::path::PathBuf, ImageSurface>>,
 }
@@ -697,7 +711,7 @@ fn bubble(cr: &Context, x: f64, y: f64, sign: &str, c: Rgb, t: f64) {
 }
 
 impl Office {
-    pub fn new(on_hit: Rc<dyn Fn(Hit)>) -> Rc<Office> {
+    pub fn new(on_hit: Rc<dyn Fn(Hit)>, on_menu: Rc<dyn Fn(String, f64, f64)>) -> Rc<Office> {
         let area = gtk::DrawingArea::new();
         area.set_hexpand(true);
         area.set_content_height(260);
@@ -723,6 +737,7 @@ impl Office {
             view: Cell::new((1.0, 0.0, 0.0)),
             start: Instant::now(),
             on_hit,
+            on_menu,
             thumbs: RefCell::default(),
         });
         let weak = Rc::downgrade(&o);
@@ -745,6 +760,36 @@ impl Office {
             }
         });
         area.add_controller(click);
+        // Right click (or a long press on a touch screen) on an employee: their menu.
+        let right = gtk::GestureClick::builder().button(3).build();
+        let weak = Rc::downgrade(&o);
+        right.connect_pressed(move |g, _, x, y| {
+            if let Some(o) = weak.upgrade() {
+                if let Some(slug) = o
+                    .hit_at(x, y)
+                    .and_then(|h| h.employee().map(str::to_string))
+                {
+                    g.set_state(gtk::EventSequenceState::Claimed);
+                    (o.on_menu)(slug, x, y);
+                }
+            }
+        });
+        area.add_controller(right);
+        let long = gtk::GestureLongPress::new();
+        long.set_touch_only(true);
+        let weak = Rc::downgrade(&o);
+        long.connect_pressed(move |g, x, y| {
+            if let Some(o) = weak.upgrade() {
+                if let Some(slug) = o
+                    .hit_at(x, y)
+                    .and_then(|h| h.employee().map(str::to_string))
+                {
+                    g.set_state(gtk::EventSequenceState::Claimed);
+                    (o.on_menu)(slug, x, y);
+                }
+            }
+        });
+        area.add_controller(long);
         // Hover: a hand and a highlight on what can be clicked.
         let motion = gtk::EventControllerMotion::new();
         let weak = Rc::downgrade(&o);
@@ -871,6 +916,16 @@ impl Office {
             self.floor.set(i / PER_FLOOR);
         }
         self.area.queue_draw();
+    }
+
+    /// The middle of an employee in the last drawing, in widget coordinates.
+    pub fn where_is(&self, slug: &str) -> Option<(f64, f64)> {
+        let (s, ox, oy) = self.view.get();
+        self.hits
+            .borrow()
+            .iter()
+            .find(|(_, h, _)| matches!(h, Hit::Person(p) if p == slug))
+            .map(|(r, _, _)| ((r.x + r.w / 2.0) * s + ox, (r.y + r.h / 2.0) * s + oy))
     }
 
     fn hit_at(&self, x: f64, y: f64) -> Option<Hit> {

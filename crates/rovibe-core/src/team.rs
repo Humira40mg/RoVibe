@@ -9,6 +9,7 @@
 //!                              learning (auto | ask), hired, cloned_from; body: the user's own words
 //!                              on what they expect (agents never change it)
 //!     CARNET.md                the playbook: one bullet per lesson, `<!-- c3 · date · source · +2 -0 -->`
+//!     OUBLIS.md                lessons the user removed: carnet_add refuses them, the coffee break skips them
 //!     MEMORY.md                short index (Claude Code's auto memory points here) + notes/
 //!     rapports/                one report per session (the pile of folders on the desk)
 //!     missions/<date>-<slug>/  MISSION.md, RELAIS.md (handover written before the context is compacted)
@@ -41,6 +42,8 @@ pub const COMMON: &str = "_commun";
 pub const FORMER: &str = ".anciens";
 pub const PROFILE_FILE: &str = "PROFIL.md";
 pub const PLAYBOOK_FILE: &str = "CARNET.md";
+/// Lessons the user removed from the playbook: never learned again (one bullet per lesson).
+pub const FORGOTTEN_FILE: &str = "OUBLIS.md";
 pub const INDEX_FILE: &str = "MEMORY.md";
 pub const PREFERENCES_FILE: &str = "PREFERENCES.md";
 /// `learning` values: lessons go into the playbook at once, or wait for the user's yes.
@@ -567,6 +570,10 @@ fn inherit(from: &Path, to: &Path, slug: &str) -> anyhow::Result<()> {
     let notes = from.join("notes");
     if notes.is_dir() {
         crate::library::copy_dir(&notes, &to.join("notes"))?;
+    }
+    // What the user made them forget stays forgotten.
+    if from.join(FORGOTTEN_FILE).is_file() {
+        std::fs::copy(from.join(FORGOTTEN_FILE), to.join(FORGOTTEN_FILE))?;
     }
     Ok(())
 }
@@ -1105,7 +1112,16 @@ pub fn playbook_add(
         text.chars().count() <= 400,
         "one short rule per bullet (400 characters at most)"
     );
-    let ask = read_profile(&current(env, slug)?.dir)?.learning == "ask" && source != "user";
+    let dir = current(env, slug)?.dir;
+    if source == "user" {
+        // Taught again by the user: no longer forgotten.
+        drop_forgotten(&dir, &text)?;
+    } else if forgotten_at(&dir).iter().any(|f| same_lesson(f, &text)) {
+        bail!(
+            "the user removed this lesson from the playbook: do not learn it again (it is in {FORGOTTEN_FILE})"
+        );
+    }
+    let ask = read_profile(&dir)?.learning == "ask" && source != "user";
     change(
         env,
         slug,
@@ -1243,6 +1259,124 @@ pub fn playbook_accept(
             Ok(b.id.clone())
         },
     )
+}
+
+/// Two lessons that say the same words (case, spaces and final punctuation aside).
+fn same_lesson(a: &str, b: &str) -> bool {
+    let norm = |s: &str| {
+        one_line(s)
+            .trim_end_matches(['.', '!', ';', ' '])
+            .to_lowercase()
+    };
+    norm(a) == norm(b)
+}
+
+fn forgotten_at(dir: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(dir.join(FORGOTTEN_FILE)).unwrap_or_default();
+    let (_, body) = split_note(&text);
+    body.lines()
+        .filter_map(|l| l.strip_prefix("- "))
+        .map(|l| match l.rfind("<!--") {
+            Some(a) if l.trim_end().ends_with("-->") => l[..a].trim().to_string(),
+            _ => l.trim().to_string(),
+        })
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+/// Lessons the user removed with [`playbook_forget`], oldest first.
+pub fn forgotten(env: &Environment, slug: &str) -> anyhow::Result<Vec<String>> {
+    Ok(forgotten_at(&current(env, slug)?.dir))
+}
+
+/// Takes a lesson out of the forgotten list (`true` when it was there).
+fn drop_forgotten(dir: &Path, text: &str) -> anyhow::Result<bool> {
+    let file = dir.join(FORGOTTEN_FILE);
+    let Ok(old) = std::fs::read_to_string(&file) else {
+        return Ok(false);
+    };
+    let (fm, body) = split_note(&old);
+    let mut found = false;
+    let mut out = String::new();
+    for line in body.lines() {
+        let lesson = line.strip_prefix("- ").map(|l| match l.rfind("<!--") {
+            Some(a) => l[..a].trim(),
+            None => l.trim(),
+        });
+        if !found && lesson.is_some_and(|l| same_lesson(l, text)) {
+            found = true;
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if found {
+        crate::util::write_atomic(&file, join_note(&fm, &out).as_bytes())?;
+    }
+    Ok(found)
+}
+
+/// The user removes a lesson for good: it leaves the playbook and goes to OUBLIS.md, so neither the
+/// employee nor their coffee break learns it again (carnet_add refuses it).
+pub fn playbook_forget(
+    env: &Environment,
+    slug: &str,
+    id: &str,
+    git: bool,
+    max: usize,
+) -> anyhow::Result<PlaybookChange> {
+    let e = current(env, slug)?;
+    let want = id.trim().trim_start_matches('[').trim_end_matches(']');
+    let b = playbook_at(&e.dir)?
+        .into_iter()
+        .find(|b| b.id == want)
+        .with_context(|| format!("no bullet « {want} » in the playbook"))?;
+    let file = e.dir.join(FORGOTTEN_FILE);
+    if !forgotten_at(&e.dir).iter().any(|f| same_lesson(f, &b.text)) {
+        let old = std::fs::read_to_string(&file).unwrap_or_else(|_| {
+            let mut fm = FrontMatter::default();
+            fm.set("kind", FmValue::Scalar("forgotten".into()));
+            join_note(
+                &fm,
+                &format!(
+                    "# {name} — forgotten\n\nLessons the user removed from the playbook: never learn them again. \
+                     Remove a line to allow it.\n\n",
+                    name = e.profile.name
+                ),
+            )
+        });
+        let mut new = old;
+        if !new.ends_with('\n') {
+            new.push('\n');
+        }
+        new.push_str(&format!("- {} <!-- {} -->\n", one_line(&b.text), today()));
+        crate::util::write_atomic(&file, new.as_bytes())?;
+    }
+    let mut r = playbook_remove(env, slug, &b.id, false, max)?;
+    crate::vaultgit::commit_if(
+        git,
+        &memory::vault(env),
+        &format!("{}: forgot {} « {} »", e.profile.name, b.id, b.text),
+    );
+    r.bullet = b;
+    Ok(r)
+}
+
+/// The user allows a forgotten lesson again: back in the playbook, as theirs.
+pub fn playbook_unforget(
+    env: &Environment,
+    slug: &str,
+    text: &str,
+    git: bool,
+    max: usize,
+) -> anyhow::Result<PlaybookChange> {
+    let e = current(env, slug)?;
+    anyhow::ensure!(
+        drop_forgotten(&e.dir, text)?,
+        "« {} » is not among the forgotten lessons",
+        one_line(text)
+    );
+    playbook_add(env, slug, text, "user", git, max)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2682,6 +2816,57 @@ mod tests {
                 .contains("Proposé")
         );
         assert_eq!(get(&e, "lea").unwrap().playbook, 4);
+    }
+
+    #[test]
+    fn forgotten_lessons_are_not_learned_again() {
+        let d = tempfile::tempdir().unwrap();
+        let e = env(d.path());
+        lea(&e);
+        let a = playbook_add(
+            &e,
+            "lea",
+            "Mettre des néons partout",
+            "coffee break",
+            false,
+            9,
+        )
+        .unwrap();
+        playbook_add(&e, "lea", "Tester dans Studio", "session x", false, 9).unwrap();
+        let f = playbook_forget(&e, "lea", &a.bullet.id, false, 9).unwrap();
+        assert_eq!(f.bullet.text, "Mettre des néons partout");
+        assert_eq!(f.count, 1);
+        assert_eq!(
+            forgotten(&e, "lea").unwrap(),
+            vec!["Mettre des néons partout"]
+        );
+        // Neither the employee nor the coffee break learns it again, even written a bit differently.
+        let err = playbook_add(
+            &e,
+            "lea",
+            "mettre des néons  partout.",
+            "coffee break",
+            false,
+            9,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("do not learn it again"), "{err}");
+        assert!(playbook_forget(&e, "lea", "c9", false, 9).is_err());
+        // Forgetting twice keeps one line.
+        playbook_add(&e, "lea", "Autre", "x", false, 9).unwrap();
+        let o = playbook(&e, "lea").unwrap();
+        let id = o.iter().find(|b| b.text == "Autre").unwrap().id.clone();
+        playbook_forget(&e, "lea", &id, false, 9).unwrap();
+        assert_eq!(forgotten(&e, "lea").unwrap().len(), 2);
+        // The user allows it again: back in the playbook as theirs, out of the list.
+        let u = playbook_unforget(&e, "lea", "Mettre des néons partout", false, 9).unwrap();
+        assert_eq!(u.bullet.source.as_deref(), Some("user"));
+        assert_eq!(forgotten(&e, "lea").unwrap(), vec!["Autre"]);
+        assert!(playbook_unforget(&e, "lea", "Jamais vu", false, 9).is_err());
+        // The user teaching it by hand also takes it out of the list.
+        playbook_add(&e, "lea", "Autre", "user", false, 9).unwrap();
+        assert!(forgotten(&e, "lea").unwrap().is_empty());
     }
 
     #[test]

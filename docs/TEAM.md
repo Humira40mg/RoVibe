@@ -147,6 +147,17 @@ mission sit (three on the sofa, then "+N"). In an office:
 | The mission board | Their missions, and "New mission…" |
 | The name plate | Their profile: CLI, specialty, character, hiring sentence, playbook, "Let go…" |
 
+A **right click** on an employee or their desk (a long press on a touch screen) opens their menu: talk, change their
+model and effort (Claude Code employees; now in a new conversation, or from their next session), what they learned,
+profile and settings.
+
+**What they learned** lists their playbook: when and how each lesson came (you, a session, a coffee break, a clone)
+and how often it helped or misled. Accept a lesson that waits for your yes, teach one, or remove one with the bin:
+it leaves CARNET.md and goes to OUBLIS.md, and `carnet_add` refuses it from then on (the employee's sessions and
+their coffee break alike; same words, case and final punctuation aside). The forgotten lessons are listed under the
+others with a button to put one back; teaching it yourself also takes it off the list. On the command line:
+`rovibe team carnet lea --forget c3`, `--forgotten`, `--unforget "<text>"`.
+
 A "?" bubble means the employee waits for you, a "!" bubble means they finished. Below the office, **Waiting for
 you** lists the questions and the unread reports. The **List** switch shows the previous list view.
 

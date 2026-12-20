@@ -102,7 +102,8 @@ pub fn prompt(
          studio of Roblox games). Your only job: read {name}'s latest sessions and keep {name}'s memory useful. \
          You work in {name}'s folder ({dir}); change nothing outside the memory.\n\n\
          Read first: PROFIL.md (who {name} is and what the user expects; never change it), CARNET.md ({name}'s \
-         playbook), MEMORY.md and notes/ ({name}'s own memory), and the user's preferences ({prefs}).\n\n\
+         playbook), OUBLIS.md if it exists (lessons the user removed: never add them again, nor anything \
+         that says the same), MEMORY.md and notes/ ({name}'s own memory), and the user's preferences ({prefs}).\n\n\
          Sessions to read, word for word, oldest first:\n",
         dir = e.dir.display(),
         prefs = team::preferences_file(env).display(),

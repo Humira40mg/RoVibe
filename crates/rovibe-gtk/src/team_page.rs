@@ -311,6 +311,20 @@ fn effort_name(e: Option<&str>) -> String {
 }
 
 /// "Opus, high · RoVibe's pick".
+/// Builds a dialog's contents again.
+type Fill = Rc<dyn Fn()>;
+
+/// Where a lesson comes from, for the user.
+fn source_name(s: &str) -> String {
+    match s {
+        "user" => tr!("you taught it").into(),
+        "coffee break" => tr!("coffee break").into(),
+        s if s.starts_with("session") => tr!("during a session").into(),
+        s if s.starts_with("from ") => tr!("inherited from {who}", who = &s[5..]),
+        s => s.to_string(),
+    }
+}
+
 fn work_label(w: &team::Work) -> String {
     let Some(m) = &w.model else {
         return tr!("their CLI's default").into();
@@ -348,12 +362,19 @@ impl TeamPage {
     pub fn new(ctx: Shared, act: TeamActions) -> Rc<TeamPage> {
         let me: Rc<RefCell<std::rc::Weak<TeamPage>>> = Rc::default();
         let office = {
-            let me = me.clone();
-            Office::new(Rc::new(move |h| {
-                if let Some(p) = me.borrow().upgrade() {
-                    p.on_hit(h);
-                }
-            }))
+            let (me, me2) = (me.clone(), me.clone());
+            Office::new(
+                Rc::new(move |h| {
+                    if let Some(p) = me.borrow().upgrade() {
+                        p.on_hit(h);
+                    }
+                }),
+                Rc::new(move |slug, x, y| {
+                    if let Some(p) = me2.borrow().upgrade() {
+                        p.employee_menu(&slug, x, y);
+                    }
+                }),
+            )
         };
         let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
         content.set_margin_top(18);
@@ -1268,6 +1289,330 @@ impl TeamPage {
         }
     }
 
+    /// The menu of a right click on an employee: talk, change their model, what they learned, profile.
+    fn employee_menu(self: &Rc<Self>, slug: &str, x: f64, y: f64) {
+        let d = self.data.borrow();
+        let Some(i) = d.index(slug) else { return };
+        let (Some(env), e) = (d.env.clone(), d.people[i].clone()) else {
+            return;
+        };
+        let busy = live_session(&d.agents, slug).is_some();
+        drop(d);
+        let pop = gtk::Popover::new();
+        pop.add_css_class("menu");
+        pop.set_parent(&self.office.root);
+        pop.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        pop.set_position(gtk::PositionType::Bottom);
+        pop.connect_closed(|p| {
+            let p = p.clone();
+            glib::idle_add_local_once(move || p.unparent());
+        });
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        list.set_margin_top(6);
+        list.set_margin_bottom(6);
+        list.set_margin_start(6);
+        list.set_margin_end(6);
+        let name = gtk::Label::new(Some(&e.profile.name));
+        name.add_css_class("heading");
+        name.set_xalign(0.0);
+        name.set_margin_start(8);
+        list.append(&name);
+        let work = gtk::Label::new(Some(&if e.profile.cli == "claude" {
+            work_label(&e.work)
+        } else {
+            cli_name(&e.profile.cli)
+        }));
+        work.add_css_class("dim-label");
+        work.add_css_class("caption");
+        work.set_xalign(0.0);
+        work.set_margin_start(8);
+        work.set_margin_bottom(4);
+        list.append(&work);
+        let item = |icon: &str, label: &str| -> gtk::Button {
+            let b = gtk::Button::new();
+            b.add_css_class("flat");
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            row.append(&gtk::Image::from_icon_name(icon));
+            let l = gtk::Label::new(Some(label));
+            l.set_xalign(0.0);
+            l.set_hexpand(true);
+            row.append(&l);
+            b.set_child(Some(&row));
+            list.append(&b);
+            b
+        };
+        let talk = item("mail-unread-symbolic", tr!("Talk"));
+        let model = item("emblem-system-symbolic", tr!("Change their model…"));
+        let learned = item(
+            "accessories-dictionary-symbolic",
+            &match e.proposed {
+                0 => tr!("What they learned ({n})", n = e.playbook),
+                m => tr!("What they learned ({n}, {m} to check)", n = e.playbook, m),
+            },
+        );
+        let profile = item("avatar-default-symbolic", tr!("Profile and settings…"));
+        pop.set_child(Some(&list));
+        {
+            let (me, pop, slug) = (self.clone(), pop.clone(), slug.to_string());
+            talk.connect_clicked(move |_| {
+                pop.popdown();
+                me.on_hit(Hit::Person(slug.clone()));
+            });
+        }
+        if e.profile.cli == "claude" {
+            let (me, p2, env, e) = (self.clone(), pop.clone(), env.clone(), e.clone());
+            model.connect_clicked(move |_| {
+                let me2 = me.clone();
+                let pick = me.work_picker(&env, &e, busy, &p2, Rc::new(move |_| me2.reload(true)));
+                p2.set_child(Some(&pick));
+            });
+        } else {
+            model.set_sensitive(false);
+            model.set_tooltip_text(Some(&tr!(
+                "Their model is chosen in {cli}",
+                cli = cli_name(&e.profile.cli)
+            )));
+        }
+        {
+            let (me, pop, slug) = (self.clone(), pop.clone(), slug.to_string());
+            learned.connect_clicked(move |_| {
+                pop.popdown();
+                me.playbook_dialog(&slug);
+            });
+        }
+        {
+            let (me, pop) = (self.clone(), pop.clone());
+            profile.connect_clicked(move |_| {
+                pop.popdown();
+                me.profile_dialog(i);
+            });
+        }
+        pop.popup();
+    }
+
+    /// What an employee learned (their playbook): accept a proposed lesson, teach one, or remove one for
+    /// good (it goes to OUBLIS.md and is never learned again), and allow a forgotten one again.
+    fn playbook_dialog(self: &Rc<Self>, slug: &str) {
+        let Some(env) = self.env() else { return };
+        let Ok(e) = team::get(&env, slug) else { return };
+        let name = e.profile.name.clone();
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 18);
+        let dialog = adw::Dialog::builder()
+            .title(tr!("What {name} learned", name = name.as_str()))
+            .content_width(640)
+            .build();
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&adw::HeaderBar::new());
+        view.set_content(Some(
+            &gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .propagate_natural_height(true)
+                .child(
+                    &adw::Clamp::builder()
+                        .child(&body)
+                        .margin_top(12)
+                        .margin_bottom(18)
+                        .margin_start(12)
+                        .margin_end(12)
+                        .build(),
+                )
+                .build(),
+        ));
+        dialog.set_child(Some(&view));
+        let fill: Rc<RefCell<Option<Fill>>> = Rc::default();
+        let refill = {
+            let fill = fill.clone();
+            move || {
+                if let Some(f) = fill.borrow().clone() {
+                    glib::idle_add_local_once(move || f());
+                }
+            }
+        };
+        let f: Fill = {
+            let (me, env, slug, name, body) = (
+                self.clone(),
+                env.clone(),
+                slug.to_string(),
+                name.clone(),
+                body.clone(),
+            );
+            let refill = refill.clone();
+            Rc::new(move || {
+                while let Some(c) = body.first_child() {
+                    body.remove(&c);
+                }
+                let (git, max) = {
+                    let c = me.ctx.borrow();
+                    (c.config.memory.git, c.config.memory.carnet_max)
+                };
+                let lessons = team::playbook(&env, &slug).unwrap_or_default();
+                let forgotten = team::forgotten(&env, &slug).unwrap_or_default();
+                let intro = gtk::Label::new(Some(&tr!(
+                    "{name} reads these lessons at the start of each session. They come from what you corrected, from their missions and from their coffee breaks. Remove a useless one: {name} forgets it and won't learn it again, nor will their coffee break.",
+                    name = name.as_str()
+                )));
+                intro.set_wrap(true);
+                intro.set_xalign(0.0);
+                intro.add_css_class("dim-label");
+                body.append(&intro);
+                // After a change: say it, show the list again, update the office.
+                let done = {
+                    let (me, refill) = (me.clone(), refill.clone());
+                    Rc::new(move |r: anyhow::Result<team::PlaybookChange>, ok: String| {
+                        match r {
+                            Ok(_) => (me.act.toast)(&ok),
+                            Err(e) => (me.act.toast)(&e.to_string()),
+                        }
+                        refill();
+                        me.reload(true);
+                    })
+                };
+                let row_of = |b: &team::Bullet| -> adw::ActionRow {
+                    let mut meta: Vec<String> = vec![];
+                    if let Some(d) = &b.date {
+                        meta.push(d.clone());
+                    }
+                    if let Some(s) = &b.source {
+                        meta.push(source_name(s));
+                    }
+                    if b.useful > 0 {
+                        meta.push(tr!("helped {n} time(s)", n = b.useful));
+                    }
+                    if b.harmful > 0 {
+                        meta.push(tr!("misled {n} time(s)", n = b.harmful));
+                    }
+                    let r = adw::ActionRow::builder()
+                        .title(glib::markup_escape_text(&b.text).as_str())
+                        .subtitle(glib::markup_escape_text(&meta.join(" · ")).as_str())
+                        .build();
+                    let forget = gtk::Button::from_icon_name("user-trash-symbolic");
+                    forget.set_valign(gtk::Align::Center);
+                    forget.add_css_class("flat");
+                    forget.set_tooltip_text(Some(tr!("Remove: they won't learn it again")));
+                    let (env, slug, id, done, text) = (
+                        env.clone(),
+                        slug.clone(),
+                        b.id.clone(),
+                        done.clone(),
+                        b.text.clone(),
+                    );
+                    forget.connect_clicked(move |_| {
+                        done(
+                            team::playbook_forget(&env, &slug, &id, git, max),
+                            tr!("Forgotten: « {t} »", t = text.as_str()),
+                        )
+                    });
+                    r.add_suffix(&forget);
+                    r
+                };
+                let proposed: Vec<&team::Bullet> = lessons.iter().filter(|b| b.proposed).collect();
+                if !proposed.is_empty() {
+                    let g = adw::PreferencesGroup::builder()
+                        .title(tr!("Waiting for your yes"))
+                        .description(tr!(
+                            "They noticed these, but they only count once you accept them."
+                        ))
+                        .build();
+                    for b in proposed {
+                        let r = row_of(b);
+                        let yes = gtk::Button::from_icon_name("object-select-symbolic");
+                        yes.set_valign(gtk::Align::Center);
+                        yes.add_css_class("flat");
+                        yes.set_tooltip_text(Some(tr!("Accept this lesson")));
+                        let (env, slug, id, done) =
+                            (env.clone(), slug.clone(), b.id.clone(), done.clone());
+                        yes.connect_clicked(move |_| {
+                            done(
+                                team::playbook_accept(&env, &slug, &id, git, max),
+                                tr!("Lesson accepted").to_string(),
+                            )
+                        });
+                        r.add_suffix(&yes);
+                        g.add(&r);
+                    }
+                    body.append(&g);
+                }
+                let kept: Vec<&team::Bullet> = lessons.iter().filter(|b| !b.proposed).collect();
+                let g = adw::PreferencesGroup::builder()
+                    .title(tr!("Lessons ({n})", n = kept.len()))
+                    .build();
+                if kept.len() > max {
+                    g.set_description(Some(&tr!(
+                        "More than {max}: the next weekly coffee break merges those that say the same thing.",
+                        max
+                    )));
+                }
+                if kept.is_empty() {
+                    g.add(
+                        &adw::ActionRow::builder()
+                            .title(tr!(
+                                "Nothing yet: they learn during their missions and coffee breaks."
+                            ))
+                            .build(),
+                    );
+                }
+                for b in kept {
+                    g.add(&row_of(b));
+                }
+                let teach = adw::EntryRow::builder()
+                    .title(tr!("Teach them something (one short rule)"))
+                    .show_apply_button(true)
+                    .build();
+                {
+                    let (env, slug, done) = (env.clone(), slug.clone(), done.clone());
+                    teach.connect_apply(move |en| {
+                        let t = en.text().trim().to_string();
+                        if t.is_empty() {
+                            return;
+                        }
+                        done(
+                            team::playbook_add(&env, &slug, &t, "user", git, max),
+                            tr!("Lesson added").to_string(),
+                        )
+                    });
+                }
+                g.add(&teach);
+                body.append(&g);
+                if !forgotten.is_empty() {
+                    let g = adw::PreferencesGroup::builder()
+                        .title(tr!("Forgotten at your request ({n})", n = forgotten.len()))
+                        .description(tr!(
+                            "Never learned again. Put one back if you removed it by mistake."
+                        ))
+                        .build();
+                    for t in &forgotten {
+                        let r = adw::ActionRow::builder()
+                            .title(glib::markup_escape_text(t).as_str())
+                            .build();
+                        r.add_css_class("dim-label");
+                        let back = gtk::Button::from_icon_name("edit-undo-symbolic");
+                        back.set_valign(gtk::Align::Center);
+                        back.add_css_class("flat");
+                        back.set_tooltip_text(Some(tr!("Put it back in the playbook")));
+                        let (env, slug, t, done) =
+                            (env.clone(), slug.clone(), t.clone(), done.clone());
+                        back.connect_clicked(move |_| {
+                            done(
+                                team::playbook_unforget(&env, &slug, &t, git, max),
+                                tr!("Back in the playbook").to_string(),
+                            )
+                        });
+                        r.add_suffix(&back);
+                        g.add(&r);
+                    }
+                    body.append(&g);
+                }
+            })
+        };
+        *fill.borrow_mut() = Some(f.clone());
+        // The closures hold the fill through `fill`: let it go with the dialog.
+        dialog.connect_closed(move |_| {
+            fill.borrow_mut().take();
+        });
+        f();
+        dialog.present(Some(&self.root));
+    }
+
     /// A dialog with a list of rows.
     fn list_dialog(
         &self,
@@ -1374,6 +1719,18 @@ impl TeamPage {
     /// The chat window of an employee, as a click on them opens it (for screenshots: ROVIBE_CHAT).
     pub fn show_chat(self: &Rc<Self>, slug: &str) {
         self.on_hit(Hit::Person(slug.to_string()));
+    }
+
+    /// The right-click menu of an employee (for screenshots: ROVIBE_EMPLOYEE_MENU).
+    pub fn show_employee_menu(self: &Rc<Self>, slug: &str) {
+        if let Some((x, y)) = self.office.where_is(slug) {
+            self.employee_menu(slug, x, y);
+        }
+    }
+
+    /// What an employee learned (for screenshots: ROVIBE_LEARNED).
+    pub fn show_learned(self: &Rc<Self>, slug: &str) {
+        self.playbook_dialog(slug);
     }
 
     /// The "New mission" dialog for an employee (also for screenshots: ROVIBE_MISSION_DIALOG).
@@ -1623,14 +1980,25 @@ impl TeamPage {
                 p.specialty.as_deref().unwrap_or(tr!("does everything")),
             ),
             row(tr!("What you expect from them"), &p.expectation),
-            row(
-                tr!("Playbook"),
-                &tr!(
-                    "{n} lesson(s), {m} waiting for your yes",
-                    n = e.playbook,
-                    m = e.proposed
-                ),
-            ),
+            {
+                let r = adw::ActionRow::builder()
+                    .title(tr!("Playbook"))
+                    .subtitle(tr!(
+                        "{n} lesson(s), {m} waiting for your yes",
+                        n = e.playbook,
+                        m = e.proposed
+                    ))
+                    .build();
+                let see = gtk::Button::with_label(tr!("See…"));
+                see.set_valign(gtk::Align::Center);
+                see.set_tooltip_text(Some(tr!(
+                    "What they learned: remove what is useless, they won't learn it again"
+                )));
+                let (me, slug) = (self.clone(), p.slug.clone());
+                see.connect_clicked(move |_| me.playbook_dialog(&slug));
+                r.add_suffix(&see);
+                r.upcast()
+            },
         ];
         if !p.traits.is_empty() {
             rows.insert(2, row(tr!("Character"), &p.traits.join(", ")));
@@ -1788,11 +2156,41 @@ impl TeamPage {
     /// The model and effort they work with, and the button to change them: from their next session, or
     /// now in a new conversation that goes on from the handover note (`rovibe team work`).
     fn work_row(self: &Rc<Self>, env: &Environment, e: &Employee, busy: bool) -> gtk::Widget {
-        let p = &e.profile;
         let row = adw::ActionRow::builder()
             .title(tr!("Model"))
             .subtitle(work_label(&e.work))
             .build();
+        let pop = gtk::Popover::new();
+        let r = row.clone();
+        let pick = self.work_picker(
+            env,
+            e,
+            busy,
+            &pop,
+            Rc::new(move |w| r.set_subtitle(&work_label(w))),
+        );
+        pop.set_child(Some(&pick));
+        let change = gtk::MenuButton::builder()
+            .label(tr!("Change…"))
+            .popover(&pop)
+            .valign(gtk::Align::Center)
+            .tooltip_text(tr!("Choose their model and effort"))
+            .build();
+        row.add_suffix(&change);
+        row.upcast()
+    }
+
+    /// The choice of model and effort, in the popover `pop` (closed once applied); `on_work` gets the
+    /// new model and effort.
+    fn work_picker(
+        self: &Rc<Self>,
+        env: &Environment,
+        e: &Employee,
+        busy: bool,
+        pop: &gtk::Popover,
+        on_work: Rc<dyn Fn(&team::Work)>,
+    ) -> gtk::Box {
+        let p = &e.profile;
         let pick = gtk::Box::new(gtk::Orientation::Vertical, 8);
         pick.set_margin_top(10);
         pick.set_margin_bottom(10);
@@ -1868,15 +2266,14 @@ impl TeamPage {
         );
         pick.append(&model_dd);
         pick.append(&effort_dd);
-        let pop = gtk::Popover::builder().child(&pick).build();
         let apply = {
-            let (me, env, slug, name, models, row, pop) = (
+            let (me, env, slug, name, models, on_work, pop) = (
                 self.clone(),
                 env.name.clone(),
                 p.slug.clone(),
                 p.name.clone(),
                 models.clone(),
-                row.clone(),
+                on_work.clone(),
                 pop.clone(),
             );
             let (model_dd, effort_dd) = (model_dd.clone(), effort_dd.clone());
@@ -1898,13 +2295,13 @@ impl TeamPage {
                     args.push("--now".into());
                 }
                 pop.popdown();
-                let (me, name, row) = (me.clone(), name.clone(), row.clone());
+                let (me, name, on_work) = (me.clone(), name.clone(), on_work.clone());
                 run_rovibe(args, move |r| match r {
                     Ok(v) => {
                         let w: Option<team::Work> =
                             serde_json::from_value(v["employee"]["work"].clone()).ok();
                         if let Some(w) = &w {
-                            row.set_subtitle(&work_label(w));
+                            on_work(w);
                         }
                         let label = w.as_ref().map(work_label).unwrap_or_default();
                         (me.act.toast)(&if v["session"].is_object() {
@@ -1951,14 +2348,7 @@ impl TeamPage {
             ok.connect_clicked(move |_| a(false));
             pick.append(&ok);
         }
-        let change = gtk::MenuButton::builder()
-            .label(tr!("Change…"))
-            .popover(&pop)
-            .valign(gtk::Align::Center)
-            .tooltip_text(tr!("Choose their model and effort"))
-            .build();
-        row.add_suffix(&change);
-        row.upcast()
+        pick
     }
 
     /// The games they work on, and the button to lend them to another game (or take them back).
