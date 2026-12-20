@@ -1205,7 +1205,9 @@ fn brief(g: &Game, name: &str) -> String {
          may work on other games at the same time. Use the `rovibe` MCP tools: game_show for this game's \
          folders and ids; take the `studio` lock before any Roblox Studio call and the `gpu` lock before \
          GPU-heavy generation, and release them when done; search the asset library (assets_search) before \
-         making any sound, texture or model; search the game memory (memory_search) before building a system, \
+         making any sound, texture or model; make every 3D model (prop, building, character, vehicle, weapon) in \
+         RoVibe's Blender (blender_run, then export and upload it), never from Parts, Unions or CSG in Studio: \
+         Studio is for laying out the map, terrain, lighting, placing models and scripts; search the game memory (memory_search) before building a system, \
          and record what you built, where and why (memory_write) when you finish. To see a 3D model \
          (an asset of the library or what you built), use RoVibe's shared headless Blender: blender_view_asset \
          for a library asset, blender_run then blender_render for your own scene; the images come back to you \

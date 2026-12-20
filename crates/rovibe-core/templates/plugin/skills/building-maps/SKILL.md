@@ -9,7 +9,8 @@ description: >
   "make a hub world", "create a town", "fais une map", "construis une arène",
   "crée un lobby", "fais un village", or any request involving spatial layout,
   zone planning, or multi-area environments.
-  Scope boundary: applies to multi-zone layouts. For a single object, prop, or room interior → use building-3d-objects instead.
+  Scope boundary: applies to multi-zone layouts. A single object, prop, or landmark is a 3D model: make it in
+  Blender (asset-reserve first, then blender-core), never from parts in Studio.
 ---
 
 # Building Maps in Roblox
@@ -37,8 +38,14 @@ file and RoVibe's rules differ, RoVibe's rules win.
   player's height and from above, before calling the work done.
 - **Asking the user**: when this skill says to stop and ask, ask in your reply and also set
   `mcp__rovibe__agent_status` (state `waiting`, the question as the note) so the user sees it in RoVibe.
-- Before building props or landmarks by hand, search the asset library (`assets_search`, kind `model`) for one
-  that fits. Record the map's layout (zones, origin, folder names) in the game memory (`memory_write`) when done.
+- **3D models come from Blender, never from parts.** In Studio you lay out the map: ground, paths, floors, plain
+  walls, invisible boundaries, terrain, lighting, spawns. Anything with a silhouette (landmarks, buildings with
+  detail, trees, rocks, furniture, props, vehicles) is a model: take one from the asset library first
+  (`assets_search`, kind `model`, see the asset-reserve book); if none fits, make it in RoVibe's Blender
+  (`blender_run`, see blender-core and blender-export-pipelines), check it with blender-asset-qa, upload it, then
+  insert and place it here. Never model it with Parts, Unions or CSG in Studio. A grey placeholder block is fine
+  while the map is laid out, named `Placeholder_<what>`, and is replaced before the work is called done.
+- Record the map's layout (zones, origin, folder names) in the game memory (`memory_write`) when done.
 
 ## MCP Limitations & Workarounds (CRITICAL)
 
@@ -99,12 +106,13 @@ Generate the main floor plane(s) and boundary walls. Create the `Origin` anchor 
 Generate the specific floor sections, major walls, and dividers for each zone. Calculate offsets relative to the `Origin`. Parts per call target: 20–40.
 
 ### Phase 4: Landmarks
-Build towers, fountains, prominent trees, or key structures. These orient the player. Parts per call target: 20–30 per landmark.
-
-*Read `../building-3d-objects/docs/spatial-patterns.md` if building complex geometric landmarks.*
+Place towers, fountains, prominent trees, or key structures. These orient the player. Each is a Blender model
+(library first, else made in Blender) inserted under `Landmarks/` and placed relative to the `Origin`; use a
+named placeholder block until the model exists.
 
 ### Phase 5: Zone Fill
-Populate zones with props, furniture, and vegetation. Parts per call target: 20–30 per zone.
+Populate zones with props, furniture, and vegetation: Blender models from the library or made in Blender,
+inserted and placed (copies of one model, varied by rotation and scale, rather than many new ones).
 
 ### Phase 6: Environment, Lighting & Spawns
 Configure the map's environment and place spawn points. This includes both global settings and local light sources. Parts per call target: 5–20.
@@ -173,3 +181,5 @@ Additionally, check these structural properties:
 2. **Scale Check**: Does the environment feel right relative to player size (~5 studs)?
 3. **Hierarchy**: Are all parts parented inside the `MapRoot` folder hierarchy?
 4. **Anchoring**: Confirmed by the script above.
+5. **Models**: no `Placeholder_` block is left, and no landmark or prop is made of loose parts or unions:
+   each is an inserted model from the library or from Blender.

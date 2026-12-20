@@ -95,6 +95,11 @@ const BUNDLED: &[(&str, &str, Option<&str>)] = &[
     ),
 ];
 
+/// RoVibe books taken out of RoVibe: removed from the user's library at the next start (git history keeps
+/// them), retouched or not. `building-3d-objects` built props from parts and CSG in Studio, against RoVibe's
+/// rule that every 3D model is made in Blender.
+const WITHDRAWN: &[&str] = &["building-3d-objects"];
+
 // ---------------------------------------------------------------------------------------------
 // Where things are
 
@@ -476,6 +481,15 @@ pub fn ensure(places: &Places) -> anyhow::Result<()> {
         }
     }
     let mut changed = vec![];
+    let mut withdrawn = vec![];
+    for name in WITHDRAWN {
+        for d in [lib.join(name), lib.join(ATTIC).join(name)] {
+            if d.is_dir() && read_meta(&d).origin == "rovibe" {
+                std::fs::remove_dir_all(&d)?;
+                withdrawn.push(name.to_string());
+            }
+        }
+    }
     for (book, files) in bundled_files() {
         let d = lib.join(&book);
         let digest = digest_of(&files);
@@ -508,9 +522,11 @@ pub fn ensure(places: &Places) -> anyhow::Result<()> {
         write_meta(&d, &meta)?;
         changed.push(book);
     }
-    if !changed.is_empty() {
+    if !changed.is_empty() || !withdrawn.is_empty() {
         let msg = if fresh {
             "Library created with RoVibe's books".to_string()
+        } else if changed.is_empty() {
+            format!("Withdrawn by RoVibe: {}", withdrawn.join(", "))
         } else {
             format!("RoVibe's new editions: {}", changed.join(", "))
         };
@@ -1714,6 +1730,35 @@ mod tests {
         let (n, d) = skill_header("---\nname: x\ndescription: >\n  one\n  two\nother: 1\n---\n");
         assert_eq!((n.as_deref(), d.as_str()), (Some("x"), "one two"));
         assert_eq!(skill_header("no front matter").0, None);
+    }
+
+    #[test]
+    fn withdrawn_books_leave_the_library() {
+        let t = tempfile::tempdir().unwrap();
+        let p = places(t.path());
+        ensure(&p).unwrap();
+        // An older RoVibe wrote it (and the user may have retouched it).
+        let old = p.library.join("building-3d-objects");
+        skill(&old, "building-3d-objects", "Props from parts");
+        write_meta(
+            &old,
+            &Meta {
+                origin: "rovibe".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // A book of the user's with that name is theirs: left alone.
+        let theirs = p.library.join(ATTIC).join("building-3d-objects");
+        skill(&theirs, "building-3d-objects", "Mine");
+        ensure(&p).unwrap();
+        assert!(!old.exists());
+        assert!(theirs.join("SKILL.md").is_file());
+        assert!(
+            list(&p, &[])
+                .iter()
+                .all(|b| b.shelf != Shelf::Rovibe || b.name != "building-3d-objects")
+        );
     }
 
     #[test]
