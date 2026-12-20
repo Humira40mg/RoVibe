@@ -99,6 +99,9 @@ pub fn check_cmd(a: CheckArgs, json: bool) -> anyhow::Result<()> {
                 ("selene", &tools.selene),
                 ("stylua", &tools.stylua),
                 ("rojo", &tools.rojo),
+                ("luauperf", &tools.luauperf),
+                ("lune", &tools.lune),
+                ("blink", &tools.blink),
             ];
             if json {
                 return print_json(&json!({

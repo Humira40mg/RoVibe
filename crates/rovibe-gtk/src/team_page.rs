@@ -124,7 +124,7 @@ const MISSION_KINDS: [MissionKind; 7] = [
             "Add this feature: \n\nHow a player uses it: \n\nTest it in a play test (studio_test) and add a scenario for it."
         ),
         done: tr_noop!("A play test shows a player can use it"),
-        checks: Some(&["types", "lint", "build", "playtest"]),
+        checks: Some(&["types", "lint", "build", "perf", "unit", "playtest"]),
     },
     MissionKind {
         label: tr_noop!("Fix a bug"),
@@ -133,7 +133,7 @@ const MISSION_KINDS: [MissionKind; 7] = [
             "Fix this bug: \n\nHow to make it happen: \n\nWhat should happen instead: \n\nFirst write a test scenario that shows the bug, then fix it."
         ),
         done: tr_noop!("The scenario that showed the bug passes"),
-        checks: Some(&["types", "lint", "build", "playtest"]),
+        checks: Some(&["types", "lint", "build", "perf", "unit", "playtest"]),
     },
     MissionKind {
         label: tr_noop!("Interface"),
@@ -142,7 +142,7 @@ const MISSION_KINDS: [MissionKind; 7] = [
             "Make or change this screen: \n\nWhat it shows and when: \n\nCheck it on phone, tablet and computer (studio_ui_check, studio_views)."
         ),
         done: tr_noop!("studio_ui_check finds nothing and the screenshots look right"),
-        checks: Some(&["types", "lint", "build", "views"]),
+        checks: Some(&["types", "lint", "build", "perf", "views"]),
     },
     MissionKind {
         label: tr_noop!("Performance"),
@@ -151,7 +151,7 @@ const MISSION_KINDS: [MissionKind; 7] = [
             "Make this faster: \n\nWhere it is slow: \n\nMeasure with studio_perf before and after the change."
         ),
         done: tr_noop!("studio_perf shows no warning and is better than before"),
-        checks: Some(&["types", "lint", "build", "playtest"]),
+        checks: Some(&["types", "lint", "build", "perf", "playtest"]),
     },
     MissionKind {
         label: tr_noop!("Stop cheaters"),
@@ -160,7 +160,7 @@ const MISSION_KINDS: [MissionKind; 7] = [
             "Check that players cannot cheat through the remotes of: \n\nRun studio_fuzz_remotes, fix what it finds, and check every remote on the server."
         ),
         done: tr_noop!("studio_fuzz_remotes finds no server error"),
-        checks: Some(&["types", "lint", "build", "playtest"]),
+        checks: Some(&["types", "lint", "build", "perf", "unit", "playtest"]),
     },
     MissionKind {
         label: tr_noop!("Review"),
@@ -2393,6 +2393,16 @@ impl TeamPage {
                 ("types", tr!("Types"), tr!("No new type errors (luau-lsp)")),
                 ("lint", tr!("Lint"), tr!("No new lint errors (selene)")),
                 ("build", tr!("Build"), tr!("The Rojo project builds")),
+                (
+                    "perf",
+                    tr!("Performance"),
+                    tr!("No new slow or leaking code (luauperf)"),
+                ),
+                (
+                    "unit",
+                    tr!("Logic tests"),
+                    tr!("The quick tests in tests/unit pass (Lune, no Studio)"),
+                ),
                 (
                     "playtest",
                     tr!("Play test"),

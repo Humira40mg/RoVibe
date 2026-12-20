@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs RoVibe and what it works with, for the current user (no root):
 #   1. the app: `rovibe` and `rovibe-app` in ~/.local/bin, the launcher and the icon (scripts/install-local.sh);
-#   2. the code checkers agents use, when missing: luau-lsp, selene, StyLua, Rojo; then the Roblox API types;
+#   2. the code checkers agents use, when missing: luau-lsp, selene, StyLua, Rojo, luauperf, Lune; then the Roblox API types;
 #   3. RoVibe's plugin in Roblox Studio, run through TuxBlox.
 #
 # TuxBlox (https://tuxblox.net) is a dependency: install it, open Roblox Studio with it once, then run this.
@@ -88,8 +88,8 @@ scripts/install-local.sh
 
 # --- 2. The code checkers ---------------------------------------------------------------------------
 if [ "$TOOLS" = 1 ]; then
-  say "Code checkers (luau-lsp, selene, StyLua, Rojo)"
-  for t in selene:selene stylua:stylua rojo:rojo; do
+  say "Code checkers (luau-lsp, selene, StyLua, Rojo, luauperf, Lune)"
+  for t in selene:selene stylua:stylua rojo:rojo luauperf:luauperf lune:lune; do
     cmd="${t%%:*}"; crate="${t#*:}"
     if has "$cmd"; then
       echo "ok: $cmd ($(command -v "$cmd"))"

@@ -626,6 +626,9 @@ pub struct CheckSettings {
     pub luau_lsp: String,
     pub selene: String,
     pub stylua: String,
+    pub luauperf: String,
+    pub lune: String,
+    pub blink: String,
 }
 
 impl Default for CheckSettings {
@@ -636,10 +639,19 @@ impl Default for CheckSettings {
             gate: true,
             max_refusals: 3,
             code_intelligence: true,
-            default: vec!["types".into(), "lint".into(), "build".into()],
+            default: vec![
+                "types".into(),
+                "lint".into(),
+                "build".into(),
+                "perf".into(),
+                "unit".into(),
+            ],
             luau_lsp: "luau-lsp".into(),
             selene: "selene".into(),
             stylua: "stylua".into(),
+            luauperf: "luauperf".into(),
+            lune: "lune".into(),
+            blink: "blink".into(),
         }
     }
 }

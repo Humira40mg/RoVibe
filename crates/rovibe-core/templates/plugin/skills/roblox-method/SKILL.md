@@ -73,6 +73,18 @@ end
 return { ok = true }
 ```
 
+**Pure logic first, in milliseconds.** A module that needs no engine (prices, an inventory, a damage formula,
+a level curve) gets a quick test run by Lune, without Studio: `tests/unit/<Name>.spec.luau`, requiring the
+module by its relative path and failing with `assert`. The `unit` check runs them after each change, so they
+are cheaper than any play test. Keep such modules free of `game:GetService` (pass services in as arguments).
+
+```lua
+-- tests/unit/Prices.spec.luau
+local Prices = require("../../src/shared/Prices")
+assert(Prices.sell("sword") == 50, "a sword sells for 50")
+assert(Prices.sell("unknown") == nil, "unknown items have no price")
+```
+
 Never let a test write to real player data: use a test key prefix (`"test_" .. player.UserId`) or the
 module's in-memory store when one exists.
 
@@ -130,7 +142,8 @@ Before writing anything, climb this ladder and stop at the first rung that works
 3. Does a Roblox service do it? (TweenService, CollectionService, ProximityPrompt, PathfindingService,
    Debris, TextChatService, MarketplaceService, SoundService groups, UIListLayout / UIGridLayout…)
 4. Does the Luau standard library do it? (`table.*`, `string.*`, `math.*`, `task.*`, `buffer`)
-5. Is it in a package the game already has (`Packages/`)?
+5. Is it in a package the game already has (`Packages/`, `roblox_packages/`), or in a proven library of the
+   `roblox-libraries` book (player data, cleanup, async, UI, remotes)?
 6. Can it be one line?
 7. Otherwise, write the minimum: no options nobody asked for, no framework for one use.
 

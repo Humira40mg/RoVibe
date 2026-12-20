@@ -1337,7 +1337,8 @@ fn brief(g: &Game, name: &str) -> String {
          making any sound, texture or model; make every 3D model (prop, building, character, vehicle, weapon) in \
          RoVibe's Blender (blender_run, then export and upload it), never from Parts, Unions or CSG in Studio: \
          Studio is for laying out the map, terrain, lighting, placing models and scripts; search the game memory (memory_search) before building a system, \
-         and record what you built, where and why (memory_write) when you finish. Read an instance or a \
+         and record what you built, where and why (memory_write) when you finish. Player data, remotes, cleanup and UI \
+         frameworks come from the proven libraries of the roblox-libraries book, never written from scratch. Read an instance or a \
          script before you change it, never from memory. Every call sends the conversation again: do many \
          Studio actions in one execute_luau script that returns only what you need, and prefer one sheet \
          (studio_views, studio_angles, studio_film) to several screenshots. In Luau code, ask the LSP tool \

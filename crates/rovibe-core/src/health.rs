@@ -100,6 +100,9 @@ pub fn check(cfg: &Config, paths: &Paths, conn: Option<&rusqlite::Connection>) -
         (tr_noop!("Lint (selene)"), &t.selene, "selene"),
         (tr_noop!("Format (StyLua)"), &t.stylua, "stylua"),
         (tr_noop!("Build (Rojo)"), &t.rojo, "rojo"),
+        (tr_noop!("Performance (luauperf)"), &t.luauperf, "luauperf"),
+        (tr_noop!("Logic tests (Lune)"), &t.lune, "lune"),
+        (tr_noop!("Remotes (Blink)"), &t.blink, "blink"),
     ] {
         let i = match found {
             Some(p) => item(code, name, Level::Ok, shown(p)),

@@ -25,10 +25,15 @@ use serde_json::{Value, json};
 use crate::config::Config;
 use crate::paths::Paths;
 
-/// Every check a mission can ask for. The first four run programs; the last two need a proof.
-pub const CHECKS: [&str; 6] = ["types", "lint", "format", "build", "playtest", "views"];
+/// Every check a mission can ask for. The first six run programs; the last two need a proof.
+pub const CHECKS: [&str; 8] = [
+    "types", "lint", "format", "build", "perf", "unit", "playtest", "views",
+];
 /// Checks that run programs on the code.
-pub const CODE_CHECKS: [&str; 4] = ["types", "lint", "format", "build"];
+pub const CODE_CHECKS: [&str; 6] = ["types", "lint", "format", "build", "perf", "unit"];
+
+/// Where a game's quick logic tests live (run with Lune, no Studio): `tests/unit/*.spec.luau`.
+pub const UNIT_DIR: &str = "tests/unit";
 
 /// Roblox API types for `luau-lsp` (the language server's own copy, refreshed weekly).
 pub const DEFS_URL: &str =
@@ -36,10 +41,12 @@ pub const DEFS_URL: &str =
 const DEFS_MAX_AGE_S: i64 = 7 * 86_400;
 
 /// Folders of installed packages: never the agent's work.
-const IGNORED: [&str; 5] = [
+const IGNORED: [&str; 7] = [
     "Packages/",
     "DevPackages/",
     "ServerPackages/",
+    "roblox_packages/",
+    ".pesde/",
     "node_modules/",
     "_Index/",
 ];
@@ -87,7 +94,7 @@ pub enum Severity {
 /// One problem a check found.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Finding {
-    /// `types`, `lint`, `format` or `build`.
+    /// `types`, `lint`, `format`, `build`, `perf` or `unit`.
     pub check: String,
     pub severity: Severity,
     /// Relative to the project folder.
@@ -225,6 +232,12 @@ pub struct Tools {
     pub selene: Option<PathBuf>,
     pub stylua: Option<PathBuf>,
     pub rojo: Option<PathBuf>,
+    /// Performance linter for Luau (`perf`).
+    pub luauperf: Option<PathBuf>,
+    /// Luau runtime outside Roblox, for the quick logic tests (`unit`).
+    pub lune: Option<PathBuf>,
+    /// Blink, which writes a game's remotes from a `.blink` file (checked in `build`).
+    pub blink: Option<PathBuf>,
     /// Roblox API types for luau-lsp (`ensure_defs`).
     pub defs: PathBuf,
 }
@@ -258,6 +271,9 @@ pub fn tools(cfg: &Config, paths: &Paths) -> Tools {
         selene: find_tool(&cfg.checks.selene, paths),
         stylua: find_tool(&cfg.checks.stylua, paths),
         rojo: find_tool(&cfg.studio.rojo, paths),
+        luauperf: find_tool(&cfg.checks.luauperf, paths),
+        lune: find_tool(&cfg.checks.lune, paths),
+        blink: find_tool(&cfg.checks.blink, paths),
         defs: paths.data_dir.join("luau").join("globalTypes.d.luau"),
     }
 }
@@ -272,6 +288,9 @@ pub fn install_hint(tool: &str) -> &'static str {
         "selene" => "selene: `rokit add Kampfkarren/selene`, or `cargo install selene`",
         "stylua" => "stylua: `rokit add JohnnyMorganz/StyLua`, or `cargo install stylua`",
         "rojo" => "rojo: `rokit add rojo-rbx/rojo`",
+        "luauperf" => "luauperf: `cargo install luauperf`",
+        "lune" => "lune: `rokit add lune-org/lune`, or `cargo install lune --locked`",
+        "blink" => "blink: `rokit add 1Axen/blink`",
         _ => "",
     }
 }
@@ -626,6 +645,166 @@ pub fn parse_stylua(root: &Path, out: &str) -> Vec<Finding> {
         .collect()
 }
 
+/// Parses `luauperf --format json` (one JSON array of findings).
+pub fn parse_luauperf(root: &Path, out: &str) -> Vec<Finding> {
+    let start = out.find('[').unwrap_or(0);
+    let Ok(Value::Array(rows)) = serde_json::from_str::<Value>(out[start..].trim()) else {
+        return vec![];
+    };
+    rows.iter()
+        .filter_map(|d| {
+            let file = rel(root, Path::new(d["file"].as_str()?));
+            if ignored(&file) {
+                return None;
+            }
+            let severity = match d["severity"].as_str()? {
+                "error" => Severity::Error,
+                "warn" => Severity::Warning,
+                _ => return None,
+            };
+            let mut message = d["message"].as_str().unwrap_or_default().to_string();
+            if d["fixable"] == Value::Bool(true) {
+                message.push_str(" (`luauperf --fix` can change it)");
+            }
+            Some(Finding {
+                check: "perf".into(),
+                severity,
+                file: Some(file),
+                line: d["line"].as_u64().map(|n| n as u32),
+                col: d["col"].as_u64().map(|n| n as u32),
+                code: d["rule"].as_str().unwrap_or("perf").to_string(),
+                message,
+            })
+        })
+        .collect()
+}
+
+/// The quick logic tests of a project: `tests/unit/**/*.spec.luau`.
+pub fn unit_tests(root: &Path) -> Vec<PathBuf> {
+    let mut v = vec![];
+    let mut stack = vec![root.join(UNIT_DIR)];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".spec.luau") || n.ends_with(".spec.lua"))
+            {
+                v.push(p);
+            }
+        }
+    }
+    v.sort();
+    v
+}
+
+/// The `file:line` Lune names first in an error (`[string "tests/unit/x.spec"]:12:` or `x.spec.luau:12:`).
+fn lune_location(root: &Path, err: &str) -> Option<(String, u32)> {
+    for line in err.lines() {
+        for (i, _) in line
+            .match_indices(".luau:")
+            .chain(line.match_indices(".lua:"))
+        {
+            let ext = if line[i..].starts_with(".luau:") {
+                6
+            } else {
+                5
+            };
+            let start = line[..i]
+                .rfind(|c: char| c.is_whitespace() || c == '"' || c == '[' || c == '(')
+                .map(|s| s + 1)
+                .unwrap_or(0);
+            let num: String = line[i + ext..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if let Ok(n) = num.parse() {
+                let f = &line[start..i + ext - 1];
+                return Some((rel(root, Path::new(f)), n));
+            }
+        }
+    }
+    None
+}
+
+/// A `.blink` file's outputs (`option ServerOutput = "…"`), relative to the file's folder.
+pub fn blink_outputs(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| {
+            let l = l.trim();
+            let rest = l.strip_prefix("option")?.trim_start();
+            let (name, value) = rest.split_once('=')?;
+            if !matches!(name.trim(), "ServerOutput" | "ClientOutput" | "TypesOutput") {
+                return None;
+            }
+            let v = value.trim().trim_end_matches(',').trim();
+            Some(v.trim_matches('"').to_string()).filter(|v| !v.is_empty())
+        })
+        .collect()
+}
+
+/// `.blink` files whose generated code is missing or older than them: the remotes the game uses are
+/// not the ones described.
+fn blink_problems(root: &Path) -> Vec<Finding> {
+    let mut v = vec![];
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            let r = rel(root, &p);
+            if r.starts_with('.') || ignored(&format!("{r}/")) || ignored(&r) {
+                continue;
+            }
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            if p.extension().and_then(|x| x.to_str()) != Some("blink") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&p) else {
+                continue;
+            };
+            let changed = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
+            for out in blink_outputs(&text) {
+                let o = p.parent().unwrap_or(root).join(&out);
+                let made = std::fs::metadata(&o).and_then(|m| m.modified()).ok();
+                let why = match (made, changed) {
+                    (None, _) => Some(format!("{out} does not exist")),
+                    (Some(m), Some(c)) if m < c => {
+                        Some(format!("{out} is older than the .blink file"))
+                    }
+                    _ => None,
+                };
+                if let Some(why) = why {
+                    v.push(Finding {
+                        check: "build".into(),
+                        severity: Severity::Error,
+                        file: Some(r.clone()),
+                        line: None,
+                        col: None,
+                        code: "BlinkStale".into(),
+                        message: format!(
+                            "{why}: run `blink {}` in its folder after changing the remotes",
+                            p.file_stem().and_then(|s| s.to_str()).unwrap_or("network")
+                        ),
+                    });
+                }
+            }
+        }
+    }
+    v
+}
+
 fn has_any(root: &Path, names: &[&str]) -> bool {
     names.iter().any(|n| root.join(n).is_file())
 }
@@ -752,7 +931,79 @@ pub fn run(
         }
     }
 
+    if wants("perf") && !no_targets {
+        if let Some(lp) = &tools.luauperf {
+            let mut c = Command::new(lp);
+            c.current_dir(root).args(["--format", "json"]);
+            if root.join("default.project.json").is_file() {
+                c.args(["--project", "default.project.json"]);
+            }
+            c.args(&targets);
+            match run_tool(c) {
+                Ok((_, out, err)) => {
+                    if out.trim_start().starts_with('[') {
+                        r.ran.push("perf".into());
+                        r.findings.extend(parse_luauperf(root, &out));
+                    } else {
+                        skip(
+                            &mut r,
+                            "perf",
+                            format!("luauperf: {}", first_lines(&err, 2)),
+                        );
+                    }
+                }
+                Err(e) => skip(&mut r, "perf", format!("luauperf: {e:#}")),
+            }
+        } else {
+            skip(
+                &mut r,
+                "perf",
+                format!("not installed — {}", install_hint("luauperf")),
+            );
+        }
+    }
+
+    if wants("unit") {
+        let tests = unit_tests(root);
+        if tests.is_empty() {
+            r.ran.push("unit".into());
+        } else if let Some(lune) = &tools.lune {
+            r.ran.push("unit".into());
+            for t in &tests {
+                let mut c = Command::new(lune);
+                c.current_dir(root).arg("run").arg(t);
+                let name = rel(root, t);
+                match run_tool(c) {
+                    Ok((true, _, _)) => {}
+                    Ok((false, out, err)) => {
+                        let (file, line) = lune_location(root, &err)
+                            .map(|(f, l)| (f, Some(l)))
+                            .unwrap_or((name.clone(), None));
+                        let msg = if err.trim().is_empty() { &out } else { &err };
+                        r.findings.push(Finding {
+                            check: "unit".into(),
+                            severity: Severity::Error,
+                            file: Some(file),
+                            line,
+                            col: None,
+                            code: "TestFailed".into(),
+                            message: format!("{name}: {}", first_lines(msg, 3)),
+                        });
+                    }
+                    Err(e) => skip(&mut r, "unit", format!("lune: {e:#}")),
+                }
+            }
+        } else {
+            skip(
+                &mut r,
+                "unit",
+                format!("not installed — {}", install_hint("lune")),
+            );
+        }
+    }
+
     if wants("build") {
+        r.findings.extend(blink_problems(root));
         if let Some(rojo) = &tools.rojo {
             let out =
                 std::env::temp_dir().join(format!("rovibe-check-{}.rbxl", std::process::id()));
@@ -1548,7 +1799,10 @@ src/server/Main.server.luau(9,7): LocalUnused: Variable 'unused' is never used; 
         assert!(parse_list(&["typos".into()]).is_err());
         assert!(parse_list(&["none,types".into()]).is_err());
         let cfg = Config::default();
-        assert_eq!(wanted(&cfg, &[]), vec!["types", "lint", "build"]);
+        assert_eq!(
+            wanted(&cfg, &[]),
+            vec!["types", "lint", "build", "perf", "unit"]
+        );
         assert!(wanted(&cfg, &["none".into()]).is_empty());
     }
 
@@ -1587,6 +1841,56 @@ src/server/Main.server.luau(9,7): LocalUnused: Variable 'unused' is never used; 
         let t = verification_text(&verdict(&cfg, &paths, &s, &want), &s, false, "2026-12-16");
         assert!(t.contains("everything asked passed"));
         assert!(t.contains("## Play test"));
+    }
+
+    #[test]
+    fn perf_findings_unit_tests_and_blink_outputs() {
+        let root = Path::new("/p");
+        let out = r#"[{"file":"src/server/Main.server.luau","line":4,"col":2,"severity":"warn","rule":"roblox::deprecated_wait","message":"wait() is deprecated, use task.wait()","fixable":true},{"file":"/p/Packages/_Index/x.luau","line":1,"col":1,"severity":"error","rule":"r","message":"m","fixable":false},{"file":"src/a.luau","line":9,"col":1,"severity":"allow","rule":"r","message":"m","fixable":false}]"#;
+        let f = parse_luauperf(root, out);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].check, "perf");
+        assert_eq!(f[0].severity, Severity::Warning);
+        assert_eq!(f[0].code, "roblox::deprecated_wait");
+        assert!(f[0].message.contains("--fix"));
+        assert_eq!((f[0].line, f[0].col), (Some(4), Some(2)));
+
+        let err = "[string \"tests/unit/Inventory.spec\"]:12: assertion failed!\n  at tests/unit/Inventory.spec.luau:12";
+        assert_eq!(
+            lune_location(
+                root,
+                "error at /p/tests/unit/Inventory.spec.luau:12: assertion failed!"
+            ),
+            Some(("tests/unit/Inventory.spec.luau".into(), 12))
+        );
+        assert!(lune_location(root, err).is_some());
+
+        let b = "option ServerOutput = \"../server/Network.luau\"\noption ClientOutput = \"../client/Network.luau\"\noption Casing = Camel\nevent Hit {\n    From: Client,\n}";
+        assert_eq!(
+            blink_outputs(b),
+            vec!["../server/Network.luau", "../client/Network.luau"]
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        std::fs::create_dir_all(r.join("network")).unwrap();
+        std::fs::create_dir_all(r.join("tests/unit/inv")).unwrap();
+        std::fs::write(r.join("tests/unit/inv/Bag.spec.luau"), "").unwrap();
+        std::fs::write(r.join("tests/unit/helper.luau"), "").unwrap();
+        assert_eq!(unit_tests(r), vec![r.join("tests/unit/inv/Bag.spec.luau")]);
+        std::fs::write(
+            r.join("network/remotes.blink"),
+            "option ServerOutput = \"../src/Network.luau\"\n",
+        )
+        .unwrap();
+        let p = blink_problems(r);
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].file.as_deref(), Some("network/remotes.blink"));
+        assert!(p[0].message.contains("blink remotes"));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::create_dir_all(r.join("src")).unwrap();
+        std::fs::write(r.join("src/Network.luau"), "").unwrap();
+        assert!(blink_problems(r).is_empty());
     }
 
     #[test]
