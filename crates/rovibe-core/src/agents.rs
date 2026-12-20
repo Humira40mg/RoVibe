@@ -607,6 +607,16 @@ pub fn hook_agent(
     })
 }
 
+/// Studio MCP tools that make 3D models in Studio (from primitive parts, or an AI mesh): refused, every 3D
+/// model is made in RoVibe's Blender.
+const MODEL_IN_STUDIO_TOOLS: [&str; 2] = ["generate_procedural_model", "generate_mesh"];
+
+/// Said to an agent that calls one of [`MODEL_IN_STUDIO_TOOLS`].
+pub const MODEL_IN_STUDIO_REFUSED: &str = "Refused: in RoVibe every 3D model is made in Blender, never in \
+Studio (no parts-built models, no Studio AI meshes). Take one from the asset library first (assets_search, kind \
+model); if none fits, make it in RoVibe's Blender (blender_run, check it with blender_render), export it, upload \
+it, then insert and place it in Studio.";
+
 /// Why a Studio tool call (`PreToolUse`) must be refused: the agent does not hold the studio lock (never
 /// took it, or it was released: unused for `[locks] studio_idle_min`, at the end of its lifetime, or
 /// taken over by the user). Without this, an agent whose lock was released keeps changing and saving
@@ -629,6 +639,9 @@ pub fn studio_denial(
     let Some(a) = hook_agent(conn, input, agent_id)? else {
         return Ok(None);
     };
+    if MODEL_IN_STUDIO_TOOLS.contains(&tool.rsplit("__").next().unwrap_or(tool)) {
+        return Ok(Some(MODEL_IN_STUDIO_REFUSED.to_string()));
+    }
     let mine = crate::locks::studio_lock_of_agent(conn, a.id)?.filter(|l| l.deadline() > at);
     let others: Vec<crate::locks::Lock> =
         crate::locks::holders(conn, crate::locks::Resource::Studio)?
@@ -3287,16 +3300,17 @@ mod tests {
             ("multi_edit", json!({"studio_id": "c"})),
             ("save_place", json!({"studio_id": "c"})),
             (
-                "generate_procedural_model",
-                json!({"studio_id": "c", "prompt": "boat"}),
-            ),
-            (
                 "open_cloud_invoke",
                 json!({"studio_id": "c", "method": "PATCH", "endpoint": "/assets/v1/assets/777"}),
             ),
         ] {
             let r = deny(tool, args.clone()).unwrap_or_else(|| panic!("{tool} {args} allowed"));
             assert!(r.contains("studio_switch") && r.contains("world"), "{r}");
+        }
+        // 3D models are made in Blender: Studio's model makers are refused everywhere.
+        for tool in ["generate_procedural_model", "generate_mesh"] {
+            let r = deny(tool, json!({"studio_id": "c", "prompt": "boat"})).unwrap();
+            assert!(r.contains("Blender"), "{r}");
         }
         // Allowed: Open Cloud uploads, play tests, reading, captures.
         for (tool, args) in [
