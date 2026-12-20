@@ -1699,3 +1699,5 @@
 "Performance (luauperf)" = "Rendimiento (luauperf)"
 "Logic tests (Lune)" = "Pruebas de lógica (Lune)"
 "Remotes (Blink)" = "Remotes (Blink)"
+"Auto: {model} for their specialty" = "Auto: {model} para su especialidad"
+"Automatic: {model} for this specialty" = "Automático: {model} para esta especialidad"

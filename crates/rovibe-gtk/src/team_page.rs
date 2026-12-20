@@ -315,11 +315,14 @@ fn work_label(w: &team::Work) -> String {
     let Some(m) = &w.model else {
         return tr!("their CLI's default").into();
     };
-    let base = tr!(
-        "{model}, effort {effort}",
-        model = model_name(m),
-        effort = effort_name(w.effort.as_deref())
-    );
+    let base = match w.effort.as_deref() {
+        Some(e) => tr!(
+            "{model}, effort {effort}",
+            model = model_name(m),
+            effort = effort_name(Some(e))
+        ),
+        None => model_name(m),
+    };
     if w.auto {
         tr!("{w} · RoVibe's pick", w = base.as_str())
     } else {
@@ -1804,11 +1807,17 @@ impl TeamPage {
         hint.add_css_class("dim-label");
         pick.append(&hint);
         let (auto_m, auto_e) = team::auto_work(p.specialty.as_deref());
-        let auto_label = tr!(
-            "Auto: {model}, {effort} for their specialty",
-            model = model_name(auto_m),
-            effort = effort_name(auto_e)
-        );
+        let auto_label = match auto_e {
+            Some(_) => tr!(
+                "Auto: {model}, {effort} for their specialty",
+                model = model_name(auto_m),
+                effort = effort_name(auto_e)
+            ),
+            None => tr!(
+                "Auto: {model} for their specialty",
+                model = model_name(auto_m)
+            ),
+        };
         let mut models: Vec<String> = vec![
             "auto".into(),
             "opus".into(),
@@ -2210,11 +2219,17 @@ impl TeamPage {
             let (model, specialty) = (model.clone(), specialty.clone());
             move || {
                 let (m, e) = team::auto_work(Some(specialty.text().as_str()));
-                model.set_subtitle(&tr!(
-                    "Automatic: {model}, {effort} for this specialty",
-                    model = model_name(m),
-                    effort = effort_name(e)
-                ));
+                model.set_subtitle(&match e {
+                    Some(_) => tr!(
+                        "Automatic: {model}, {effort} for this specialty",
+                        model = model_name(m),
+                        effort = effort_name(e)
+                    ),
+                    None => tr!(
+                        "Automatic: {model} for this specialty",
+                        model = model_name(m)
+                    ),
+                });
             }
         };
         explain();

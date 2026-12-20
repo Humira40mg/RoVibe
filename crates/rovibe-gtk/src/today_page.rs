@@ -197,6 +197,14 @@ impl TodayPage {
                     .width_request(140)
                     .valign(gtk::Align::Center)
                     .build();
+                // One colour: a short bar is not a warning.
+                for o in [
+                    gtk::LEVEL_BAR_OFFSET_LOW,
+                    gtk::LEVEL_BAR_OFFSET_HIGH,
+                    gtk::LEVEL_BAR_OFFSET_FULL,
+                ] {
+                    bar.remove_offset_value(Some(o));
+                }
                 row.add_suffix(&bar);
                 g.add(&row);
             }
