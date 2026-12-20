@@ -106,7 +106,7 @@ async fn two_holders_each_work_in_their_own_studio() -> anyhow::Result<()> {
         serde_json::json!({ "resource": "studio" }),
     )
     .await;
-    assert!(ok && t.contains("\"outcome\": \"acquired\""), "{t}");
+    assert!(ok && t.contains("\"outcome\":\"acquired\""), "{t}");
 
     // The other holder's world is never opened a second time, nor taken over.
     let (ok, t) = call(

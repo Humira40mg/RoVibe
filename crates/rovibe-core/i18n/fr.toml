@@ -1689,3 +1689,7 @@
 "{n} goes on with {w} in a new conversation" = "{n} continue avec {w} dans une nouvelle conversation"
 "{n} will work with {w} from their next session" = "{n} travaillera avec {w} dès sa prochaine session"
 "{w} · RoVibe's pick" = "{w} · choix de RoVibe"
+"Biggest answers: {list}" = "Plus grosses réponses : {list}"
+"What filled the conversations" = "Ce qui a rempli les conversations"
+"The tools whose answers took the most room. An answer stays in the conversation and is read again (from the cache) at every later turn: a big one costs many times." = "Les outils dont les réponses ont pris le plus de place. Une réponse reste dans la conversation et est relue (depuis le cache) à chaque tour suivant : une grosse réponse coûte plusieurs fois."
+"{calls} call(s) · about {tokens} tokens" = "{calls} appel(s) · environ {tokens} tokens"

@@ -617,6 +617,9 @@ pub struct CheckSettings {
     pub gate: bool,
     /// After this many refusals in a row, let the agent stop anyway (its report says what fails).
     pub max_refusals: u32,
+    /// Claude Code agents of Luau games get luau-lsp as a language server: they jump to a definition,
+    /// find the uses of a function and see type errors without reading whole files.
+    pub code_intelligence: bool,
     /// Checks of a mission that names none: types, lint, format, build, playtest, views.
     pub default: Vec<String>,
     /// Programs (a name on the PATH or a full path).
@@ -632,6 +635,7 @@ impl Default for CheckSettings {
             after_edit: true,
             gate: true,
             max_refusals: 3,
+            code_intelligence: true,
             default: vec!["types".into(), "lint".into(), "build".into()],
             luau_lsp: "luau-lsp".into(),
             selene: "selene".into(),

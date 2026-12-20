@@ -323,6 +323,75 @@ pub fn ensure_defs(tools: &Tools, refresh: bool) -> anyhow::Result<PathBuf> {
     }
 }
 
+/// The plugin giving a Claude Code session luau-lsp as its language server (`checks.code_intelligence`):
+/// the agent jumps to a definition or lists the uses of a function instead of reading whole files, and
+/// sees type errors right after an edit. Written in the session's own folder `dir`; the sourcemap stays
+/// in RoVibe's state folder (never in the game's folders). `None` when luau-lsp or the Roblox types are
+/// missing (`rovibe check setup` installs them), or for a game that is not in Luau.
+pub fn lsp_plugin(
+    cfg: &Config,
+    paths: &Paths,
+    language: Option<&str>,
+    code: &Path,
+    dir: &Path,
+) -> Option<PathBuf> {
+    let plugin = dir.join("luau-lsp");
+    let _ = std::fs::remove_dir_all(&plugin);
+    if !cfg.checks.code_intelligence || language.is_some_and(|l| l != "luau") {
+        return None;
+    }
+    let t = tools(cfg, paths);
+    let lsp = t.luau_lsp.as_ref()?;
+    if !t.defs.is_file() {
+        return None;
+    }
+    let mut luau = json!({ "platform": { "type": "roblox" } });
+    // The sourcemap tells luau-lsp which script `script.Parent.Foo` is. RoVibe makes it now and the
+    // checks keep it fresh; luau-lsp must not run `rojo sourcemap --watch` into the game's folder.
+    let root = project_root(code, None);
+    let map = root.as_deref().and_then(|r| sourcemap(&t, paths, r).ok());
+    luau["sourcemap"] = match &map {
+        Some(m) => json!({ "enabled": true, "autogenerate": false, "sourcemapFile": m }),
+        None => json!({ "enabled": false, "autogenerate": false }),
+    };
+    let server = json!({
+        "luau": {
+            "command": lsp,
+            "args": ["lsp", format!("--definitions=@roblox={}", t.defs.display())],
+            "extensionToLanguage": { ".luau": "luau", ".lua": "luau" },
+            "settings": { "luau-lsp": luau },
+            "startupTimeout": 30000,
+            "restartOnCrash": true,
+            "maxRestarts": 3
+        }
+    });
+    let write = || -> anyhow::Result<()> {
+        std::fs::create_dir_all(plugin.join(".claude-plugin"))?;
+        crate::util::write_atomic(
+            &plugin.join(".claude-plugin/plugin.json"),
+            serde_json::to_string_pretty(&json!({
+                "name": "rovibe-luau-lsp",
+                "description": "luau-lsp for this game's Luau code (definitions, uses, type errors).",
+                "version": "1.0.0",
+                "author": { "name": "RoVibe" }
+            }))?
+            .as_bytes(),
+        )?;
+        crate::util::write_atomic(
+            &plugin.join(".lsp.json"),
+            serde_json::to_string_pretty(&server)?.as_bytes(),
+        )?;
+        Ok(())
+    };
+    match write() {
+        Ok(()) => Some(plugin),
+        Err(e) => {
+            eprintln!("rovibe: luau-lsp not given to the session: {e:#}");
+            None
+        }
+    }
+}
+
 /// Whether a downloaded file is a Luau definitions file (`declare class` before luau-lsp 1.6x, `declare
 /// extern type` since).
 fn is_definitions(text: &str) -> bool {
@@ -1518,6 +1587,56 @@ src/server/Main.server.luau(9,7): LocalUnused: Variable 'unused' is never used; 
         let t = verification_text(&verdict(&cfg, &paths, &s, &want), &s, false, "2026-12-16");
         assert!(t.contains("everything asked passed"));
         assert!(t.contains("## Play test"));
+    }
+
+    #[test]
+    fn luau_games_get_luau_lsp_as_their_language_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::under(&dir.path().join("home"));
+        let bin = dir.path().join("bin/luau-lsp");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut cfg = Config::default();
+        cfg.checks.luau_lsp = bin.to_string_lossy().into_owned();
+        cfg.studio.rojo = "/nowhere/rojo".into();
+        let code = dir.path().join("code");
+        std::fs::create_dir_all(&code).unwrap();
+        let session = dir.path().join("session");
+        // No Roblox types yet: nothing (the agent would see wrong errors on every Roblox call).
+        assert!(lsp_plugin(&cfg, &paths, Some("luau"), &code, &session).is_none());
+        let t = tools(&cfg, &paths);
+        std::fs::create_dir_all(t.defs.parent().unwrap()).unwrap();
+        std::fs::write(&t.defs, "declare extern type Instance with end\n").unwrap();
+        let p = lsp_plugin(&cfg, &paths, None, &code, &session).unwrap();
+        let v: Value =
+            serde_json::from_str(&std::fs::read_to_string(p.join(".lsp.json")).unwrap()).unwrap();
+        let s = &v["luau"];
+        assert_eq!(s["command"], json!(bin));
+        assert_eq!(s["args"][0], "lsp");
+        assert!(
+            s["args"][1]
+                .as_str()
+                .unwrap()
+                .starts_with("--definitions=@roblox=")
+        );
+        assert_eq!(s["extensionToLanguage"][".luau"], "luau");
+        // Never `rojo sourcemap --watch` into the game's folder.
+        assert_eq!(
+            s["settings"]["luau-lsp"]["sourcemap"]["autogenerate"],
+            false
+        );
+        assert!(p.join(".claude-plugin/plugin.json").is_file());
+        assert!(!code.join("sourcemap.json").exists());
+        // A roblox-ts game, or the setting off: no language server, and the old one is gone.
+        assert!(lsp_plugin(&cfg, &paths, Some("roblox-ts"), &code, &session).is_none());
+        assert!(!p.exists());
+        cfg.checks.code_intelligence = false;
+        assert!(lsp_plugin(&cfg, &paths, Some("luau"), &code, &session).is_none());
     }
 
     #[test]

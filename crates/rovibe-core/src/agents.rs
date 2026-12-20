@@ -1340,7 +1340,8 @@ fn brief(g: &Game, name: &str) -> String {
          and record what you built, where and why (memory_write) when you finish. Read an instance or a \
          script before you change it, never from memory. Every call sends the conversation again: do many \
          Studio actions in one execute_luau script that returns only what you need, and prefer one sheet \
-         (studio_views, studio_angles, studio_film) to several screenshots. To see a 3D model \
+         (studio_views, studio_angles, studio_film) to several screenshots. In Luau code, ask the LSP tool \
+         (definition, references, hover) when it is there instead of reading whole files. To see a 3D model \
          (an asset of the library or what you built), use RoVibe's shared headless Blender: blender_view_asset \
          for a library asset, blender_run then blender_render for your own scene; the images come back to you \
          and the user sees them on RoVibe's Blender page. Put images you make another way (VFX textures, flipbooks, \
@@ -1583,6 +1584,10 @@ pub fn plan_launch(
     }
     // The library books this session borrowed (library.rs).
     if let Some(d) = books.as_ref().and_then(|b| b.plugin.as_ref()) {
+        claude.extend(["--plugin-dir".into(), d.to_string_lossy().into_owned()]);
+    }
+    // luau-lsp as the session's language server (checks.rs).
+    if let Some(d) = crate::checks::lsp_plugin(cfg, paths, g.language.as_deref(), cwd, &dir) {
         claude.extend(["--plugin-dir".into(), d.to_string_lossy().into_owned()]);
     }
     if cfg.agents.brief {

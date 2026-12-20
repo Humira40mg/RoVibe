@@ -75,7 +75,7 @@ fn text_result(v: Result<Value, String>) -> Value {
     match v {
         Ok(Value::String(s)) => json!({ "content": [{ "type": "text", "text": s }] }),
         Ok(v) => {
-            json!({ "content": [{ "type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default() }] })
+            json!({ "content": [{ "type": "text", "text": crate::to_text(&v).unwrap_or_default() }] })
         }
         Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
     }

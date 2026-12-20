@@ -1809,13 +1809,24 @@ impl TeamPage {
             model = model_name(auto_m),
             effort = effort_name(auto_e)
         );
-        let mut models: Vec<String> = vec!["auto".into(), "opus".into(), "sonnet".into(), "haiku".into()];
+        let mut models: Vec<String> = vec![
+            "auto".into(),
+            "opus".into(),
+            "sonnet".into(),
+            "haiku".into(),
+        ];
         if let Some(m) = p.model.as_ref().filter(|m| !models.contains(m)) {
             models.push(m.clone());
         }
         let model_labels: Vec<String> = models
             .iter()
-            .map(|m| if m == "auto" { auto_label.clone() } else { model_name(m) })
+            .map(|m| {
+                if m == "auto" {
+                    auto_label.clone()
+                } else {
+                    model_name(m)
+                }
+            })
             .collect();
         let model_dd = gtk::DropDown::from_strings(
             &model_labels.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -2178,12 +2189,7 @@ impl TeamPage {
         how.add(&learning);
         // The model: RoVibe's pick from the specialty unless you choose one (Claude Code only).
         let models = ["auto", "opus", "sonnet", "haiku"];
-        let model_list = gtk::StringList::new(&[
-            tr!("Automatic"),
-            "Opus",
-            "Sonnet",
-            "Haiku",
-        ]);
+        let model_list = gtk::StringList::new(&[tr!("Automatic"), "Opus", "Sonnet", "Haiku"]);
         let model = adw::ComboRow::builder()
             .title(tr!("Model"))
             .model(&model_list)
@@ -2314,7 +2320,10 @@ impl TeamPage {
                 args.extend(["--model".into(), models[model.selected() as usize].into()]);
             }
             if effort.selected() > 0 {
-                args.extend(["--effort".into(), efforts[effort.selected() as usize].into()]);
+                args.extend([
+                    "--effort".into(),
+                    efforts[effort.selected() as usize].into(),
+                ]);
             }
             for t in traits
                 .text()

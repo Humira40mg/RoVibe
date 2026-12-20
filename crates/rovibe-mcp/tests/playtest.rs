@@ -272,7 +272,7 @@ async fn play_test_errors_and_views() -> anyhow::Result<()> {
     )
     .await;
     assert!(ok, "{t}");
-    assert!(t.contains("\"position\": [\n        1.0"), "{t}");
+    assert!(t.contains("\"position\":[1.0"), "{t}");
     let (ok, t, images) = call(
         &client,
         "studio_views",
