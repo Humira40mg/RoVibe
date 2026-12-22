@@ -114,6 +114,8 @@ pub struct ChatArgs {
     pub start: Rc<dyn Fn(AgentRequest, StartDone)>,
     pub open_agent: Rc<dyn Fn(i64)>,
     pub toast: Rc<dyn Fn(&str)>,
+    /// Resolves the conversation when they wait for you (they go on their coffee break).
+    pub resolve: Rc<dyn Fn()>,
 }
 
 /// The session the chat talks to: the newest of the employee's, unless it cannot be reached any more.
@@ -352,6 +354,11 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
         "Read their replies aloud"
     ))]);
     header.pack_end(&aloud);
+    // Shown while they wait for you: nothing more to say, they go on their coffee break.
+    let resolve = gtk::Button::with_label(tr!("Resolve"));
+    resolve.set_tooltip_text(Some(rovibe_core::i18n::tr(crate::team_page::RESOLVE_TIP)));
+    resolve.set_visible(false);
+    header.pack_start(&resolve);
     let page = adw::ToolbarView::new();
     page.add_top_bar(&header);
     page.set_content(Some(&scroll));
@@ -376,6 +383,7 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
         Rc::new(move |m: &str| t(m))
     };
     let refresh: Rc<dyn Fn()> = {
+        let resolve = resolve.clone();
         let (ctx, a, list, scroll, status, shown, pending, thumbs, heard, aloud, fail) = (
             ctx.clone(),
             a.clone(),
@@ -457,6 +465,11 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
                 {
                     fail(&e);
                 }
+            }
+            let waits = s.as_ref().is_some_and(|s| s.state == "waiting");
+            if resolve.is_visible() != waits {
+                resolve.set_visible(waits);
+                resolve.set_sensitive(true);
             }
             let sig = format!("{state}|{}|{:?}", msgs.len(), msgs.last());
             if *shown.borrow() == sig {
@@ -796,6 +809,13 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
         view.add_controller(keys);
     }
     send.connect_clicked(move |_| do_send());
+    {
+        let a = a.clone();
+        resolve.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            (a.resolve)();
+        });
+    }
     dialog.present(Some(parent));
     view.grab_focus();
 }

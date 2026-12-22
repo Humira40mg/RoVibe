@@ -161,6 +161,12 @@ others with a button to put one back; teaching it yourself also takes it off the
 A "?" bubble means the employee waits for you, a "!" bubble means they finished. Below the office, **Waiting for
 you** lists the questions and the unread reports. The **List** switch shows the previous list view.
 
+When an employee waits for an answer you do not need to give, **Resolve** it: the button on their line under
+**Waiting for you**, in their messaging window or in their right-click menu (`rovibe team resolve <employee>`).
+Their conversation is archived and, on a mission, its handover note written (the mission stays open); the session
+stops, they go to the break room and their coffee break starts at once, due or not (not when coffee breaks are off
+or one already runs). Writing to them later goes on with the same conversation.
+
 While an employee works, their screen shows the newest picture in the game's captures folder taken during their
 session (a play test, a camera view): a glance at the office tells you what they are looking at in Studio.
 
