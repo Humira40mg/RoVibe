@@ -130,7 +130,10 @@ pub fn install(
                 match r {
                     Ok(t) if t.is_empty() => toast(tr!("Push-to-talk: nothing heard")),
                     Ok(t) => put(&t),
-                    Err(e) => toast(&tr!("Push-to-talk: {e}", e = format!("{:#}", e))),
+                    Err(e) => toast(&tr!(
+                        "Push-to-talk: {e}",
+                        e = voice::told(&e, rovibe_core::i18n::language())
+                    )),
                 }
             });
         });

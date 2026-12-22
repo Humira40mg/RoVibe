@@ -70,7 +70,13 @@ fn frame(title: &str, body: &gtk::Widget, action_label: &str) -> (adw::Dialog, g
         .margin_start(12)
         .margin_end(12)
         .build();
-    view.set_content(Some(&clamp));
+    // A long form (Settings) scrolls instead of running off a small screen.
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .child(&clamp)
+        .build();
+    view.set_content(Some(&scroll));
     dialog.set_child(Some(&view));
     dialog.set_default_widget(Some(&ok));
     (dialog, ok)
@@ -498,9 +504,11 @@ pub fn settings(
     });
     let err = error_label();
     let (speech_group, aloud, speed) = speech_settings(&ctx, &err);
+    let (mic_group, mic_row, mic_names) = dictation_settings(&ctx);
     body.append(&group);
     body.append(&locks_group);
     body.append(&speech_group);
+    body.append(&mic_group);
     body.append(&err);
     let (dialog, ok) = frame(tr!("Settings"), body.upcast_ref(), tr!("Save"));
     let d = dialog.clone();
@@ -516,6 +524,10 @@ pub fn settings(
             }
             c.config.speech.auto_read = aloud.is_active();
             c.config.speech.speed = (speed.value() * 100.0).round() as f32 / 100.0;
+            c.config.voice.microphone = mic_names
+                .get(mic_row.selected() as usize)
+                .cloned()
+                .unwrap_or_default();
             c.save_config()
         };
         if let Err(e) = r {
@@ -554,6 +566,49 @@ pub fn settings(
 
 /// The "Reading aloud" group of the settings: what reads, install or try the voice, read by themselves,
 /// speed. Messages (installation steps, errors) go to `say`.
+/// Settings › Dictation: which microphone records (`[voice] microphone`). The names go with the rows;
+/// the first, empty, is the system's default input.
+fn dictation_settings(ctx: &Shared) -> (adw::PreferencesGroup, adw::ComboRow, Vec<String>) {
+    use rovibe_core::voice;
+    let group = adw::PreferencesGroup::builder()
+        .title(tr!("Dictation"))
+        .description(tr!(
+            "Hold Space in a text field, or press its microphone, to dictate (whisper.cpp on this computer, \
+             docs/VOICE.md). If nothing is ever heard, the microphone is probably muted or not the one you speak into."
+        ))
+        .build();
+    let current = ctx.borrow().config.voice.microphone.trim().to_string();
+    let mics = voice::microphones();
+    let default = match voice::default_microphone() {
+        Some(d) => tr!("The system's default ({name})", name = d),
+        None => tr!("The system's default").to_string(),
+    };
+    let mut labels = vec![default];
+    let mut names = vec![String::new()];
+    for m in &mics {
+        labels.push(m.description.clone());
+        names.push(m.name.clone());
+    }
+    if !current.is_empty() && !names.contains(&current) {
+        labels.push(tr!("{name} (not connected)", name = current.as_str()));
+        names.push(current.clone());
+    }
+    let row = adw::ComboRow::builder()
+        .title(tr!("Microphone"))
+        .model(&gtk::StringList::new(
+            &labels.iter().map(String::as_str).collect::<Vec<_>>(),
+        ))
+        .selected(names.iter().position(|n| *n == current).unwrap_or(0) as u32)
+        .build();
+    if mics.is_empty() {
+        row.set_subtitle(tr!(
+            "The list comes from PipeWire or PulseAudio (pactl), not found here"
+        ));
+    }
+    group.add(&row);
+    (group, row, names)
+}
+
 fn speech_settings(
     ctx: &Shared,
     say: &gtk::Label,

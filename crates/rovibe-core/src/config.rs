@@ -1090,8 +1090,11 @@ pub struct VoiceSettings {
     pub model: String,
     /// Spoken language (`fr`, `en`…) or `auto`.
     pub language: String,
-    /// `arecord`, `pw-record` or `rec`; empty: the first found.
+    /// `arecord`, `pw-record`, `parecord` or `rec`; empty: the first found.
     pub recorder: String,
+    /// The microphone: a PipeWire/PulseAudio source name (`pactl list short sources`); empty: the
+    /// system's default input.
+    pub microphone: String,
     /// Holding Space in a text field that has a microphone dictates (a short press still types a space).
     pub hold_space: bool,
 }
@@ -1105,6 +1108,7 @@ impl Default for VoiceSettings {
             model: String::new(),
             language: "auto".into(),
             recorder: String::new(),
+            microphone: String::new(),
             hold_space: true,
         }
     }

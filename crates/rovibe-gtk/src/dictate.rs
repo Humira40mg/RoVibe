@@ -317,7 +317,7 @@ fn work() {
                     }
                 }
             }
-            Err(e) => tell(&b, &format!("{e:#}")),
+            Err(e) => tell(&b, &voice::told(&e, rovibe_core::i18n::language())),
         }
         work();
     });
