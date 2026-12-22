@@ -2573,7 +2573,15 @@ impl TeamPage {
             .content_height(560)
             .build();
         let view = adw::ToolbarView::new();
-        view.add_top_bar(&adw::HeaderBar::new());
+        let header = adw::HeaderBar::new();
+        let toast = self.act.toast.clone();
+        header.pack_start(&crate::speak::button(
+            &self.ctx,
+            body.trim(),
+            Rc::new(move |m: &str| toast(m)),
+        ));
+        dialog.connect_closed(|_| crate::speak::stop());
+        view.add_top_bar(&header);
         let clamp = adw::Clamp::builder()
             .child(&label)
             .margin_top(12)
