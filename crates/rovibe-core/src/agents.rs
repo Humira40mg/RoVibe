@@ -269,6 +269,69 @@ pub fn switch_work(
     })
 }
 
+/// What [`resolve_conversation`] did.
+#[derive(Debug, Clone, Serialize)]
+pub struct Resolved {
+    /// The session that was closed (None: they had none open).
+    pub ended: Option<String>,
+    /// Its mission, which stays open (mark it done to finish it).
+    pub mission: Option<String>,
+    /// A coffee break was started (sessions were waiting to be gone through).
+    pub coffee: bool,
+}
+
+/// Closes an employee's conversation when nothing more needs saying, even while they wait for an answer:
+/// the conversation is archived with its handover note, the session ends, they go to the break room, and
+/// their coffee break starts at once (`coffee`: false skips it) instead of waiting until it is due.
+pub fn resolve_conversation(
+    conn: &Connection,
+    cfg: &Config,
+    paths: &Paths,
+    env: &crate::config::Environment,
+    slug: &str,
+    coffee: bool,
+    rovibe: &Path,
+) -> anyhow::Result<Resolved> {
+    let e = crate::team::current(env, slug)?;
+    let mut out = Resolved {
+        ended: None,
+        mission: None,
+        coffee: false,
+    };
+    // Every session still open (normally one), newest first.
+    for _ in 0..8 {
+        let Some(a) = open_session(conn, slug)? else {
+            break;
+        };
+        if let Some(t) = transcript_path(paths, a.id).filter(|t| t.is_file()) {
+            crate::memhooks::hand_over(conn, cfg, env, &a, &t);
+        }
+        stop(conn, &a)?;
+        if out.ended.is_none() {
+            out.ended = Some(a.name.clone());
+            out.mission = a.mission.clone();
+        }
+    }
+    if coffee && cfg.memory.coffee && !crate::coffee::pending(env, &e).is_empty() {
+        crate::coffee::spawn(rovibe, slug)?;
+        out.coffee = true;
+    }
+    if out.ended.is_none() && !out.coffee {
+        bail!(
+            "{} has no conversation open and nothing to go through on a break",
+            e.profile.name
+        );
+    }
+    crate::journal::log(
+        conn,
+        "user",
+        None,
+        "team.resolve",
+        &json!({ "employee": slug, "ended": out.ended, "coffee": out.coffee }),
+    )?;
+    Ok(out)
+}
+
 /// First message of a chat that moved to another model.
 pub const SWITCHED_CHAT: &str = "Your model or effort was just changed, so this is a new conversation. \
 The previous one is archived: search it with memory_recall if the user refers to it. Say in one line that \
@@ -4129,6 +4192,60 @@ mod tests {
         assert!(r.employee.work.auto);
         assert_eq!(r.employee.profile.model, None);
         let _ = g;
+    }
+
+    #[test]
+    fn resolving_sends_a_waiting_employee_on_a_break() {
+        let (conn, cfg, g, d) = setup();
+        let paths = Paths::under(d.path());
+        let env = cfg.environments[0].clone();
+        crate::team::hire(
+            &env,
+            &crate::team::Hire {
+                name: "Inès".into(),
+                cli: "claude".into(),
+                expectation: "Répondre aux joueurs.".into(),
+                ..Default::default()
+            },
+            "fr",
+            false,
+        )
+        .unwrap();
+        let a = create(
+            &conn,
+            &NewAgent {
+                name: "ines-1".into(),
+                game_id: Some(g.id),
+                backend: "claude-bg".into(),
+                employee: Some("ines".into()),
+                mission: Some("2026-12-22-avis".into()),
+                ..Default::default()
+            },
+            now(),
+        )
+        .unwrap();
+        update(
+            &conn,
+            a.id,
+            &Change {
+                state: Some("waiting".into()),
+                waiting_for: Some(Some("Je réponds aussi aux avis de 3 étoiles ?".into())),
+                ..Change::default()
+            },
+            now(),
+        )
+        .unwrap();
+        let rovibe = Path::new("/usr/bin/rovibe");
+        let r = resolve_conversation(&conn, &cfg, &paths, &env, "ines", false, rovibe).unwrap();
+        assert_eq!(r.ended.as_deref(), Some("ines-1"));
+        assert_eq!(r.mission.as_deref(), Some("2026-12-22-avis"));
+        assert!(!r.coffee);
+        let a = get(&conn, a.id).unwrap();
+        assert_eq!(a.state, "stopped");
+        assert!(a.waiting_for.is_none());
+        assert!(open_session(&conn, "ines").unwrap().is_none());
+        // Nothing open and nothing to go through: said, not hidden.
+        assert!(resolve_conversation(&conn, &cfg, &paths, &env, "ines", true, rovibe).is_err());
     }
 
     #[test]

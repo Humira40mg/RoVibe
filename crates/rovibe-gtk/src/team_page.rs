@@ -1139,6 +1139,28 @@ impl TeamPage {
         row
     }
 
+    /// Closes an employee's conversation and sends them on their coffee break (`rovibe team resolve`).
+    fn resolve(self: &Rc<Self>, slug: &str, name: &str) {
+        let Some(env) = self.env() else { return };
+        let (me, name) = (self.clone(), name.to_string());
+        run_rovibe(
+            vec![
+                "team".into(),
+                "resolve".into(),
+                slug.to_string(),
+                "--env".into(),
+                env.name.clone(),
+            ],
+            move |r| match r {
+                Ok(_) => {
+                    (me.act.toast)(&tr!("{name} is on a coffee break", name = name.as_str()));
+                    me.reload(true);
+                }
+                Err(e) => (me.act.toast)(&e),
+            },
+        );
+    }
+
     /// Who waits for an answer, and the reports not read yet, newest first.
     fn fill_inbox(self: &Rc<Self>) {
         for r in self.inbox_rows.take() {
@@ -1164,6 +1186,21 @@ impl TeamPage {
                     .activatable(true)
                     .build();
                 r.add_prefix(&gtk::Image::from_icon_name("dialog-question-symbolic"));
+                // Nothing to answer: close it and let them take their break.
+                let resolve = gtk::Button::with_label(tr!("Resolve"));
+                resolve.set_valign(gtk::Align::Center);
+                resolve.set_tooltip_text(Some(tr!(
+                    "Nothing more to tell them: close the conversation, even if they wait for an answer, and send \
+                     them on their coffee break. A mission stays open."
+                )));
+                {
+                    let (me, slug, name) = (self.clone(), p.slug.clone(), p.name.clone());
+                    resolve.connect_clicked(move |b| {
+                        b.set_sensitive(false);
+                        me.resolve(&slug, &name);
+                    });
+                }
+                r.add_suffix(&resolve);
                 let (me, id) = (self.clone(), a.id);
                 r.connect_activated(move |_| (me.act.open_agent)(id));
                 rows.push(r);
@@ -1297,6 +1334,7 @@ impl TeamPage {
             return;
         };
         let busy = live_session(&d.agents, slug).is_some();
+        let open = open_session(&d.agents, slug).is_some();
         drop(d);
         let pop = gtk::Popover::new();
         pop.add_css_class("menu");
@@ -1351,7 +1389,26 @@ impl TeamPage {
             },
         );
         let profile = item("avatar-default-symbolic", tr!("Profile and settings…"));
+        // Nothing more to tell them: close the conversation and send them on their coffee break.
+        let resolve = item("object-select-symbolic", tr!("Resolve: coffee break"));
+        resolve.set_tooltip_text(Some(tr!(
+            "Nothing more to tell them: close the conversation, even if they wait for an answer, and send \
+             them on their coffee break. A mission stays open."
+        )));
+        resolve.set_visible(open);
         pop.set_child(Some(&list));
+        {
+            let (me, pop, slug, name) = (
+                self.clone(),
+                pop.clone(),
+                slug.to_string(),
+                e.profile.name.clone(),
+            );
+            resolve.connect_clicked(move |_| {
+                pop.popdown();
+                me.resolve(&slug, &name);
+            });
+        }
         {
             let (me, pop, slug) = (self.clone(), pop.clone(), slug.to_string());
             talk.connect_clicked(move |_| {

@@ -115,6 +115,17 @@ pub enum TeamCmd {
         #[arg(long)]
         env: Option<String>,
     },
+    /// Close an employee's conversation when you have nothing more to tell them, even while they wait
+    /// for your answer: it is archived with its handover note, they go to the break room and take their
+    /// coffee break now. A mission stays open (mark it done to finish it).
+    Resolve {
+        employee: String,
+        /// Just close the conversation, no coffee break now.
+        #[arg(long)]
+        no_break: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
     /// An employee leaves (their folder moves to _equipe/.anciens; nothing is deleted).
     Fire {
         employee: String,
@@ -554,6 +565,35 @@ pub fn team_cmd(c: TeamCmd, json: bool) -> anyhow::Result<()> {
                     a.name
                 ),
                 _ => println!("from their next session"),
+            }
+            Ok(())
+        }
+        TeamCmd::Resolve {
+            employee,
+            no_break,
+            env,
+        } => {
+            let e = env_of(&ctx, env.as_deref())?;
+            let r = rovibe_core::agents::resolve_conversation(
+                &ctx.db,
+                &ctx.config,
+                &ctx.paths,
+                e,
+                &employee,
+                !no_break,
+                &rovibe_exe(),
+            )?;
+            if json {
+                return print_json(&r);
+            }
+            if let Some(s) = &r.ended {
+                println!("conversation {s} closed and archived");
+            }
+            if let Some(m) = &r.mission {
+                println!("mission {m} stays open");
+            }
+            if r.coffee {
+                println!("coffee break started");
             }
             Ok(())
         }

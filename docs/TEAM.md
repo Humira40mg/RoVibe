@@ -132,6 +132,18 @@ shortened, at the end of the new one.
 Codex, OpenCode and Antigravity have no hooks: they get the mission and its last note in their first message, and
 no note is written for them.
 
+## Resolving a conversation
+
+Sometimes an employee waits for your answer when nothing more needs saying. **Resolve** (in their chat window, or
+**Resolve: coffee break** in their right-click menu) closes the conversation anyway: it is archived with its
+handover note, the session ends, they go to the break room and their coffee break starts at once instead of
+waiting until it is due. A mission stays open: **Continue** picks it up from its note, the check mark finishes it.
+
+```sh
+rovibe team resolve lea              # close, archive, coffee break now
+rovibe team resolve lea --no-break   # just close and archive
+```
+
 ## The office
 
 The Team page opens on the office, drawn in the window (no web view). Each floor holds three offices and an elevator;

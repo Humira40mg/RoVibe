@@ -1733,3 +1733,7 @@
 "misled {n} time(s)" = "induziu em erro {n} vez(es)"
 "you taught it" = "foste tu que ensinaste"
 "{name} reads these lessons at the start of each session. They come from what you corrected, from their missions and from their coffee breaks. Remove a useless one: {name} forgets it and won't learn it again, nor will their coffee break." = "{name} relê estas lições no início de cada sessão. Vêm das tuas correções, das missões e das pausas para café. Remove uma inútil: {name} esquece-a e não a volta a aprender, nem nas missões nem na pausa para café."
+"Resolve" = "Resolver"
+"Resolve: coffee break" = "Resolver: pausa para o café"
+"Nothing more to tell them: close the conversation, even if they wait for an answer, and send them on their coffee break. A mission stays open." = "Nada mais a dizer: encerrar a conversa, mesmo que espere uma resposta, e mandar para a pausa do café. Uma missão continua aberta."
+"{name} is on a coffee break" = "{name} está na pausa do café"

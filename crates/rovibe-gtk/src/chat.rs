@@ -341,6 +341,17 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
         "Read their replies aloud"
     ))]);
     header.pack_end(&aloud);
+    // Nothing more to say: close the conversation (even while they wait for an answer) and send them
+    // on their coffee break.
+    let resolve = gtk::Button::with_label(tr!("Resolve"));
+    resolve.set_tooltip_text(Some(tr!(
+        "Nothing more to tell them: close the conversation, even if they wait for an answer, and send \
+         them on their coffee break. A mission stays open."
+    )));
+    resolve.set_visible(
+        session(&ctx, &a.slug).is_some_and(|s| agents::OPEN.contains(&s.state.as_str())),
+    );
+    header.pack_start(&resolve);
     let page = adw::ToolbarView::new();
     page.add_top_bar(&header);
     page.set_content(Some(&scroll));
@@ -351,6 +362,29 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
         .content_height(860)
         .build();
     dialog.set_child(Some(&page));
+    {
+        let (a, ctx, d) = (a.clone(), ctx.clone(), dialog.downgrade());
+        resolve.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            let mut args = vec!["team".to_string(), "resolve".into(), a.slug.clone()];
+            if let Some(e) = ctx.borrow().config.default_environment() {
+                args.extend(["--env".into(), e.name.clone()]);
+            }
+            let (a, d, b) = (a.clone(), d.clone(), b.clone());
+            run_rovibe(args, move |r| match r {
+                Ok(_) => {
+                    (a.toast)(&tr!("{name} is on a coffee break", name = a.name.as_str()));
+                    if let Some(d) = d.upgrade() {
+                        d.close();
+                    }
+                }
+                Err(e) => {
+                    b.set_sensitive(true);
+                    (a.toast)(&e);
+                }
+            });
+        });
+    }
 
     // What the list shows, to rebuild only on a change; a message just sent, until the transcript has it.
     let shown: Rc<RefCell<String>> = Rc::default();
