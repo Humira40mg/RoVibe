@@ -425,27 +425,73 @@ fn screen(display: &str) -> anyhow::Result<image::RgbaImage> {
     sheet::decode(&video::run_ffmpeg(&a).context("reading the screen")?)
 }
 
-/// Asks the window manager to show Studio's window, with the tool that is installed.
-fn show_studio() {
-    let run = |bin: &str, args: &[&str]| {
-        find_program(bin).is_some_and(|b| {
-            Command::new(b)
-                .args(args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
+/// A window in `wmctrl -lG`: its id, its desktop (-1: on all of them) and its size.
+#[derive(Debug, Clone, PartialEq)]
+struct Window {
+    id: String,
+    desktop: i64,
+    area: i64,
+}
+
+/// Studio's main window among the open ones: its splash screen and helpers have the same title, the main one
+/// is the largest.
+fn studio_window(list: &str) -> Option<Window> {
+    list.lines()
+        .filter(|l| l.contains("Roblox Studio"))
+        .filter_map(|l| {
+            // id, desktop, x, y, width, height, host, title
+            let f: Vec<&str> = l.split_whitespace().take(6).collect();
+            let n = |i: usize| f.get(i)?.parse::<i64>().ok();
+            Some(Window {
+                id: f.first()?.to_string(),
+                desktop: n(1)?,
+                area: n(4)? * n(5)?,
+            })
         })
-    };
-    let _ = run("wmctrl", &["-a", "Roblox Studio"])
-        || run(
+        .max_by_key(|w| w.area)
+}
+
+/// The desktop shown, in `wmctrl -d` (its line has a star).
+fn shown_desktop(list: &str) -> Option<i64> {
+    list.lines()
+        .find(|l| l.split_whitespace().nth(1) == Some("*"))
+        .and_then(|l| l.split_whitespace().next()?.parse().ok())
+}
+
+fn output(bin: &str, args: &[&str]) -> Option<String> {
+    let o = Command::new(find_program(bin)?)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    o.status
+        .success()
+        .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+/// Shows Studio's window with the tool that is installed, on its desktop when it is on another one. Returns
+/// the desktop the user was on, when it changed.
+fn show_studio() -> Option<i64> {
+    let Some(w) = output("wmctrl", &["-lG"]).and_then(|l| studio_window(&l)) else {
+        output(
             "xdotool",
             &["search", "--name", "Roblox Studio", "windowactivate"],
         );
+        return None;
+    };
+    let before = output("wmctrl", &["-d"]).and_then(|l| shown_desktop(&l));
+    let moves = w.desktop >= 0 && before.is_some_and(|d| d != w.desktop);
+    if moves {
+        // Some window managers do not follow a window to its desktop.
+        output("wmctrl", &["-s", &w.desktop.to_string()]);
+    }
+    output("wmctrl", &["-i", "-a", &w.id]);
+    before.filter(|_| moves)
 }
 
-async fn find_view(display: &str) -> anyhow::Result<(u32, u32, u32, u32)> {
+/// Finds Studio's view on the screen, showing its window when needed (`back`: the desktop to return to).
+async fn find_view(display: &str, back: &mut Option<i64>) -> anyhow::Result<(u32, u32, u32, u32)> {
     let start = Instant::now();
     let mut asked = false;
     loop {
@@ -456,7 +502,7 @@ async fn find_view(display: &str) -> anyhow::Result<(u32, u32, u32, u32)> {
         }
         if !asked && start.elapsed() > Duration::from_secs(2) {
             asked = true;
-            show_studio();
+            *back = tokio::task::spawn_blocking(show_studio).await?;
             agents::desktop_notify(
                 "RoVibe is about to film",
                 "Show Roblox Studio on the screen, with nothing over its view.",
@@ -792,6 +838,7 @@ pub async fn video_shoot(ctx: &Mutex<Ctx>, a: ShootArgs) -> anyhow::Result<Shot>
         }
     }
     let raw = tmp.join("view.mkv");
+    let mut back = None;
     let run = async {
         let short = Duration::from_secs(30);
         let opts = |v: Value| format!("local __OPTS = {}\n", long_string(&v.to_string()));
@@ -809,7 +856,7 @@ pub async fn video_shoot(ctx: &Mutex<Ctx>, a: ShootArgs) -> anyhow::Result<Shot>
             "interface": a.interface.unwrap_or(false) || you_play,
         })) + PREPARE;
         eval(&m, &s.studio_id, "Client", &body, short).await?;
-        let view = find_view(&display).await?;
+        let view = find_view(&display, &mut back).await?;
         if you_play {
             agents::desktop_notify(
                 "RoVibe films you in 5 seconds",
@@ -850,6 +897,9 @@ pub async fn video_shoot(ctx: &Mutex<Ctx>, a: ShootArgs) -> anyhow::Result<Shot>
     .await;
     let stopped = m.play(&s.studio_id, false).await;
     m.close().await;
+    if let Some(d) = back {
+        output("wmctrl", &["-s", &d.to_string()]);
+    }
     let made = match run {
         Ok(r) => {
             let (project, tmp, raw, a) = (project.clone(), tmp.clone(), raw.clone(), a.clone());
@@ -963,6 +1013,18 @@ pub fn take_line(t: &video::Take) -> String {
 mod tests {
     use super::*;
     use image::{Rgba, RgbaImage};
+
+    #[test]
+    fn shows_the_main_window_of_studio_on_its_desktop() {
+        let l = "0x0320000a  0 0    0    1920 1080 pc Notes\n\
+                 0x04a00006  4 2020 0    400  130  pc Roblox Studio\n\
+                 0x04a00004  4 2020 0    1904 1019 pc C:\\w\\world.rbxl - Roblox Studio\n";
+        let w = studio_window(l).unwrap();
+        assert_eq!((w.id.as_str(), w.desktop), ("0x04a00004", 4));
+        assert_eq!(studio_window("0x1 0 0 0 10 10 pc Notes\n"), None);
+        let d = "0  - DG: N/A  VP: N/A  WA: N/A  one\n2  * DG: N/A  VP: 0,0  WA: N/A  three\n";
+        assert_eq!(shown_desktop(d), Some(2));
+    }
 
     #[test]
     fn finds_the_view_on_the_screen() {

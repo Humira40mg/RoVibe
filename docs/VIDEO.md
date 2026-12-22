@@ -55,7 +55,8 @@ you like) and `renders/v1.mp4`, `v2.mp4`…, each with a picture of its shots.
 
 - `ffmpeg` with x264, and `parec` and `pactl` (PulseAudio tools, which work with PipeWire).
 - An X11 session: Wayland does not let a program film a part of the screen without asking each time.
-- `wmctrl` or `xdotool`, optional: they bring Studio to the front.
+- `wmctrl` (or `xdotool`), optional: it brings Studio to the front, from another virtual desktop too, and goes back to
+  yours after the take.
 
 ## Roblox's rules for the game page
 
