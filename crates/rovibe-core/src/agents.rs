@@ -2002,7 +2002,9 @@ pub fn plan_cli_launch(
     })
 }
 
-/// Runs `c` and returns (success, stdout + stderr), killing it after `limit`.
+/// Runs `c` and returns (success, stdout + stderr), killing it after `limit`. What it writes is read
+/// while it runs: a pipe holds little (64 KB, 8 KB once the user has many of them open), and a command
+/// that fills it waits for a reader before it can end.
 pub(crate) fn run_with_timeout(mut c: Command, limit: Duration) -> anyhow::Result<(bool, String)> {
     let mut child = c
         .stdin(Stdio::null())
@@ -2010,29 +2012,59 @@ pub(crate) fn run_with_timeout(mut c: Command, limit: Duration) -> anyhow::Resul
         .stderr(Stdio::piped())
         .spawn()
         .context("starting the command")?;
+    let out = child.stdout.take().map(read_apart);
+    let err = child.stderr.take().map(read_apart);
     let t0 = Instant::now();
     let status = loop {
         if let Some(s) = child.try_wait()? {
-            break Some(s);
+            break s;
         }
         if t0.elapsed() > limit {
             let _ = child.kill();
             let _ = child.wait();
-            break None;
+            bail!("no answer after {} s", limit.as_secs());
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    let mut out = String::new();
-    use std::io::Read;
-    if let Some(mut s) = child.stdout.take() {
-        let _ = s.read_to_string(&mut out);
-    }
-    if let Some(mut s) = child.stderr.take() {
-        let _ = s.read_to_string(&mut out);
-    }
-    match status {
-        Some(s) => Ok((s.success(), strip_ansi(&out))),
-        None => bail!("no answer after {} s", limit.as_secs()),
+    let text: String = [out, err].into_iter().flatten().map(|r| r.text()).collect();
+    Ok((status.success(), strip_ansi(&text)))
+}
+
+/// What a command writes on a pipe, read by a thread of its own.
+struct ReadApart {
+    bytes: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    end: std::sync::mpsc::Receiver<()>,
+}
+
+fn read_apart(mut pipe: impl std::io::Read + Send + 'static) -> ReadApart {
+    let bytes = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let (tx, end) = std::sync::mpsc::channel();
+    let to = bytes.clone();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        loop {
+            match pipe.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => to
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        let _ = tx.send(());
+    });
+    ReadApart { bytes, end }
+}
+
+impl ReadApart {
+    /// Everything written, once the command has ended. Something it left running may keep the pipe
+    /// open: it is not waited for.
+    fn text(self) -> String {
+        let _ = self.end.recv_timeout(Duration::from_secs(2));
+        let b = self.bytes.lock().unwrap_or_else(|e| e.into_inner());
+        String::from_utf8_lossy(&b).into_owned()
     }
 }
 
@@ -4359,6 +4391,30 @@ mod tests {
         assert!(!get(&conn, a.id).unwrap().is_active());
         // Done: a second time is refused.
         assert!(resolve().is_err());
+    }
+
+    #[test]
+    fn a_command_that_writes_a_lot_ends() {
+        let sh = |script: &str| {
+            let mut c = Command::new("sh");
+            c.args(["-c", script]);
+            c
+        };
+        // More than any pipe holds, on both sides.
+        let c =
+            sh("head -c 300000 /dev/zero | tr '\\0' a; head -c 300000 /dev/zero | tr '\\0' b >&2");
+        let (ok, out) = run_with_timeout(c, Duration::from_secs(20)).unwrap();
+        assert!(ok);
+        assert_eq!(out.len(), 600_000);
+        assert!(out.starts_with('a') && out.ends_with('b'));
+        // A child left behind with the pipe open does not hold the answer back.
+        let t0 = Instant::now();
+        let (ok, out) =
+            run_with_timeout(sh("echo started; sleep 30 &"), Duration::from_secs(20)).unwrap();
+        assert!(ok && out == "started\n" && t0.elapsed() < Duration::from_secs(15));
+        // Too long: stopped and said.
+        let e = run_with_timeout(sh("exec sleep 30"), Duration::from_secs(1)).unwrap_err();
+        assert!(e.to_string().contains("no answer after 1 s"));
     }
 
     #[test]
