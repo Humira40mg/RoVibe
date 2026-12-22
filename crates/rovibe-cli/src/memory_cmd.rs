@@ -5,7 +5,7 @@ use std::io::Read;
 use clap::Subcommand;
 use rovibe_core::memory::{self, Query, WriteNote};
 use rovibe_core::util::display_path;
-use rovibe_core::{Ctx, games, journal, memscan};
+use rovibe_core::{Ctx, games, journal, memscan, noteicons};
 use serde_json::json;
 
 use crate::print_json;
@@ -87,6 +87,23 @@ pub enum MemoryCmd {
         /// Print nothing (background runs).
         #[arg(long)]
         quiet: bool,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Pick the emoji of the notes on the Memory page's map (a small model does; it runs by itself when
+    /// the page is open), or choose one yourself with --note and --emoji.
+    Icons {
+        /// Only this game's notes.
+        #[arg(long)]
+        game: Option<String>,
+        /// Notes handled in this run, at most.
+        #[arg(long, default_value_t = 300)]
+        limit: usize,
+        /// The note to give --emoji to (without --emoji: back to its kind's emoji).
+        #[arg(long)]
+        note: Option<String>,
+        #[arg(long, requires = "note")]
+        emoji: Option<String>,
         #[arg(long)]
         env: Option<String>,
     },
@@ -456,6 +473,35 @@ vectors: {} notes, {} passages, {} waiting",
                 Err(_) if quiet => Ok(()),
                 Err(err) => Err(err),
             }
+        }
+        MemoryCmd::Icons {
+            game,
+            limit,
+            note,
+            emoji,
+            env,
+        } => {
+            let e = env_for(&ctx, env.as_deref(), game.as_deref())?;
+            if let Some(note) = note {
+                let n = memory::read(&ctx.db, &ctx.config, e, &note)?;
+                noteicons::choose(e, &n.path, emoji.as_deref())?;
+                let shown = noteicons::shown(&noteicons::load(e), &n.path, n.kind.as_deref());
+                if json {
+                    return print_json(&json!({ "note": n.path, "emoji": shown }));
+                }
+                println!("{shown}  {}", n.path);
+                return Ok(());
+            }
+            let game = match game {
+                Some(g) => Some(games::get(&ctx.db, &g)?.slug),
+                None => None,
+            };
+            let r = noteicons::run(&ctx.db, &ctx.config, &ctx.paths, e, game.as_deref(), limit)?;
+            if json {
+                return print_json(&r);
+            }
+            println!("{} emojis picked, {} notes waiting", r.picked, r.waiting);
+            Ok(())
         }
         MemoryCmd::Log { path, limit, env } => {
             let e = env_for(&ctx, env.as_deref(), None)?;

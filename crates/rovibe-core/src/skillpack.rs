@@ -112,7 +112,9 @@ mod tests {
             "building-maps",
             "roblox-method",
             "roblox-retention",
+            "roblox-video",
             "roblox-libraries",
+            "roblox-cloud",
             "blender-core",
             "blender-asset-qa",
             "blender-export-pipelines",
@@ -137,6 +139,7 @@ mod tests {
         assert!(has("skills/roblox-retention/references/coming-back.md"));
         assert!(has("skills/roblox-retention/references/what-to-believe.md"));
         assert!(has("skills/roblox-retention/SOURCES.md"));
+        assert!(has("skills/roblox-cloud/references/page.md"));
         // Skills name the Studio MCP tool agents really have.
         for (p, c) in FILES {
             let text = String::from_utf8_lossy(c);

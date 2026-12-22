@@ -179,6 +179,8 @@ impl App {
 
         // Header: environment picker, page switcher, menu.
         let stack = adw::ViewStack::new();
+        // A small window: each page is as narrow as it can be, not as the widest one.
+        stack.set_hhomogeneous(false);
         // The pages as pill tabs (filled below, once the pages exist).
         let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         tabs.add_css_class("rv-tabs");
@@ -673,6 +675,7 @@ impl App {
         a.wire(app);
         a.refresh();
         a.retire_old_agents();
+        a.video_editor();
         // Measurement hook (scripts/measure.sh without xdotool): open N terminals at start.
         // A count, or game slugs (comma-separated): one shell each.
         if let Ok(v) = std::env::var("ROVIBE_OPEN_TERMINALS") {
@@ -940,6 +943,20 @@ impl App {
                 }
             }
         });
+        // A game chosen on the Memory page is selected here too.
+        let me = Rc::downgrade(self);
+        self.memory.connect_game(move |slug| {
+            let Some(me) = me.upgrade() else { return };
+            let pos = me
+                .side_rows
+                .borrow()
+                .iter()
+                .position(|r| matches!(r, SideRow::Game(s) if s == slug));
+            if let Some(i) = pos {
+                me.sidebar
+                    .select_row(me.sidebar.row_at_index(i as i32).as_ref());
+            }
+        });
         let me = self.clone();
         self.sidebar.connect_row_activated(move |_, row| {
             let i = row.index() as usize;
@@ -953,7 +970,11 @@ impl App {
                 SideRow::ArchivedGame(s) => SideRow::ArchivedGame(s.clone()),
             });
             match kind {
-                Some(SideRow::Game(slug)) => *me.selected_game.borrow_mut() = Some(slug),
+                Some(SideRow::Game(slug)) => {
+                    // Also when it was selected already: the Memory page may be showing every game.
+                    me.memory.pick_game(Some(&slug));
+                    *me.selected_game.borrow_mut() = Some(slug);
+                }
                 Some(SideRow::Terminal(t)) => {
                     me.show_screens();
                     me.terminals.select_terminal(&t);
@@ -2449,6 +2470,23 @@ impl App {
             }
             me.refresh_sidebar();
             me.stack.set_visible_child_name("team");
+            me.team.reload(true);
+        });
+    }
+
+    /// The video editor RoVibe comes with joins each team, once (someone let go does not come back).
+    fn video_editor(self: &Rc<Self>) {
+        let me = self.clone();
+        run_rovibe(vec!["team".into(), "video-editor".into()], move |r| {
+            let Ok(v) = r else { return };
+            let hired = v["hired"].as_array().cloned().unwrap_or_default();
+            let Some(name) = hired.first().and_then(|h| h["name"].as_str()) else {
+                return;
+            };
+            me.toast(&tr!(
+                "{name} joined the team: they film your games and cut their videos",
+                name
+            ));
             me.team.reload(true);
         });
     }

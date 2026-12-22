@@ -18,6 +18,7 @@ use crate::office::{Doing, Hit, Office, Person, Reserve, Talk};
 use crate::studio_page::run_rovibe;
 
 mod mission_report;
+mod video_dialog;
 
 /// Reports listed under an employee.
 const REPORTS_SHOWN: usize = 5;
@@ -109,7 +110,7 @@ struct MissionKind {
     checks: Option<&'static [&'static str]>,
 }
 
-const MISSION_KINDS: [MissionKind; 7] = [
+const MISSION_KINDS: [MissionKind; 9] = [
     MissionKind {
         label: tr_noop!("Free"),
         hint: tr_noop!("Write the mission yourself"),
@@ -161,6 +162,24 @@ const MISSION_KINDS: [MissionKind; 7] = [
         ),
         done: tr_noop!("studio_fuzz_remotes finds no server error"),
         checks: Some(&["types", "lint", "build", "perf", "unit", "playtest"]),
+    },
+    MissionKind {
+        label: tr_noop!("Roblox page"),
+        hint: tr_noop!("Thumbnails, description, passes, badges"),
+        text: tr_noop!(
+            "Improve the game's page on Roblox: \n\nLook at it first (cloud_overview), then propose the changes with the images and texts ready. Change it only once I have said yes."
+        ),
+        done: tr_noop!("cloud_overview shows the new page"),
+        checks: Some(&[]),
+    },
+    MissionKind {
+        label: tr_noop!("Roblox event"),
+        hint: tr_noop!("Something happens in the game on a date"),
+        text: tr_noop!(
+            "Prepare this event: \n\nFrom when to when: \n\nWhat players get: \n\nMake it private on Roblox, with its image, and show it to me before it goes public."
+        ),
+        done: tr_noop!("The event is on Roblox, private, with its image and the right times"),
+        checks: Some(&[]),
     },
     MissionKind {
         label: tr_noop!("Review"),
@@ -985,7 +1004,7 @@ impl TeamPage {
         {
             let me = self.clone();
             let (slug, gs) = (p.slug.clone(), their_games.clone());
-            give.connect_clicked(move |_| me.mission_dialog(&slug, &gs, false));
+            give.connect_clicked(move |_| me.new_mission(&slug, &gs));
         }
         row.add_suffix(&give);
         row.add_suffix(&talk);
@@ -1293,6 +1312,8 @@ impl TeamPage {
                         name: e.profile.name.clone(),
                         cli: e.profile.cli.clone(),
                         games,
+                        game: self.game.borrow().clone(),
+                        per_game: team::is_video_editor(e.profile.specialty.as_deref()),
                         start: Rc::new(move |req, done| {
                             let me2 = me.clone();
                             (me.act.start)(
@@ -1392,6 +1413,14 @@ impl TeamPage {
             b
         };
         let talk = item("mail-unread-symbolic", tr!("Talk"));
+        if team::is_video_editor(e.profile.specialty.as_deref()) {
+            let video = item("camera-video-symbolic", tr!("New video…"));
+            let (me, pop, slug) = (self.clone(), pop.clone(), slug.to_string());
+            video.connect_clicked(move |_| {
+                pop.popdown();
+                me.show_mission_dialog(&slug);
+            });
+        }
         let model = item("emblem-system-symbolic", tr!("Change their model…"));
         let learned = item(
             "accessories-dictionary-symbolic",
@@ -1805,7 +1834,21 @@ impl TeamPage {
         };
         let games = d.their_games(i);
         drop(d);
-        self.mission_dialog(slug, &games, false);
+        self.new_mission(slug, &games);
+    }
+
+    /// The dialog that gives work to an employee: a mission, or a video for the video editor.
+    fn new_mission(self: &Rc<Self>, slug: &str, their_games: &[games::Game]) {
+        let editor = {
+            let d = self.data.borrow();
+            d.index(slug)
+                .map(|i| d.people[i].profile.clone())
+                .filter(|p| team::is_video_editor(p.specialty.as_deref()))
+        };
+        match editor {
+            Some(p) => self.video_dialog(slug, &p.name, their_games),
+            None => self.mission_dialog(slug, their_games, false),
+        }
     }
 
     fn missions_dialog(self: &Rc<Self>, i: usize) {
@@ -1876,7 +1919,7 @@ impl TeamPage {
                 if let Some(d) = holder.borrow().as_ref() {
                     d.close();
                 }
-                me.mission_dialog(&slug, &games, false);
+                me.new_mission(&slug, &games);
             });
         }
         let d = self.list_dialog(

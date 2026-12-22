@@ -103,10 +103,48 @@ toast { background: #f3e3c3; color: #3a2416; border-radius: 999px; font-weight: 
 .rv-palette row { padding: 6px 10px; }
 .rv-palette .rv-accel { opacity: 0.55; font-size: smaller; }
 .rv-tab-close { min-width: 16px; min-height: 16px; padding: 0; }
-.rv-note-link { padding: 2px 10px; min-height: 0; border-radius: 999px; font-size: smaller; }
-.rv-notes row { padding: 6px 10px; }
-.rv-note-body { padding: 10px; }
-.rv-graph { background: alpha(currentColor, 0.03); border-radius: 8px; }
+/* Memory page: near-black ground, white text; the colour of a kind (.rv-kind-*, note_graph.rs) fills
+   its badges and chips. */
+.rv-memory { background: #140c07; color: #ffffff; }
+.rv-mem-bar { padding: 10px 14px; background: #1f130b; }
+.rv-mem-bar entry { background: #35210f; color: #ffffff; }
+.rv-notes-bar { padding: 10px 12px 0; }
+.rv-notes-bar .rv-mem-count { font-weight: 800; color: #f2b33d; margin-left: 4px; }
+.rv-mem-sub { color: #dccbb0; font-size: 13px; font-weight: 600; }
+.rv-badge { border-radius: 999px; box-shadow: inset 0 -3px 0 rgba(0,0,0,0.28); }
+.rv-badge-small { min-width: 38px; min-height: 38px; font-size: 18px; }
+.rv-badge-big { min-width: 58px; min-height: 58px; font-size: 28px; }
+.rv-kind-chip { border-radius: 999px; padding: 1px 10px; font-size: 12px; font-weight: 800; }
+button.rv-mem-card { background: #24160d; color: #ffffff; border-radius: 22px; padding: 18px; font-weight: 600;
+  box-shadow: inset 0 -4px 0 rgba(0,0,0,0.35); }
+button.rv-mem-card:hover { background: #342012; }
+.rv-mem-card .rv-mem-game { font-family: Fraunces, serif; font-weight: 900; font-size: 22px; color: #ffffff; }
+.rv-mem-card .rv-mem-kinds { font-size: 14px; font-weight: 700; line-height: 1.5; }
+.rv-mem-card .rv-mem-latest { background: #140c07; border-radius: 12px; padding: 7px 12px; }
+.rv-mem-card .rv-mem-latest-title { font-weight: 700; }
+.rv-notes { background: transparent; padding: 10px 8px 10px 12px; }
+.rv-notes row { background: #24160d; color: #ffffff; border-radius: 16px; padding: 11px 13px; margin-bottom: 8px; }
+.rv-notes row:hover { background: #342012; }
+.rv-notes row:selected { background: #5a3520; color: #ffffff; box-shadow: inset 5px 0 0 #f2b33d; }
+.rv-note-title { font-family: Fraunces, serif; font-weight: 800; font-size: 16px; }
+.rv-note-snippet { color: #f4ece0; font-size: 13px; }
+.rv-legend { padding: 10px 12px; }
+.rv-legend flowboxchild { padding: 0; background: none; }
+.rv-legend button { background: rgba(10,6,3,0.72); color: #c9b697; padding: 3px 12px; min-height: 26px; font-size: 13px; opacity: 0.75; }
+.rv-legend button:checked { background: #3d2515; color: #ffffff; opacity: 1; }
+.rv-legend-dot { min-width: 12px; min-height: 12px; border-radius: 999px; }
+.rv-legend button:not(:checked) .rv-legend-dot { background-color: #6b5a47; }
+.rv-map-status { background: rgba(10,6,3,0.82); color: #ffffff; border-radius: 999px; padding: 4px 14px; margin: 12px; font-size: 13px; }
+.rv-map-zoom { margin: 12px; }
+.rv-map-zoom button { min-width: 34px; min-height: 34px; padding: 0; font-size: 18px; background: #3d2515; color: #ffffff; }
+.rv-reader { background: #1f130b; }
+.rv-reader-page { padding: 18px; }
+.rv-reader-title { font-family: Fraunces, serif; font-weight: 900; font-size: 23px; color: #ffffff; }
+.rv-reader-head { font-family: Fraunces, serif; font-weight: 800; font-size: 16px; color: #f2b33d; margin-top: 6px; }
+button.rv-icon-button { padding: 0; background: none; }
+.rv-note-body { background: #120a05; color: #ffffff; border-radius: 16px; padding: 16px 18px; font-size: 15px; }
+.rv-note-body link, .rv-note-body label link { color: #f2b33d; }
+.rv-note-link { padding: 4px 12px; min-height: 0; border-radius: 999px; font-size: 13px; }
 
 /* Stats page */
 .rv-tile { padding: 10px 12px; min-width: 150px; }

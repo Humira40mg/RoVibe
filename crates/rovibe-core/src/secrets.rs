@@ -34,8 +34,8 @@ pub const KEYS: [(&str, &str); 6] = [
     ),
     (
         "agent-cloud",
-        "luau-execution, game events, assets — agents run Luau tests in the cloud and manage events and \
-         thumbnails, asking you each time (optional)",
+        "created with `rovibe cloud key` — agents see and change the games' Roblox pages (thumbnails, events, \
+         shop, texts) and run Luau tests in the cloud (optional)",
     ),
     (
         "discord-bot",

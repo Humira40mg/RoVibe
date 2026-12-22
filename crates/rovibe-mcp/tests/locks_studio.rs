@@ -129,12 +129,18 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
             "carnet_edit",
             "carnet_remove",
             "carnet_vote",
+            "cloud_api_change",
+            "cloud_api_find",
+            "cloud_api_read",
             "cloud_check",
             "cloud_event_delete",
             "cloud_event_save",
             "cloud_events_list",
+            "cloud_home_thumbnails",
+            "cloud_home_thumbnails_set",
             "cloud_icon_set",
             "cloud_luau_run",
+            "cloud_overview",
             "cloud_thumbnail_add",
             "cloud_thumbnails_list",
             "cloud_thumbnails_set",
@@ -171,7 +177,11 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
             "studio_views",
             "studio_world_diff",
             "team_list",
-            "team_message"
+            "team_message",
+            "video_montage",
+            "video_music",
+            "video_project",
+            "video_shoot",
         ]
     );
 

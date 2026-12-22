@@ -155,6 +155,23 @@ fn external_player_cmd() -> Option<&'static str> {
         .find(|p| rovibe_core::util::find_program(p).is_some())
 }
 
+/// Plays an audio file with that player; `force_exit` stops it.
+pub fn play_file(file: &std::path::Path) -> Result<gio::Subprocess, String> {
+    let cmd = external_player_cmd().ok_or_else(|| {
+        tr!("No audio player found (install gst-plugins-base or pipewire).").to_string()
+    })?;
+    let mut argv: Vec<&std::ffi::OsStr> = vec![std::ffi::OsStr::new(cmd)];
+    if cmd == "ffplay" {
+        argv.extend(["-nodisp", "-autoexit", "-loglevel", "quiet"].map(std::ffi::OsStr::new));
+    }
+    argv.push(file.as_os_str());
+    gio::Subprocess::newv(
+        &argv,
+        gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_SILENCE,
+    )
+    .map_err(|e| e.to_string())
+}
+
 /// Opens a model file on the Blender page.
 pub type OpenModel = Rc<dyn Fn(PathBuf)>;
 
@@ -800,7 +817,7 @@ impl AssetsPage {
 
     fn external_player(self: &Rc<Self>, file: &str) -> gtk::Widget {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let Some(cmd) = external_player_cmd() else {
+        if external_player_cmd().is_none() {
             let l = gtk::Label::new(Some(tr!(
                 "No audio player found (install gst-plugins-base or pipewire)."
             )));
@@ -808,7 +825,7 @@ impl AssetsPage {
             l.set_wrap(true);
             row.append(&l);
             return row.upcast();
-        };
+        }
         let play = gtk::Button::from_icon_name("media-playback-start-symbolic");
         play.set_tooltip_text(Some(tr!("Play")));
         let stop = gtk::Button::from_icon_name("media-playback-stop-symbolic");
@@ -823,19 +840,9 @@ impl AssetsPage {
             if let Some(p) = r.borrow_mut().take() {
                 p.force_exit();
             }
-            let mut argv: Vec<&std::ffi::OsStr> = vec![std::ffi::OsStr::new(cmd)];
-            if cmd == "ffplay" {
-                argv.extend(
-                    ["-nodisp", "-autoexit", "-loglevel", "quiet"].map(std::ffi::OsStr::new),
-                );
-            }
-            argv.push(std::ffi::OsStr::new(&file));
-            match gio::Subprocess::newv(
-                &argv,
-                gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_SILENCE,
-            ) {
+            match play_file(std::path::Path::new(&file)) {
                 Ok(p) => *r.borrow_mut() = Some(p),
-                Err(e) => (me.toast)(&e.to_string()),
+                Err(e) => (me.toast)(&e),
             }
         });
         let r = running.clone();

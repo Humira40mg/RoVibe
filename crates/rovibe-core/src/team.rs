@@ -617,6 +617,7 @@ pub const RIGHTS: [(&str, &[&str]); 4] = [
             "lock_renew",
             "lock_release",
             "studio_switch",
+            "video_shoot",
         ],
     ),
     (
@@ -640,9 +641,17 @@ pub const RIGHTS: [(&str, &[&str]); 4] = [
             "cloud_thumbnail_add",
             "cloud_thumbnails_set",
             "cloud_icon_set",
+            "cloud_overview",
+            "cloud_home_thumbnails",
+            "cloud_home_thumbnails_set",
+            "cloud_api_read",
         ],
     ),
 ];
+
+/// Tools a right opens but that ask the user every time, right or not: [`crate::cloudapi`] can change
+/// prices, texts or running servers with one call.
+pub const ALWAYS_ASKED: [(&str, &str); 1] = [("cloud", "cloud_api_change")];
 
 /// Rights refused (not just asked for) to an employee who does not have them.
 pub const GUARDED_RIGHTS: [&str; 2] = ["publish", "cloud"];
@@ -693,6 +702,12 @@ impl Profile {
                 allow.extend(rules);
             } else if GUARDED_RIGHTS.contains(&name) {
                 deny.extend(rules);
+                deny.extend(
+                    ALWAYS_ASKED
+                        .iter()
+                        .filter(|(right, _)| *right == name)
+                        .map(|(_, t)| format!("mcp__rovibe__{t}")),
+                );
             }
         }
         (allow, deny)
@@ -2317,6 +2332,9 @@ pub fn briefing(
         if is_tester(p.specialty.as_deref()) {
             out.push_str(&tester_text(env, &p.slug, &p.games));
         }
+        if is_video_editor(p.specialty.as_deref()) {
+            out.push_str(EDITOR_ROLE);
+        }
         let bullets: Vec<Bullet> = playbook_at(&e.dir)
             .unwrap_or_default()
             .into_iter()
@@ -2433,6 +2451,94 @@ fn tester_text(env: &Environment, me: &str, games: &[String]) -> String {
     out
 }
 
+/// Whether a specialty makes the employee the team's video editor (monteur vidéo, video editor…): they film the
+/// games and cut their presentation videos (video.rs). They alone get the `video_*` tools, and their
+/// conversations stay with the game they are about.
+pub fn is_video_editor(specialty: Option<&str>) -> bool {
+    let Some(s) = specialty else { return false };
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| {
+            [
+                "video", "vidéo", "vídeo", "monteu", "montage", "trailer", "schnitt",
+            ]
+            .iter()
+            .any(|p| w.starts_with(p))
+        })
+}
+
+/// The video editor's part of the briefing.
+const EDITOR_ROLE: &str = "\n\n## Your role: video editor\n\nYou film the user's games and cut their presentation \
+videos. Read the roblox-video book before each video: it has the method, the tools (video_project, video_music, \
+video_shoot, video_montage) and what Roblox refuses. You do not change the game.\n\
+- The user chooses the music, never you: propose two or three of the game's musics and wait.\n\
+- What the user says about a video goes down at once, before you change the video. A taste that holds for any video \
+(pace, text, camera, sound) is a lesson: carnet_add. What only concerns this game (a moment to show, a place to \
+avoid) is a fact of the game: memory_write.\n\
+- Each game is a separate job. Do not bring up another game's video unless the user does.\n";
+
+/// Kept in the team folder once the video editor was offered: they are hired once, and someone let go does not
+/// come back by themselves.
+const EDITOR_MARK: &str = ".monteur-video";
+
+/// Hires the video editor RoVibe comes with, once per environment. `None` when it was already done, or when
+/// someone on the team already has that job.
+pub fn ensure_video_editor(
+    env: &Environment,
+    lang: &str,
+    git: bool,
+) -> anyhow::Result<Option<Employee>> {
+    let mark = team_dir(env).join(EDITOR_MARK);
+    if mark.exists() {
+        return Ok(None);
+    }
+    env.ensure_vault()?;
+    let everyone = list(env, true)?;
+    let someone = everyone
+        .iter()
+        .any(|e| is_video_editor(e.profile.specialty.as_deref()));
+    let hired = if someone {
+        None
+    } else {
+        let name = ["Charlie", "Sacha", "Camille", "Alix"]
+            .into_iter()
+            .find(|n| everyone.iter().all(|e| e.profile.slug != slugify(n)))
+            .context("no free name for the video editor")?;
+        let (specialty, expectation) = if fr(lang) {
+            (
+                "Monteur vidéo",
+                "Filmer mes jeux et monter des vidéos de présentation qui donnent envie de cliquer : les meilleurs \
+                 moments de gameplay, coupés sur le rythme de la musique que je choisis, avec les bruitages du jeu. \
+                 Retiens mes retours pour les vidéos suivantes.",
+            )
+        } else {
+            (
+                "Video editor",
+                "Film my games and cut presentation videos that make people want to click: the best gameplay moments, \
+                 cut on the beat of the music I choose, with the game's sound effects. Remember my feedback for the \
+                 next videos.",
+            )
+        };
+        Some(hire(
+            env,
+            &Hire {
+                name: name.into(),
+                cli: "claude".into(),
+                specialty: Some(specialty.into()),
+                expectation: expectation.into(),
+                // They open Studio at each take, and never publish.
+                rights: vec!["studio".into()],
+                ..Hire::default()
+            },
+            lang,
+            git,
+        )?)
+    };
+    std::fs::create_dir_all(team_dir(env))?;
+    std::fs::write(&mark, "")?;
+    Ok(hired)
+}
+
 /// Seconds since the Unix epoch of a file's last change, 0 when unknown.
 pub fn mtime_s(p: &Path) -> i64 {
     std::fs::metadata(p)
@@ -2491,6 +2597,49 @@ mod tests {
 
     fn env(root: &Path) -> Environment {
         Environment::new("main", &root.to_string_lossy())
+    }
+
+    #[test]
+    fn the_video_editor_joins_once_and_has_the_job_described() {
+        for s in [
+            "Monteur vidéo",
+            "Video editor",
+            "trailers",
+            "Montage de vidéos",
+        ] {
+            assert!(is_video_editor(Some(s)), "{s}");
+        }
+        for s in ["Musique", "Stats", "Édition de maps"] {
+            assert!(!is_video_editor(Some(s)), "{s}");
+        }
+        assert!(!is_video_editor(None));
+
+        let dir = tempfile::tempdir().unwrap();
+        let e = env(dir.path());
+        let hired = ensure_video_editor(&e, "fr", false).unwrap().unwrap();
+        assert!(is_video_editor(hired.profile.specialty.as_deref()));
+        // A creative job: the strong model. They open Studio, and never publish.
+        assert_eq!(hired.work.model.as_deref(), Some("opus"));
+        assert_eq!(hired.profile.rights, ["studio"]);
+        let text = briefing(&e, Some(&hired.profile.slug), false, 8000).unwrap();
+        assert!(text.contains("## Your role: video editor"));
+        // Once: someone let go does not come back.
+        fire(&e, &hired.profile.slug, false).unwrap();
+        assert!(ensure_video_editor(&e, "fr", false).unwrap().is_none());
+
+        // Nobody is added beside someone who already has the job.
+        let dir = tempfile::tempdir().unwrap();
+        let e = env(dir.path());
+        let mine = Hire {
+            name: "Lou".into(),
+            cli: "claude".into(),
+            specialty: Some("Vidéos".into()),
+            expectation: "Des vidéos".into(),
+            ..Hire::default()
+        };
+        hire(&e, &mine, "fr", false).unwrap();
+        assert!(ensure_video_editor(&e, "fr", false).unwrap().is_none());
+        assert_eq!(list(&e, false).unwrap().len(), 1);
     }
 
     #[test]

@@ -845,6 +845,10 @@ pub struct MemorySettings {
     /// How close in meaning a note must be to come up with a message without sharing its words
     /// (cosine similarity, 0 to 1).
     pub semantic_min: f32,
+    /// Let a small model pick the emoji of each note on the map of the Memory page.
+    pub icons: bool,
+    /// Its model (`claude --model`).
+    pub icons_model: String,
 }
 
 impl Default for MemorySettings {
@@ -868,6 +872,8 @@ impl Default for MemorySettings {
             embed_model: "embeddinggemma".into(),
             embed_dims: 256,
             semantic_min: 0.5,
+            icons: true,
+            icons_model: "haiku".into(),
         }
     }
 }

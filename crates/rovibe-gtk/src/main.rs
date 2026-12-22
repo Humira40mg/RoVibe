@@ -24,6 +24,7 @@ mod library_page;
 mod markdown;
 mod mcp_page;
 mod memory_page;
+mod note_graph;
 mod office;
 mod palette;
 mod ptt;

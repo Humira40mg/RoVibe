@@ -216,11 +216,26 @@ rovibe agent start --employee lea --game boat-race --task "…"
 
 ## In the window
 
-The **Memory** page (Game group, Ctrl+2): search with kind and game filters, the note with its links shown by label and
-clickable, links and backlinks, a graph of the note's neighbourhood (click a node to open it), **Open in Obsidian**
-(`obsidian://open?vault=…&file=…`), open the file in your editor, open the vault folder, and **Map the code**
-(the module scan). The page re-reads the vault when it is shown, when the window gets the focus, and when files
-change.
+The **Memory** page (Game group, Ctrl+2) has three views:
+
+- **Every game** (the squares button, or "All games"): one card per game, with how many systems, decisions, lessons,
+  scripts… its memory holds and its latest note.
+- **Map**: the notes of a game as points, tied by their links; the game is in the middle of what nothing else ties
+  together (dotted lines). A point has the colour of its kind and an emoji for its subject. Click a point to read its
+  note beside the map, with its links; drag to move a point or the map, scroll to zoom. The buttons at the top show or
+  hide a kind; the team's reports and missions are hidden at first, and so are the script modules of a game with more
+  than 60. A search leaves only the matching points lit (Enter opens the best one). At most 400 points: the most linked.
+- **List**: the same notes as cards, with a filter by kind.
+
+An open note has **Open in Obsidian** (`obsidian://open?vault=…&file=…`) and a button for your editor. The ⋮ menu maps
+the code (the module scan) and opens the vault folder. The page re-reads the vault when it is shown, when the window
+gets the focus, and when files change.
+
+**Emojis.** While a game's map is open, a small model (`icons_model`, Haiku by default) picks an emoji for each note
+that has none, from its title and first line, 60 notes per call; a note is asked about once. Click the emoji of an open
+note to choose another one: your choice is never replaced. They are kept in `_memory/.rovibe-icons.json`, not in the
+notes. `rovibe memory icons --game <game>` does the same from a terminal, `--note "Shop" --emoji 🛒` sets one. With
+`icons = false` each kind keeps its own emoji.
 
 ## Configuration
 
@@ -244,6 +259,8 @@ embed_api = "ollama"     # or "openai" (/v1/embeddings)
 embed_model = "embeddinggemma"
 embed_dims = 256         # changing it embeds everything again
 semantic_min = 0.5       # how close a note found only by meaning must be to come with a message
+icons = true             # let a small model pick the notes' emojis on the Memory page's map
+icons_model = "haiku"
 ```
 
 Move the vault with `rovibe env set-folder <env> memory /path/to/vault`.

@@ -67,6 +67,9 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 - checks: agents hear about the type and lint errors they add as they edit (luau-lsp, selene, StyLua, Rojo),
   cannot stop while they broke something, run play tests with scenarios, read Studio's errors with the file and line,
   and capture saved camera views; each mission says what must pass ([`docs/CHECKS.md`](docs/CHECKS.md));
+- videos: an employee films your games in Studio without their music but with their sound effects, and cuts
+  presentation videos on the beat of the music you choose; they remember your feedback
+  ([`docs/VIDEO.md`](docs/VIDEO.md));
 - the game map: what each game's code and world hold (scripts and their modules, remotes and whether the server
   checks them, saved data, tags and attributes) and the problems they show, in every agent's briefing, plus a world
   check without Studio and the Roblox API at hand ([`docs/GAME_MAP.md`](docs/GAME_MAP.md));
@@ -83,7 +86,7 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
   ([`docs/LIBRARY.md`](docs/LIBRARY.md));
 - game memory: a Markdown vault (Obsidian-compatible) indexed in SQLite with full-text search, links and backlinks,
   a module map of each game's code, MCP tools for agents, a briefing at the start of each agent session, and a
-  Memory page with a graph of each note's neighbourhood;
+  Memory page with a map of each game's notes (an emoji per note, click one to read it);
 - stats: live numbers read through Open Cloud (MemoryStore queue and a data store record the games keep), API keys
   in the desktop keyring, a Stats page with graded tiles, charts over time for every number, funnels and a comparison
   of all games, the `live_summary` tool for agents, and the RoVibe Stats module (Luau or roblox-ts) with its agent
@@ -93,8 +96,9 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 - a shared headless Blender: agents model and render in their own scene and see the images, a Blender page in the
   window shows every render and turns around library models ("View in 3D" on the Assets page); it starts with the
   window and stops when idle ([`docs/BLENDER.md`](docs/BLENDER.md));
-- cloud actions (optional `agent-cloud` key): agents run Luau tests on the place in the cloud and manage game events,
-  the icon and page thumbnails, each call approved by you ([`docs/CLOUD.md`](docs/CLOUD.md));
+- the game's page on Roblox (optional `agent-cloud` key, created with one button): agents read it in one call, change
+  thumbnails, events, texts, passes and more through Open Cloud, and run Luau tests in the cloud
+  ([`docs/CLOUD.md`](docs/CLOUD.md));
 - publishing: agents upload *saved* versions only (`rovibe publish-saved`, MCP `publish_saved`); publishing to
   players is a confirmed action in the window, with the same key ([`docs/PUBLISH.md`](docs/PUBLISH.md));
 - MCP Control: the gateway's servers, their state, tools and logs, stop and free VRAM, and adding a server from a

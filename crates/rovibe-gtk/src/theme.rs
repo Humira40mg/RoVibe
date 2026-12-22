@@ -138,7 +138,11 @@ pub fn install() {
     let colors = gtk::CssProvider::new();
     colors.load_from_string(&colors_css());
     let css = gtk::CssProvider::new();
-    css.load_from_string(include_str!("style.css"));
+    css.load_from_string(&format!(
+        "{}{}",
+        include_str!("style.css"),
+        crate::note_graph::kinds_css()
+    ));
     for p in [&colors, &css] {
         gtk::style_context_add_provider_for_display(
             &display,

@@ -7,6 +7,7 @@
 //! Every tool here is reachable by an agent. Nothing in this crate may publish a place to players
 //! (plan §8): `publish_saved` uploads versions players never see (`rovibe_core::places::Saved`).
 
+pub mod filming;
 pub mod fuzz;
 pub mod gateway;
 pub mod ops;
@@ -15,6 +16,7 @@ pub mod playtest;
 pub mod plugin_tools;
 pub mod studio_checks;
 pub mod studio_client;
+pub mod video_tools;
 pub mod visuals;
 
 use std::sync::{Arc, Mutex};
@@ -63,8 +65,10 @@ world lacks. You can never publish to players: tell the user it is ready and the
 any 3D model of the asset library; blender_show puts images you made, such as VFX textures, on the same page). You cannot see a 3D file by reading it: to look at a model, view it through \
 RoVibe's Blender (the user sees the same renders on RoVibe's Blender page), instead of guessing from names or numbers. When the user \
 added an `agent-cloud` key, cloud_luau_run tests server code \
-on the real place in the cloud, cloud_event_* manage the game's events and cloud_thumbnail*/cloud_icon_set its \
-page images; each such call is approved by the user.";
+on the real place in the cloud, cloud_overview shows the game's Roblox page (texts, thumbnails, events, shop, \
+badges), cloud_event_*, cloud_thumbnail*, cloud_home_thumbnails* and cloud_icon_set change its events and images, and \
+cloud_api_find then cloud_api_read/cloud_api_change reach the rest of Open Cloud (texts, passes, products, \
+translations, news, experiments, server logs…): read the roblox-cloud skill first.";
 
 #[derive(Clone)]
 pub struct RovibeServer {
@@ -502,6 +506,8 @@ pub struct CloudEventArgs {
     pub tagline: Option<String>,
     /// Place players join (default: the experience's root place).
     pub place_id: Option<i64>,
+    /// Images of the event, first one first: absolute paths of .png or .jpg files (16:9), or image asset ids.
+    pub images: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -539,6 +545,42 @@ pub struct CloudIconArgs {
     pub file: Option<String>,
     /// Or an image asset id already on Roblox.
     pub asset: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CloudHomeArgs {
+    /// Game slug; defaults to the game you were started for.
+    pub game: Option<String>,
+    /// Images to upload and show: absolute paths, 16:9, 1920x1080 at most, under 3 MB.
+    pub files: Option<Vec<String>>,
+    /// Home page thumbnail ids to keep active (from cloud_home_thumbnails); default: those active now.
+    pub keep: Option<Vec<String>>,
+    /// Start a new test, statistics from zero (default: the running test goes on).
+    pub new_test: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CloudApiFindArgs {
+    /// What you want to do, in English: "create game pass", "translate description", "server logs".
+    pub query: Option<String>,
+    /// Only this group (leave everything out to list the groups).
+    pub group: Option<String>,
+    /// The full description of one operation: its id, or "METHOD /path".
+    pub operation: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CloudApiArgs {
+    /// Game slug; defaults to the game you were started for.
+    pub game: Option<String>,
+    /// Operation id from cloud_api_find.
+    pub operation: String,
+    /// Path and query parameters by name. The game's own ids are filled in.
+    pub params: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+    /// The body, as cloud_api_find describes it.
+    pub body: Option<serde_json::Value>,
+    /// File fields of a form: field name to absolute path (pictures, sounds, videos, models).
+    pub files: Option<std::collections::BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -750,6 +792,43 @@ fn memory_env<'a>(
     memory::environment(&ctx.config, env.as_deref()).map_err(err)
 }
 
+/// The game a video tool works on: the given one, else this agent's.
+fn video_game(ctx: &Ctx, game: Option<&str>) -> anyhow::Result<games::Game> {
+    let g = game
+        .map(str::to_string)
+        .or_else(own_game)
+        .ok_or_else(|| anyhow::anyhow!("say which game"))?;
+    games::get(&ctx.db, &g)
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct VideoShootArgs {
+    /// Which video (its folder name); default: the newest of the game.
+    pub video: Option<String>,
+    /// Short name of the take (`boss-explodes`).
+    pub name: String,
+    /// What it shows, in one line.
+    pub about: Option<String>,
+    /// Default 10, at most 90.
+    pub seconds: Option<f64>,
+    /// Luau run on the server when the recording starts (it may wait).
+    pub code: Option<String>,
+    /// Luau run on the player's client when the recording starts (move the character, use a tool).
+    pub client_code: Option<String>,
+    pub camera: Option<filming::Camera>,
+    /// Show the game's own interface (default false; Roblox's is always hidden).
+    pub interface: Option<bool>,
+    /// The user plays while you record: they get a notification 5 seconds before. Ask them first.
+    pub you_play: Option<bool>,
+    /// Seconds of play before the recording (default 2, at most 60).
+    pub warmup: Option<u64>,
+    /// Words in the path of sounds that are music and were still heard.
+    pub mute: Option<Vec<String>>,
+    /// Words in the path of sounds silenced by mistake.
+    pub keep: Option<Vec<String>>,
+    pub sync_code: Option<bool>,
+}
+
 /// A colleague who has stood before a question to the user for this long is not waited for any more.
 const STUCK_S: i64 = 60;
 
@@ -840,6 +919,8 @@ fn event_input(a: &CloudEventArgs) -> rovibe_core::cloud::EventInput {
         categories: a.categories.clone(),
         tagline: a.tagline.clone(),
         place_id: a.place_id,
+        // Files among them are uploaded first (`event_images`).
+        images: None,
     }
 }
 
@@ -920,6 +1001,47 @@ impl RovibeServer {
         })
     }
 
+    async fn cloud_api(&self, a: CloudApiArgs, change: bool) -> Result<String, String> {
+        use rovibe_core::cloudapi;
+        let c = self.cloud(a.game)?;
+        let (_, paths) = self.cfg_paths()?;
+        let input = cloudapi::Input {
+            params: a.params.unwrap_or_default().into_iter().collect(),
+            body: a.body,
+            files: a
+                .files
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(k, f)| (k, rovibe_core::util::expand_tilde(&f)))
+                .collect(),
+        };
+        let gid = c.game.id;
+        let sent =
+            serde_json::json!({ "params": input.params, "body": input.body, "files": input.files });
+        let (op, v) = blocking(move || {
+            let ops = cloudapi::catalogue(&paths)?;
+            let op = cloudapi::get(&ops, &a.operation)?;
+            let target = cloudapi::Target {
+                universe: c.universe,
+                place: c.place,
+            };
+            let owner = || rovibe_core::cloud::owner(c.universe);
+            let v = cloudapi::call(&c.api, op, &target, &owner, &input, change)?;
+            Ok((op.clone(), v))
+        })
+        .await?;
+        if cloudapi::level(&op).0 == cloudapi::Level::Change {
+            self.journal_cloud(
+                Some(gid),
+                "cloud.api",
+                serde_json::json!({
+                    "operation": op.id, "call": format!("{} {}", op.method, op.path), "sent": sent,
+                }),
+            );
+        }
+        Ok(cloudapi::answer_text(&v))
+    }
+
     /// Writes an Open Cloud change to the journal.
     fn journal_cloud(&self, game: Option<i64>, action: &str, detail: serde_json::Value) {
         if let Ok(ctx) = self.ctx.lock() {
@@ -940,10 +1062,124 @@ async fn blocking<T: Send + 'static>(
 #[tool_router]
 impl RovibeServer {
     pub fn new(ctx: Ctx) -> Self {
+        let mut tool_router = Self::tool_router();
+        // The video tools are the video editor's: every tool listed costs each session tokens.
+        if let Ok(me) = own_employee() {
+            let editor = memory_env(&ctx, None)
+                .ok()
+                .and_then(|e| team::get(e, &me).ok())
+                .is_some_and(|e| team::is_video_editor(e.profile.specialty.as_deref()));
+            if !editor {
+                for t in [
+                    "video_project",
+                    "video_music",
+                    "video_shoot",
+                    "video_montage",
+                ] {
+                    tool_router.remove_route(t);
+                }
+            }
+        }
         RovibeServer {
             ctx: Arc::new(Mutex::new(ctx)),
-            tool_router: Self::tool_router(),
+            tool_router,
         }
+    }
+
+    #[tool(
+        description = "Presentation videos of a game: start one (title), see the newest one or another (its music with \
+tempo and bars, its takes with their strongest moments, its latest version), or add a file the user recorded as a \
+take (import). Read the roblox-video book first."
+    )]
+    async fn video_project(
+        &self,
+        Parameters(a): Parameters<video_tools::ProjectArgs>,
+    ) -> Result<rmcp::model::CallToolResult, String> {
+        let ctx = self.ctx.clone();
+        let (text, sheet) = blocking(move || {
+            let c = ctx
+                .lock()
+                .map_err(|_| anyhow::anyhow!("internal lock poisoned"))?;
+            let g = video_game(&c, a.game.as_deref())?;
+            video_tools::project(&c, &g, &a)
+        })
+        .await?;
+        Ok(with_images(text, sheet.as_slice()))
+    }
+
+    #[tool(
+        description = "The game's musics, to propose two or three to the user; then set the one THEY chose (choose or file, \
+with user_said: their words) and get its tempo, its bars, how loud each is and where it rises, to cut on it."
+    )]
+    async fn video_music(
+        &self,
+        Parameters(a): Parameters<video_tools::MusicArgs>,
+    ) -> Result<String, String> {
+        let ctx = self.ctx.clone();
+        blocking(move || {
+            let c = ctx
+                .lock()
+                .map_err(|_| anyhow::anyhow!("internal lock poisoned"))?;
+            let g = video_game(&c, a.game.as_deref())?;
+            video_tools::music(&c, &g, &a)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Film a take for a video: starts a play test and records Studio's view at 60 images per second, with \
+the game's sound effects and WITHOUT its music. code (server) and client_code start with the recording: make the moment \
+happen. camera: player, path, orbit or follow. you_play: the user plays while you record. Returns pictures of the take, its \
+strongest moments in seconds, and what music was silenced. Studio must be visible on the user's screen. Needs the \
+studio lock and your place open (studio_switch)."
+    )]
+    async fn video_shoot(
+        &self,
+        Parameters(a): Parameters<VideoShootArgs>,
+    ) -> Result<rmcp::model::CallToolResult, String> {
+        let r = filming::video_shoot(
+            &self.ctx,
+            filming::ShootArgs {
+                video: a.video,
+                name: a.name,
+                about: a.about,
+                seconds: a.seconds,
+                code: a.code,
+                client_code: a.client_code,
+                camera: a.camera,
+                interface: a.interface,
+                you_play: a.you_play,
+                warmup: a.warmup,
+                mute: a.mute.unwrap_or_default(),
+                keep: a.keep.unwrap_or_default(),
+                sync_code: a.sync_code,
+            },
+        )
+        .await
+        .map_err(err)?;
+        Ok(with_images(r.text, r.sheet.as_slice()))
+    }
+
+    #[tool(
+        description = "Cut the video on its music: shots counted in beats, mixed with the game's sound effects, 1080p at 60 \
+images per second. Returns the file, what to check, and one picture per shot. Each call makes a new version; without \
+shots it renders montage.json again (change one shot there instead of sending all of them)."
+    )]
+    async fn video_montage(
+        &self,
+        Parameters(a): Parameters<video_tools::MontageArgs>,
+    ) -> Result<rmcp::model::CallToolResult, String> {
+        // Rendering takes a while: the database is not held meanwhile.
+        let p = {
+            let c = self
+                .ctx
+                .lock()
+                .map_err(|_| "internal lock poisoned".to_string())?;
+            let g = video_game(&c, a.game.as_deref()).map_err(err)?;
+            rovibe_core::video::project(&c.config, &g, a.video.as_deref()).map_err(err)?
+        };
+        let (text, sheet) = blocking(move || video_tools::montage(&p, a)).await?;
+        Ok(with_images(text, sheet.as_slice()))
     }
 
     #[tool(
@@ -1954,13 +2190,20 @@ they touched): yours and your colleagues'. Use it when the notes do not have a d
             .lock()
             .map_err(|_| "internal lock poisoned".to_string())?;
         let env = memory_env(&ctx, a.game.as_deref())?;
+        // The video editor's past conversations stay with the game they were about.
+        let game = a.game.clone().or_else(|| {
+            let me = team::get(env, &own_employee().ok()?).ok()?;
+            team::is_video_editor(me.profile.specialty.as_deref())
+                .then(own_game)
+                .flatten()
+        });
         let hits = rovibe_core::semantic::recall_archives(
             &ctx.db,
             &ctx.config,
             env,
             &a.query,
             a.employee.as_deref(),
-            a.game.as_deref(),
+            game.as_deref(),
             a.limit.unwrap_or(8),
         )
         .map_err(err)?;
@@ -2461,12 +2704,17 @@ the user approves each call."
         &self,
         Parameters(a): Parameters<CloudEventArgs>,
     ) -> Result<String, String> {
-        let input = event_input(&a);
+        let mut input = event_input(&a);
+        let images = a.images.clone();
         if let Some(id) = a.event_id.clone() {
             let c = self.cloud(a.game)?;
-            let (api, gid) = (c.api, c.game.id);
+            let (api, u, gid) = (c.api, c.universe, c.game.id);
             let id2 = id.clone();
-            let v = blocking(move || rovibe_core::cloud::event_update(&api, &id2, &input)).await?;
+            let v = blocking(move || {
+                input.images = rovibe_core::cloud::event_images(&api, u, images.as_deref())?;
+                rovibe_core::cloud::event_update(&api, &id2, &input)
+            })
+            .await?;
             self.journal_cloud(
                 Some(gid),
                 "cloud.event_updated",
@@ -2477,7 +2725,10 @@ the user approves each call."
         let c = self.cloud(a.game)?;
         let (api, u, gid) = (c.api, c.universe, c.game.id);
         let v = blocking(move || {
+            // Its fields first: an event that cannot be made uploads nothing.
+            rovibe_core::cloud::event_ready(&input)?;
             let group = rovibe_core::cloud::owner(u)?.group();
+            input.images = rovibe_core::cloud::event_images(&api, u, images.as_deref())?;
             rovibe_core::cloud::event_create(&api, u, &input, group)
         })
         .await?;
@@ -2623,6 +2874,115 @@ id. Players see it at once: show it to the user first. Needs the `agent-cloud` k
             serde_json::json!({ "icon": path, "file": file }),
         );
         Ok(format!("icon set to {path}"))
+    }
+
+    #[tool(
+        description = "The game's page on Roblox in one answer: name, description, devices, players now, visits, \
+likes, page and Home page thumbnails, coming events, game passes, products, badges with their award counts, last \
+news, and `to_improve`. Call it before changing anything on the page. Read only."
+    )]
+    async fn cloud_overview(
+        &self,
+        Parameters(a): Parameters<CloudGameArgs>,
+    ) -> Result<String, String> {
+        let c = self.cloud(a.game)?;
+        let v =
+            blocking(move || rovibe_core::storepage::overview(&c.api, c.universe, c.place)).await?;
+        to_text(&v)
+    }
+
+    #[tool(
+        description = "The game's thumbnails on Roblox's Home page (not those of its own page): ids, images, which \
+are active, moderation. With 2 to 5 active, Roblox tests them and shows each player the one that makes them play. \
+Read only."
+    )]
+    async fn cloud_home_thumbnails(
+        &self,
+        Parameters(a): Parameters<CloudGameArgs>,
+    ) -> Result<String, String> {
+        let c = self.cloud(a.game)?;
+        let v = blocking(move || rovibe_core::storepage::home_list(&c.api, c.universe)).await?;
+        to_text(&v)
+    }
+
+    #[tool(
+        description = "Put thumbnails on Roblox's Home page: uploads `files` and shows them with those in `keep` \
+(5 at most in all). Players see them at once: show the images to the user first. Images left out stay in the list, \
+inactive. Use new_test after a big update, or to compare a new set."
+    )]
+    async fn cloud_home_thumbnails_set(
+        &self,
+        Parameters(a): Parameters<CloudHomeArgs>,
+    ) -> Result<String, String> {
+        let c = self.cloud(a.game)?;
+        let gid = c.game.id;
+        let files: Vec<std::path::PathBuf> = a
+            .files
+            .iter()
+            .flatten()
+            .map(|f| rovibe_core::util::expand_tilde(f))
+            .collect();
+        let (f2, keep, restart) = (files.clone(), a.keep, a.new_test.unwrap_or(false));
+        let v = blocking(move || {
+            rovibe_core::storepage::home_set(&c.api, c.universe, &f2, keep.as_deref(), restart)
+        })
+        .await?;
+        self.journal_cloud(
+            Some(gid),
+            "cloud.home_thumbnails_set",
+            serde_json::json!({ "files": files, "active": v.active(), "new_test": restart }),
+        );
+        to_text(&v)
+    }
+
+    #[tool(
+        description = "Find an operation in Roblox's Open Cloud (hundreds: shop, badges, texts, translations, \
+news, experiments, configs, analytics, server logs…). `query` lists the best ones with their level (read, change, \
+refused); `operation` gives one in full: parameters and body. Always read an operation in full before calling it."
+    )]
+    async fn cloud_api_find(
+        &self,
+        Parameters(a): Parameters<CloudApiFindArgs>,
+    ) -> Result<String, String> {
+        use rovibe_core::cloudapi;
+        let (_, paths) = self.cfg_paths()?;
+        let v = blocking(move || {
+            let ops = cloudapi::catalogue(&paths)?;
+            Ok(match (&a.operation, &a.query, &a.group) {
+                (Some(id), _, _) => cloudapi::details(cloudapi::get(&ops, id)?),
+                (None, None, None) => serde_json::json!({ "groups": cloudapi::groups(&ops) }),
+                (None, q, g) => {
+                    let q = q.as_deref().unwrap_or("");
+                    let limit = if q.is_empty() { 60 } else { 12 };
+                    serde_json::to_value(cloudapi::find(&ops, q, g.as_deref(), limit))?
+                }
+            })
+        })
+        .await?;
+        to_text(&v)
+    }
+
+    #[tool(
+        description = "Call an Open Cloud operation of level `read` on the game (cloud_api_find gives them). The \
+game's own ids are filled in; long queries are followed to their result."
+    )]
+    async fn cloud_api_read(
+        &self,
+        Parameters(a): Parameters<CloudApiArgs>,
+    ) -> Result<String, String> {
+        self.cloud_api(a, false).await
+    }
+
+    #[tool(
+        description = "Call an Open Cloud operation of level `change` on the game. The user is asked each time: tell \
+them in words what changes and for whom before you call it, and read the current value first so that it can be put \
+back. Never for publishing a place, spending Robux or players' saves: those are refused."
+    )]
+    async fn cloud_api_change(
+        &self,
+        Parameters(a): Parameters<CloudApiArgs>,
+    ) -> Result<String, String> {
+        self.cloud_api(a, true).await
     }
 
     #[tool(
