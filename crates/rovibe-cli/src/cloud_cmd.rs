@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use anyhow::Context;
 use clap::{Args, Subcommand};
 use rovibe_core::cloud::{self, Api, EventInput, Preview};
-use rovibe_core::{Ctx, drift, games, journal};
+use rovibe_core::{Ctx, cloudapi, cloudkey, drift, games, journal, storepage};
 use serde_json::json;
 
 use crate::print_json;
@@ -49,6 +49,20 @@ pub enum CloudCmd {
         #[arg(long, default_value_t = 60)]
         timeout: u64,
     },
+    /// The game's page on Roblox: texts, players, thumbnails, events, shop, badges, news, what to improve.
+    Info {
+        #[arg(long)]
+        game: String,
+    },
+    /// The `agent-cloud` key: the link that opens Roblox's form with the permissions ticked for your
+    /// games, and what the key you have still lacks.
+    Key,
+    /// The game's thumbnails on Roblox's Home page (2 to 5 active: Roblox tests them).
+    #[command(subcommand)]
+    Home(HomeCmd),
+    /// Any other Open Cloud operation: find it, read what it takes, call it.
+    #[command(subcommand)]
+    Api(ApiCmd),
     /// The game's events on Roblox.
     #[command(subcommand)]
     Events(EventsCmd),
@@ -89,6 +103,9 @@ pub struct EventFields {
     tagline: Option<String>,
     #[arg(long)]
     place: Option<i64>,
+    /// An image of the event (16:9 .png or .jpg file, or an image asset id); repeat for more.
+    #[arg(long = "image")]
+    images: Vec<String>,
 }
 
 impl EventFields {
@@ -103,6 +120,7 @@ impl EventFields {
             categories: self.categories,
             tagline: self.tagline,
             place_id: self.place,
+            images: None,
         }
     }
 }
@@ -136,6 +154,63 @@ pub enum EventsCmd {
         game: String,
         id: String,
     },
+}
+
+#[derive(Subcommand)]
+pub enum HomeCmd {
+    List {
+        #[arg(long)]
+        game: String,
+    },
+    /// Upload images and show them, with the ones active now or those of --keep.
+    Set {
+        #[arg(long)]
+        game: String,
+        files: Vec<PathBuf>,
+        /// Home page thumbnail ids to keep active (from `list`); default: those active now.
+        #[arg(long, value_delimiter = ',')]
+        keep: Option<Vec<String>>,
+        /// Start a new test, statistics from zero.
+        #[arg(long)]
+        new_test: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ApiCmd {
+    /// Search the operations, e.g. "create game pass"; nothing: the groups.
+    Find {
+        words: Vec<String>,
+        #[arg(long)]
+        group: Option<String>,
+    },
+    /// One operation in full: parameters, body, permissions.
+    Show { operation: String },
+    /// Call an operation on a game.
+    Call {
+        #[arg(long)]
+        game: String,
+        operation: String,
+        /// A parameter, name=value; repeat for more.
+        #[arg(long = "param", value_parser = pair)]
+        params: Vec<(String, String)>,
+        /// The JSON body.
+        #[arg(long)]
+        body: Option<String>,
+        /// A form's file, field=path; repeat for more.
+        #[arg(long = "file", value_parser = pair)]
+        files: Vec<(String, String)>,
+        /// Needed for an operation that changes the game.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+fn pair(s: &str) -> Result<(String, String), String> {
+    s.split_once('=')
+        .map(|(k, v)| (k.trim().to_string(), v.to_string()))
+        .filter(|(k, _)| !k.is_empty())
+        .ok_or_else(|| format!("write it name=value, not « {s} »"))
 }
 
 #[derive(Subcommand)]
@@ -298,9 +373,89 @@ fn accept(ctx: &Ctx, g: &games::Game, version: Option<i64>, json_out: bool) -> a
     Ok(())
 }
 
+/// The key's link and state.
+fn key(ctx: &Ctx, json_out: bool) -> anyhow::Result<()> {
+    let universes: Vec<i64> = games::list_active(&ctx.db, None)?
+        .iter()
+        .filter_map(|g| g.universe_id)
+        .collect();
+    let link = cloudkey::link(&universes);
+    let report = rovibe_core::secrets::get(&ctx.paths, cloud::KEY)?
+        .map(|(k, _)| cloudkey::check(&k))
+        .transpose()?;
+    if json_out {
+        return print_json(&json!({ "link": link, "needs": cloudkey::NEEDS, "key": report }));
+    }
+    match &report {
+        None => println!("no `{}` key yet", cloud::KEY),
+        Some(r) => {
+            println!(
+                "key « {} »: {}",
+                r.name,
+                if r.works() {
+                    "works"
+                } else if r.expired {
+                    "EXPIRED"
+                } else {
+                    "DISABLED"
+                }
+            );
+            for (scope, why) in &r.missing {
+                println!("  without {scope}: no {why}");
+            }
+        }
+    }
+    println!(
+        "\nCreate one with the permissions ticked (then `rovibe stats key set agent-cloud`):\n{link}"
+    );
+    Ok(())
+}
+
+fn api_docs(ctx: &Ctx, cmd: &ApiCmd, json_out: bool) -> anyhow::Result<()> {
+    let ops = cloudapi::catalogue(&ctx.paths)?;
+    match cmd {
+        ApiCmd::Find { words, group } if words.is_empty() && group.is_none() => {
+            let g = cloudapi::groups(&ops);
+            if json_out {
+                return print_json(&g);
+            }
+            for (name, n) in g {
+                println!("{n:>4}  {name}");
+            }
+        }
+        ApiCmd::Find { words, group } => {
+            let hits = cloudapi::find(&ops, &words.join(" "), group.as_deref(), 20);
+            if json_out {
+                return print_json(&hits);
+            }
+            for h in hits {
+                println!(
+                    "{:<8} {}",
+                    format!("{:?}", h.level).to_lowercase(),
+                    h.operation
+                );
+                if h.call != h.operation {
+                    println!("         {}", h.call);
+                }
+                println!("         {}", h.summary);
+            }
+        }
+        ApiCmd::Show { operation } => {
+            let v = cloudapi::details(cloudapi::get(&ops, operation)?);
+            println!("{}", serde_json::to_string_pretty(&v)?);
+        }
+        ApiCmd::Call { .. } => unreachable!(),
+    }
+    Ok(())
+}
+
 fn game_of(cmd: &CloudCmd) -> &str {
     match cmd {
-        CloudCmd::Luau { game, .. }
+        CloudCmd::Key | CloudCmd::Api(ApiCmd::Find { .. } | ApiCmd::Show { .. }) => "",
+        CloudCmd::Info { game }
+        | CloudCmd::Api(ApiCmd::Call { game, .. })
+        | CloudCmd::Home(HomeCmd::List { game } | HomeCmd::Set { game, .. })
+        | CloudCmd::Luau { game, .. }
         | CloudCmd::Icon { game, .. }
         | CloudCmd::Check { game }
         | CloudCmd::Merge { game }
@@ -319,6 +474,13 @@ fn game_of(cmd: &CloudCmd) -> &str {
 
 pub fn cloud_cmd(cmd: CloudCmd, json_out: bool) -> anyhow::Result<()> {
     let ctx = Ctx::open()?;
+    match &cmd {
+        CloudCmd::Key => return key(&ctx, json_out),
+        CloudCmd::Api(a @ (ApiCmd::Find { .. } | ApiCmd::Show { .. })) => {
+            return api_docs(&ctx, a, json_out);
+        }
+        _ => {}
+    }
     let g = games::get(&ctx.db, game_of(&cmd))?;
     match cmd {
         CloudCmd::Check { .. } => return check(&ctx, &g, json_out),
@@ -346,8 +508,71 @@ pub fn cloud_cmd(cmd: CloudCmd, json_out: bool) -> anyhow::Result<()> {
         }
     };
     match cmd {
-        CloudCmd::Check { .. } | CloudCmd::Merge { .. } | CloudCmd::Accept { .. } => {
+        CloudCmd::Check { .. }
+        | CloudCmd::Merge { .. }
+        | CloudCmd::Accept { .. }
+        | CloudCmd::Key
+        | CloudCmd::Api(ApiCmd::Find { .. } | ApiCmd::Show { .. }) => {
             unreachable!()
+        }
+        CloudCmd::Info { .. } => show(&storepage::overview(&api, universe, place)?),
+        CloudCmd::Home(HomeCmd::List { .. }) => show(&json!(storepage::home_list(&api, universe)?)),
+        CloudCmd::Home(HomeCmd::Set {
+            files,
+            keep,
+            new_test,
+            ..
+        }) => {
+            let h = storepage::home_set(&api, universe, &files, keep.as_deref(), new_test)?;
+            log(
+                "cloud.home_thumbnails_set",
+                json!({ "files": files, "active": h.active(), "new_test": new_test }),
+            )?;
+            show(&json!(h))
+        }
+        CloudCmd::Api(ApiCmd::Call {
+            operation,
+            params,
+            body,
+            files,
+            yes,
+            ..
+        }) => {
+            let ops = cloudapi::catalogue(&ctx.paths)?;
+            let op = cloudapi::get(&ops, &operation)?;
+            let change = cloudapi::level(op).0 == cloudapi::Level::Change;
+            // An agent's changes go through its tool, where the user is asked.
+            anyhow::ensure!(
+                !change || !crate::assets_cmd::actor().starts_with("agent:"),
+                "{} changes the game: agents call it with the cloud_api_change tool",
+                op.id
+            );
+            anyhow::ensure!(
+                !change || yes,
+                "{} changes the game on Roblox ({}): add --yes",
+                op.id,
+                op.summary
+            );
+            let input = cloudapi::Input {
+                params: params.into_iter().map(|(k, v)| (k, json!(v))).collect(),
+                body: body
+                    .map(|b| serde_json::from_str(&b).context("--body is not JSON"))
+                    .transpose()?,
+                files: files.into_iter().map(|(k, f)| (k, f.into())).collect(),
+            };
+            let target = cloudapi::Target { universe, place };
+            let owner = || cloud::owner(universe);
+            let v = cloudapi::call(&api, op, &target, &owner, &input, yes)?;
+            if change {
+                log(
+                    "cloud.api",
+                    json!({
+                        "operation": op.id, "call": format!("{} {}", op.method, op.path),
+                        "sent": { "params": input.params, "body": input.body, "files": input.files },
+                    }),
+                )?;
+            }
+            show(&v)
         }
         CloudCmd::Luau {
             file,
@@ -383,13 +608,24 @@ pub fn cloud_cmd(cmd: CloudCmd, json_out: bool) -> anyhow::Result<()> {
             show(&json!(cloud::events_list(&api, universe, all)?))
         }
         CloudCmd::Events(EventsCmd::Create { fields, .. }) => {
+            let images = fields.images.clone();
+            let mut input = fields.input();
+            cloud::event_ready(&input)?;
             let group = cloud::owner(universe)?.group();
-            let v = cloud::event_create(&api, universe, &fields.input(), group)?;
+            if !images.is_empty() {
+                input.images = cloud::event_images(&api, universe, Some(&images))?;
+            }
+            let v = cloud::event_create(&api, universe, &input, group)?;
             log("cloud.event_created", json!({ "event": v }))?;
             show(&v)
         }
         CloudCmd::Events(EventsCmd::Edit { id, fields, .. }) => {
-            let v = cloud::event_update(&api, &id, &fields.input())?;
+            let images = fields.images.clone();
+            let mut input = fields.input();
+            if !images.is_empty() {
+                input.images = cloud::event_images(&api, universe, Some(&images))?;
+            }
+            let v = cloud::event_update(&api, &id, &input)?;
             log("cloud.event_updated", json!({ "id": id, "event": v }))?;
             show(&v)
         }

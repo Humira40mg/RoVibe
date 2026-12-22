@@ -347,6 +347,32 @@ pub fn universe_info(universe_id: i64) -> anyhow::Result<Value> {
     Ok(v)
 }
 
+/// What anyone sees of a public experience: players now, visits, favourites, likes and dislikes.
+pub fn public_numbers(universe_id: i64) -> anyhow::Result<Value> {
+    let base = web_base("games");
+    let one = |path: &str| -> anyhow::Result<Value> {
+        let (status, v) = public_get(&format!("{base}{path}?universeIds={universe_id}"))?;
+        if status >= 400 {
+            bail!("Roblox answered HTTP {status}");
+        }
+        Ok(v["data"][0].clone())
+    };
+    let g = one("/v1/games")?;
+    if g.is_null() {
+        bail!("not public: Roblox shows no numbers");
+    }
+    let votes = one("/v1/games/votes").unwrap_or(Value::Null);
+    let (up, down) = (votes["upVotes"].as_i64(), votes["downVotes"].as_i64());
+    Ok(serde_json::json!({
+        "playing": g["playing"], "visits": g["visits"], "favorites": g["favoritedCount"],
+        "genre": g["genre_l1"], "max_players": g["maxPlayers"], "likes": up, "dislikes": down,
+        "liked_percent": match (up, down) {
+            (Some(u), Some(d)) if u + d > 0 => Some(100 * u / (u + d)),
+            _ => None,
+        },
+    }))
+}
+
 /// Place and universe ids from what the user pasted: a game page link, a Creator Hub link (an
 /// experience or one of its places), a place id or a universe (experience) id. What the text does not
 /// hold is looked up on Roblox.

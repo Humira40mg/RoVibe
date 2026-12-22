@@ -640,9 +640,17 @@ pub const RIGHTS: [(&str, &[&str]); 4] = [
             "cloud_thumbnail_add",
             "cloud_thumbnails_set",
             "cloud_icon_set",
+            "cloud_overview",
+            "cloud_home_thumbnails",
+            "cloud_home_thumbnails_set",
+            "cloud_api_read",
         ],
     ),
 ];
+
+/// Tools a right opens but that ask the user every time, right or not: [`crate::cloudapi`] can change
+/// prices, texts or running servers with one call.
+pub const ALWAYS_ASKED: [(&str, &str); 1] = [("cloud", "cloud_api_change")];
 
 /// Rights refused (not just asked for) to an employee who does not have them.
 pub const GUARDED_RIGHTS: [&str; 2] = ["publish", "cloud"];
@@ -693,6 +701,12 @@ impl Profile {
                 allow.extend(rules);
             } else if GUARDED_RIGHTS.contains(&name) {
                 deny.extend(rules);
+                deny.extend(
+                    ALWAYS_ASKED
+                        .iter()
+                        .filter(|(right, _)| *right == name)
+                        .map(|(_, t)| format!("mcp__rovibe__{t}")),
+                );
             }
         }
         (allow, deny)

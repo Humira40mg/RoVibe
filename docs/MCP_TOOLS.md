@@ -438,20 +438,27 @@ outside RoVibe, what they add or change, Studio sessions on the cloud place): `b
 
 ## Cloud actions (optional `agent-cloud` key)
 
-None of these is pre-allowed: Claude Code asks the user before each call. An employee needs the `cloud` right
-([MEMORY.md](MEMORY.md#employees)): without it these tools are refused. `game?` defaults to the agent's game. See
+An employee needs the `cloud` right ([MEMORY.md](MEMORY.md#employees)): without it these tools are refused, except
+`cloud_api_find`, which only searches Roblox's documentation. With it they run without a question,
+except `cloud_api_change`, asked every time. `game?` defaults to the agent's game. See
 [CLOUD.md](CLOUD.md) for the key and Roblox's limits.
 
 | Tool | Arguments | Does |
 |---|---|---|
+| `cloud_overview` | | The game's page in one answer: `game` (texts, devices, links), `audience`, `page_thumbnails`, `home_thumbnails`, `events`, `passes`, `products`, `badges`, `news`, `to_improve`, and `not_read` (what the key may not read) |
 | `cloud_luau_run` | `script`, `place_version?`, `timeout_seconds?` (1–300, default 60) | Runs Luau on the place in a headless server; returns `state`, `results`, `error`, `logs` |
 | `cloud_events_list` | `include_past?` | The game's events (id, title, times, visibility, categories) |
-| `cloud_event_save` | `event_id?`, `title`, `subtitle`, `description`, `start_time`, `end_time`, `visibility`, `categories`, `tagline`, `place_id` | Creates an event (private by default) or changes the given fields of one |
+| `cloud_event_save` | `event_id?`, `title`, `subtitle`, `description`, `start_time`, `end_time`, `visibility`, `categories`, `tagline`, `place_id`, `images` | Creates an event (private by default) or changes the given fields of one |
 | `cloud_event_delete` | `event_id` | Deletes an event |
 | `cloud_thumbnails_list` | | The game page's thumbnails, in order |
 | `cloud_thumbnail_add` | `file`, `alt_text?`, `position?` | Uploads an image and adds it to the thumbnails |
 | `cloud_thumbnails_set` | `assets` | Keeps only these images, in this order |
 | `cloud_icon_set` | `file?` or `asset?` | Sets the game icon |
+| `cloud_home_thumbnails` | | Thumbnails of Roblox's Home page: ids, images, which are active, moderation, the running test |
+| `cloud_home_thumbnails_set` | `files?`, `keep?`, `new_test?` | Uploads images and shows them on the Home page with those kept (5 at most) |
+| `cloud_api_find` | `query?`, `group?`, `operation?` | Finds an operation of Open Cloud, or gives one in full (parameters, body, level) |
+| `cloud_api_read` | `operation`, `params?`, `body?` | Calls a `read` operation on the game |
+| `cloud_api_change` | `operation`, `params?`, `body?`, `files?` | Calls a `change` operation; asked each time |
 
 ## Blender (RoVibe's headless Blender)
 
