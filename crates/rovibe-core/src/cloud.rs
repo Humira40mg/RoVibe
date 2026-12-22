@@ -1,7 +1,7 @@
 //! Open Cloud actions agents may ask for with the optional `agent-cloud` key: run Luau in the cloud on a place
 //! (tests), the experience's game events, and its icon and detail-page thumbnails. Every call here changes or
-//! reads the experience on Roblox, so none of the matching MCP tools is pre-allowed: Claude Code asks the user
-//! before each one. Nothing here publishes a place (plan §8).
+//! reads the experience on Roblox, so the matching MCP tools need the `cloud` right, or the user's yes each time.
+//! Nothing here publishes a place (plan §8). The rest of Open Cloud is in [`crate::cloudapi`].
 //!
 //! Endpoints (create.roblox.com/docs/cloud):
 //! - Luau Execution: `POST /cloud/v2/universes/{u}/places/{p}[/versions/{v}]/luau-execution-session-tasks`,
@@ -24,18 +24,14 @@ use crate::games::Game;
 /// The key name in [`crate::secrets`].
 pub const KEY: &str = "agent-cloud";
 
-/// What the key needs, for messages.
-pub const PERMISSIONS: &str = "universe.place.luau-execution-session:write (Luau tests), universe.event:read and \
-    universe.event:write (game events), asset:read and asset:write (icon and thumbnails)";
-
 /// The `agent-cloud` key, or how to get one.
 pub fn key(paths: &Paths) -> anyhow::Result<String> {
     match crate::secrets::get(paths, KEY)? {
         Some((k, _)) => Ok(k),
         None => bail!(
-            "no `{KEY}` key: the user creates one on create.roblox.com › Open Cloud › API Keys, from their own \
-             account, for this experience, with {PERMISSIONS}; then adds it in RoVibe (menu › API keys…) or with \
-             `rovibe stats key set {KEY}`"
+            "no `{KEY}` key: the user makes one from RoVibe's window (menu › API keys… › Cloud actions for agents › \
+             Create on Roblox: the permissions are ticked for them) and pastes it there, or uses \
+             `rovibe cloud key` then `rovibe stats key set {KEY}`"
         ),
     }
 }
@@ -74,25 +70,61 @@ fn boundary() -> String {
     format!("rovibe-{:016x}", h.finish())
 }
 
-/// A multipart body: a JSON `request` part and, optionally, a file part.
-fn multipart(request: &Value, file: Option<(&str, &str, &[u8])>) -> (String, Vec<u8>) {
+/// A file sent in a form.
+pub struct FilePart {
+    pub field: String,
+    pub name: String,
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+/// What a request carries.
+pub enum Body {
+    Json(Value),
+    /// Fields (objects and lists as JSON parts, the rest as text), then files.
+    Form(serde_json::Map<String, Value>, Vec<FilePart>),
+}
+
+/// A multipart body and its content type.
+fn multipart(fields: &serde_json::Map<String, Value>, files: &[FilePart]) -> (String, Vec<u8>) {
     let b = boundary();
-    let mut out = format!(
-        "--{b}\r\nContent-Disposition: form-data; name=\"request\"\r\nContent-Type: application/json\r\n\r\n{request}\r\n"
-    )
-    .into_bytes();
-    if let Some((name, mime, bytes)) = file {
+    let mut out: Vec<u8> = vec![];
+    for (k, v) in fields {
+        let (kind, text) = match v {
+            Value::Null => continue,
+            Value::String(s) => ("", s.clone()),
+            Value::Object(_) | Value::Array(_) => {
+                ("Content-Type: application/json\r\n", v.to_string())
+            }
+            _ => ("", v.to_string()),
+        };
         out.extend_from_slice(
             format!(
-                "--{b}\r\nContent-Disposition: form-data; name=\"fileContent\"; filename=\"{name}\"\r\nContent-Type: {mime}\r\n\r\n"
+                "--{b}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n{kind}\r\n{text}\r\n"
             )
             .as_bytes(),
         );
-        out.extend_from_slice(bytes);
+    }
+    for f in files {
+        out.extend_from_slice(
+            format!(
+                "--{b}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: {}\r\n\r\n",
+                f.field, f.name, f.mime
+            )
+            .as_bytes(),
+        );
+        out.extend_from_slice(&f.bytes);
         out.extend_from_slice(b"\r\n");
     }
     out.extend_from_slice(format!("--{b}--\r\n").as_bytes());
     (format!("multipart/form-data; boundary={b}"), out)
+}
+
+/// The Assets API's form: a JSON `request`, and a file for an upload.
+fn asset_form(request: Value, file: Option<FilePart>) -> Body {
+    let mut m = serde_json::Map::new();
+    m.insert("request".into(), request);
+    Body::Form(m, file.into_iter().collect())
 }
 
 impl Api {
@@ -107,35 +139,63 @@ impl Api {
             agent: ureq::Agent::config_builder()
                 .http_status_as_error(false)
                 .timeout_global(Some(Duration::from_secs(120)))
+                // A redirect would carry the key to another address.
+                .max_redirects(0)
+                .max_redirects_will_error(false)
                 .user_agent(concat!("rovibe/", env!("CARGO_PKG_VERSION")))
                 .build()
                 .into(),
         }
     }
 
-    /// One request; `needs` names the permission, for a refused key.
+    /// One request on apis.roblox.com; `needs` names the permission, for a refused key.
     fn send(
         &self,
         method: &str,
         path: &str,
-        body: Option<(&str, Vec<u8>)>,
+        body: Option<Body>,
         needs: &str,
     ) -> anyhow::Result<Value> {
-        let url = format!("{}{path}", self.base);
+        self.request(method, None, path, body, needs)
+    }
+
+    /// One request, on another Roblox host when `host` is given.
+    pub(crate) fn request(
+        &self,
+        method: &str,
+        host: Option<&str>,
+        path: &str,
+        body: Option<Body>,
+        needs: &str,
+    ) -> anyhow::Result<Value> {
+        let base = match host {
+            Some(h) if self.base == "https://apis.roblox.com" => format!("https://{h}"),
+            _ => self.base.clone(),
+        };
+        let url = format!("{base}{path}");
+        let key = &self.key;
+        let body = body.map(|b| match b {
+            Body::Json(v) => ("application/json".to_string(), v.to_string().into_bytes()),
+            Body::Form(fields, files) => multipart(&fields, &files),
+        });
         let r = match (method, body) {
-            ("GET", _) => self.agent.get(&url).header("x-api-key", &self.key).call(),
-            ("DELETE", _) => self
+            ("GET", _) => self.agent.get(&url).header("x-api-key", key).call(),
+            ("DELETE", None) => self.agent.delete(&url).header("x-api-key", key).call(),
+            ("DELETE", Some((ct, b))) => self
                 .agent
                 .delete(&url)
-                .header("x-api-key", &self.key)
-                .call(),
+                .header("x-api-key", key)
+                .header("Content-Type", ct)
+                .force_send_body()
+                .send(&b[..]),
             (m, Some((ct, b))) => {
                 let req = match m {
                     "POST" => self.agent.post(&url),
                     "PATCH" => self.agent.patch(&url),
+                    "PUT" => self.agent.put(&url),
                     _ => bail!("unsupported method {m}"),
                 };
-                req.header("x-api-key", &self.key)
+                req.header("x-api-key", key)
                     .header("Content-Type", ct)
                     .send(&b[..])
             }
@@ -145,7 +205,7 @@ impl Api {
         let status = r.status().as_u16();
         let text = r.body_mut().read_to_string().unwrap_or_default();
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        if status >= 400 {
+        if status >= 300 {
             let msg = v["message"]
                 .as_str()
                 .or_else(|| v["error"]["message"].as_str())
@@ -155,7 +215,7 @@ impl Api {
             match status {
                 401 | 403 => bail!(
                     "Roblox refused the {KEY} key ({status}): {msg}. This needs {needs} on a key created from the \
-                     user's own account for this experience"
+                     user's own account for this experience (`rovibe cloud key` lists what the key lacks)"
                 ),
                 429 => bail!("Roblox rate limit (429): {msg}. Wait a minute before trying again"),
                 _ => bail!("HTTP {status}: {msg}"),
@@ -165,12 +225,7 @@ impl Api {
     }
 
     fn json(&self, method: &str, path: &str, body: &Value, needs: &str) -> anyhow::Result<Value> {
-        self.send(
-            method,
-            path,
-            Some(("application/json", body.to_string().into_bytes())),
-            needs,
-        )
+        self.send(method, path, Some(Body::Json(body.clone())), needs)
     }
 }
 
@@ -311,6 +366,8 @@ pub struct EventInput {
     pub tagline: Option<String>,
     /// Place players join (default: the experience's root place).
     pub place_id: Option<i64>,
+    /// Images shown on the event (image asset ids, the first one first).
+    pub images: Option<Vec<i64>>,
 }
 
 fn event_body(e: &EventInput) -> anyhow::Result<Value> {
@@ -328,8 +385,8 @@ fn event_body(e: &EventInput) -> anyhow::Result<Value> {
     put("tagline", &e.tagline);
     if let Some(v) = &e.visibility {
         let v = match v.to_ascii_lowercase().as_str() {
-            "public" => "Public",
-            "private" => "Private",
+            "public" => "public",
+            "private" => "private",
             other => bail!("visibility must be public or private, not {other}"),
         };
         b.insert("visibility".into(), json!(v));
@@ -353,6 +410,14 @@ fn event_body(e: &EventInput) -> anyhow::Result<Value> {
     if let Some(p) = e.place_id {
         b.insert("placeId".into(), json!(p));
     }
+    if let Some(l) = &e.images {
+        let l: Vec<Value> = l
+            .iter()
+            .enumerate()
+            .map(|(i, id)| json!({ "mediaId": id, "rank": i + 1 }))
+            .collect();
+        b.insert("thumbnails".into(), Value::Array(l));
+    }
     Ok(Value::Object(b))
 }
 
@@ -363,6 +428,7 @@ fn event_short(e: &Value) -> Value {
         "startTime": e["startTime"], "endTime": e["endTime"], "visibility": e["visibility"],
         "categories": e["categories"].as_array().map(|c| c.iter().map(|x| x["category"].clone()).collect::<Vec<_>>()),
         "placeId": e["placeId"], "tagline": e["tagline"],
+        "images": e["thumbnails"].as_array().map(|c| c.iter().map(|x| x["mediaId"].clone()).collect::<Vec<_>>()),
     })
 }
 
@@ -408,14 +474,8 @@ pub(crate) fn urlencode(s: &str) -> String {
         .collect()
 }
 
-/// Creates a game event (private unless `visibility` says public). `group`: the group that hosts it, for a
-/// group-owned experience.
-pub fn event_create(
-    api: &Api,
-    universe: i64,
-    e: &EventInput,
-    group: Option<i64>,
-) -> anyhow::Result<Value> {
+/// Whether a new event has all it needs.
+pub fn event_ready(e: &EventInput) -> anyhow::Result<()> {
     for (name, v) in [
         ("title", &e.title),
         ("subtitle", &e.subtitle),
@@ -426,6 +486,42 @@ pub fn event_create(
             bail!("a new event needs {name}");
         }
     }
+    event_body(e).map(|_| ())
+}
+
+/// The image asset ids of an event's images: files are uploaded, ids taken as they are.
+pub fn event_images(
+    api: &Api,
+    universe: i64,
+    images: Option<&[String]>,
+) -> anyhow::Result<Option<Vec<i64>>> {
+    let Some(images) = images else {
+        return Ok(None);
+    };
+    let mut out = vec![];
+    for i in images {
+        out.push(match asset_path(i) {
+            Ok(p) => p.trim_start_matches("assets/").parse()?,
+            Err(_) => image_upload(
+                api,
+                &crate::util::expand_tilde(i),
+                "event image",
+                owner(universe)?,
+            )?,
+        });
+    }
+    Ok(Some(out))
+}
+
+/// Creates a game event (private unless `visibility` says public). `group`: the group that hosts it, for a
+/// group-owned experience.
+pub fn event_create(
+    api: &Api,
+    universe: i64,
+    e: &EventInput,
+    group: Option<i64>,
+) -> anyhow::Result<Value> {
+    event_ready(e)?;
     let mut body = event_body(&EventInput {
         visibility: Some(e.visibility.clone().unwrap_or_else(|| "private".into())),
         ..e.clone()
@@ -452,7 +548,7 @@ pub fn event_update(api: &Api, id: &str, e: &EventInput) -> anyhow::Result<Value
     let v = api.send(
         "PATCH",
         &format!("/virtual-events/v3/game-events/{}", urlencode(id)),
-        Some(("application/json-patch+json", body.to_string().into_bytes())),
+        Some(Body::Json(body)),
         EVENTS_WRITE,
     )?;
     Ok(event_short(&v))
@@ -508,11 +604,10 @@ pub fn previews_get(api: &Api, place: i64) -> anyhow::Result<Vec<Preview>> {
 }
 
 fn patch_place(api: &Api, place: i64, mask: &str, request: Value) -> anyhow::Result<Value> {
-    let (ct, body) = multipart(&request, None);
     let v = api.send(
         "PATCH",
         &format!("/assets/v1/assets/{place}?updateMask={mask}"),
-        Some((&ct, body)),
+        Some(asset_form(request, None)),
         ASSET_WRITE,
     )?;
     wait_operation(api, v)
@@ -591,19 +686,12 @@ fn wait_operation(api: &Api, mut v: Value) -> anyhow::Result<Value> {
 
 /// Uploads a PNG or JPEG as an Open Use image owned by `owner`; returns its asset id.
 pub fn image_upload(api: &Api, file: &Path, name: &str, owner: Owner) -> anyhow::Result<i64> {
-    let bytes = std::fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
-    let ext = file
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let mime = match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "bmp" => "image/bmp",
-        "tga" => "image/tga",
-        _ => bail!("{}: use a .png or .jpg image", file.display()),
-    };
+    let part = crate::cloudapi::file_part("fileContent", file)?;
+    anyhow::ensure!(
+        part.mime.starts_with("image/"),
+        "{}: use a .png or .jpg image",
+        file.display()
+    );
     let creator = match owner {
         Owner::User(id) => json!({ "userId": id.to_string() }),
         Owner::Group(id) => json!({ "groupId": id.to_string() }),
@@ -614,12 +702,12 @@ pub fn image_upload(api: &Api, file: &Path, name: &str, owner: Owner) -> anyhow:
         "description": "Uploaded from RoVibe",
         "creationContext": { "creator": creator, "assetPrivacy": "OpenUse" },
     });
-    let fname = file
-        .file_name()
-        .map(|f| f.to_string_lossy().replace('"', ""))
-        .unwrap_or_else(|| format!("image.{ext}"));
-    let (ct, body) = multipart(&request, Some((&fname, mime, &bytes)));
-    let v = api.send("POST", "/assets/v1/assets", Some((&ct, body)), ASSET_WRITE)?;
+    let v = api.send(
+        "POST",
+        "/assets/v1/assets",
+        Some(asset_form(request, Some(part))),
+        ASSET_WRITE,
+    )?;
     let v = wait_operation(api, v)?;
     let id = &v["response"]["assetId"];
     id.as_i64()
@@ -654,7 +742,7 @@ pub fn thumbnail_add(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -667,7 +755,7 @@ mod tests {
         };
         assert_eq!(
             event_body(&e).unwrap(),
-            json!({ "title": "Winter", "visibility": "Public", "categories": [
+            json!({ "title": "Winter", "visibility": "public", "categories": [
                 { "category": "newSeason", "rank": 1 }, { "category": "festival", "rank": 2 } ] })
         );
         assert!(
@@ -694,10 +782,10 @@ mod tests {
         assert!(asset_path("x1").is_err());
     }
 
-    type Seen = std::sync::Arc<std::sync::Mutex<Vec<(String, String, String)>>>;
+    pub(crate) type Seen = std::sync::Arc<std::sync::Mutex<Vec<(String, String, String)>>>;
 
     /// A fake apis.roblox.com: answers `routes` (method, path prefix → body) and records each request.
-    fn fake(routes: Vec<(&'static str, &'static str, &'static str)>) -> (String, Seen) {
+    pub(crate) fn fake(routes: Vec<(&'static str, &'static str, &'static str)>) -> (String, Seen) {
         use std::io::{BufRead, BufReader, Read, Write};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
@@ -871,7 +959,7 @@ mod tests {
         let created: Value = serde_json::from_str(&body_of("POST", "/virtual-events/")).unwrap();
         assert_eq!(
             (created["visibility"].as_str(), created["groupId"].as_i64()),
-            (Some("Private"), Some(42))
+            (Some("private"), Some(42))
         );
         let up = body_of("POST", "/assets/v1/assets");
         assert!(

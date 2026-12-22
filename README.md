@@ -93,8 +93,9 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 - a shared headless Blender: agents model and render in their own scene and see the images, a Blender page in the
   window shows every render and turns around library models ("View in 3D" on the Assets page); it starts with the
   window and stops when idle ([`docs/BLENDER.md`](docs/BLENDER.md));
-- cloud actions (optional `agent-cloud` key): agents run Luau tests on the place in the cloud and manage game events,
-  the icon and page thumbnails, each call approved by you ([`docs/CLOUD.md`](docs/CLOUD.md));
+- the game's page on Roblox (optional `agent-cloud` key, created with one button): agents read it in one call, change
+  thumbnails, events, texts, passes and more through Open Cloud, and run Luau tests in the cloud
+  ([`docs/CLOUD.md`](docs/CLOUD.md));
 - publishing: agents upload *saved* versions only (`rovibe publish-saved`, MCP `publish_saved`); publishing to
   players is a confirmed action in the window, with the same key ([`docs/PUBLISH.md`](docs/PUBLISH.md));
 - MCP Control: the gateway's servers, their state, tools and logs, stop and free VRAM, and adding a server from a

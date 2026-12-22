@@ -1,25 +1,61 @@
 # Cloud actions for agents (`agent-cloud` key)
 
-With an optional `agent-cloud` key, agents can act on your experience on Roblox through Open Cloud:
+With an optional `agent-cloud` key, agents can see and change your games on Roblox through Open Cloud:
 
 | What | MCP tool | CLI | Permission on the key |
 |---|---|---|---|
-| Run Luau on the place in a headless server (tests) | `cloud_luau_run` | `rovibe cloud luau` | `universe.place.luau-execution-session:write` |
-| List, create, change, delete game events | `cloud_events_list`, `cloud_event_save`, `cloud_event_delete` | `rovibe cloud events …` | `universe.event:read`, `universe.event:write` |
+| The whole page in one answer: texts, players, thumbnails, events, shop, badges, news, what to improve | `cloud_overview` | `rovibe cloud info` | the read permissions below; a part the key may not read is listed in `not_read` |
+| Game events, with their images | `cloud_events_list`, `cloud_event_save`, `cloud_event_delete` | `rovibe cloud events …` | `universe.event:read`, `universe.event:write` (images: `asset:write`) |
 | Game page thumbnails: list, upload and add, reorder or remove | `cloud_thumbnails_list`, `cloud_thumbnail_add`, `cloud_thumbnails_set` | `rovibe cloud thumbnails …` | `asset:read`, `asset:write` |
+| Home page thumbnails, which Roblox tests against each other | `cloud_home_thumbnails`, `cloud_home_thumbnails_set` | `rovibe cloud home …` | `universe.thumbnail:read`, `universe.thumbnail:write` |
 | Game icon | `cloud_icon_set` | `rovibe cloud icon` | `asset:write` |
+| Any other operation: name and description, translations, passes, products, badges, news, configs, A/B tests, analytics, server logs, restarts… | `cloud_api_find`, `cloud_api_read`, `cloud_api_change` | `rovibe cloud api find`, `show`, `call` | said by each operation |
+| Run Luau on the place in a headless server (tests) | `cloud_luau_run` | `rovibe cloud luau` | `universe.place.luau-execution-session:write` |
 
-None of these tools is pre-allowed in agent settings: Claude Code asks you before each call, so you see the event
-text, the image or the script first. Every change is written to the journal (`cloud.*`) under the agent's name.
-Nothing here publishes a place.
+An employee needs the `cloud` right for these tools. With it they run without a question from Claude Code, except
+`cloud_api_change`, asked every time; an agent that is not an employee is asked for each. Every change is written to the journal (`cloud.*`) under the agent's name. Nothing here publishes
+a place. The `roblox-cloud` book teaches agents to look first, show you the image or the text, and keep the old value.
+
+None of this has been checked against the real Roblox yet: requests follow Roblox's published description of its API
+and are tested on a fake server.
 
 ## The key
 
-Create it on create.roblox.com › Creator Dashboard › Open Cloud › API Keys, from **your own account** (also for group
-games), restricted to the experiences agents may touch, with the permissions above (leave out what you do not want
-agents to do: a call without its permission fails with Roblox's 403 and says which permission is missing). Add it in
-the window (menu › API keys… › Cloud actions for agents) or with `rovibe stats key set agent-cloud`. Like the other
-keys it lives in the desktop keyring (or a `0600` file), never in the config, the database or the logs.
+In the window: menu › *API keys…* › *Cloud actions for agents* › **Create on Roblox**. It opens Roblox's form with the
+permissions ticked for the games RoVibe knows (`rovibe cloud key` prints the same link). Give the key a name, save it,
+copy it and paste it in the dialog, or use `rovibe stats key set agent-cloud`. Create it from **your own account** (also
+for group games). The dialog and `rovibe cloud key` then ask Roblox what the key can do and say what it lacks.
+
+- Untick what you do not want agents to do: a call without its permission fails and names the missing one.
+- `legacy-universe:manage` (translations of the page) is a broad permission on Roblox's side. RoVibe uses it for the
+  operations listed as `change` only; untick it if you do not translate.
+- Creating badges needs `legacy-universe.badge` *manage and spend Robux*, left out of the link: add it yourself if you
+  want agents to create the free ones.
+- Bans, messages to players and group announcements are left out too.
+- Roblox expires a key nobody used for 60 days.
+
+Like the other keys it lives in the desktop keyring (or a `0600` file), never in the config, the database or the logs.
+
+## Any operation of Open Cloud
+
+RoVibe reads Roblox's own description of Open Cloud (the `openapi.json` of its documentation, fetched once a week, kept
+in `~/.local/share/rovibe/roblox/open-cloud.json`), so new operations appear without a new RoVibe. Each has a level:
+
+- **read**: agents with the `cloud` right call it freely (`cloud_api_read`).
+- **change**: `cloud_api_change`, asked each time; on the command line, `--yes`.
+- **refused**: publishing, replacing or restoring a place, opening, closing or creating a game, players' saves (data
+  stores and memory stores) and Luau execution (it has its own tool), secrets, money and account settings, ads, and every
+  kind of permission RoVibe does not know. A call with a cost above 0 Robux is refused too, and so is one that names
+  another game.
+
+```sh
+rovibe cloud api find create badge
+rovibe cloud api show Cloud_UpdatePlace
+rovibe cloud api call Cloud_UpdatePlace --game boat-race --param updateMask=description \
+  --body '{"description": "Sail, trade, sink your friends."}' --yes
+```
+
+The game's own ids are filled in. Long analytics queries are followed to their result.
 
 ## Luau tests in the cloud
 
@@ -34,7 +70,7 @@ tasks per minute per key owner. Calls the script makes to DataStores and other c
 
 `cloud_event_save` creates an event when no `event_id` is given (title, subtitle, start and end times in RFC 3339 are
 required; it is **private** unless `visibility` is `public`) and changes the given fields of an existing one
-otherwise. Categories are Roblox's (`newSeason`, `festival`, `quest`…). For a group-owned experience, the group hosts
+otherwise. `images` takes 16:9 files, uploaded first, or image ids. Categories are Roblox's (`newSeason`, `festival`, `quest`…). For a group-owned experience, the group hosts
 the event (RoVibe looks up the owner on Roblox's public developer API). Endpoints:
 `/virtual-events/v3/universes/{u}/game-events` and `/virtual-events/v3/game-events/{id}`.
 
@@ -42,4 +78,8 @@ the event (RoVibe looks up the owner on Roblox's public developer API). Endpoint
 
 Images are uploaded with the Assets API as Open Use images owned by the experience's owner (user or group), then set
 with `PATCH /assets/v1/assets/{placeId}?updateMask=previews` (the full ordered list) or `updateMask=icon`. Players see
-the change at once. Homepage thumbnails (the personalization API) are not covered yet.
+the change at once.
+
+Home page thumbnails are another list (Roblox's thumbnail personalization): 1 to 5 active images, 16:9, 1920×1080 and
+3 MB at most. With 2 or more, Roblox tests them and shows each player the one that makes them play. New images join the
+active ones unless `keep` says which stay; `new_test` starts the numbers from zero.

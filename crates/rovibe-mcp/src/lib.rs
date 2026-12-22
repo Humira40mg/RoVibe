@@ -63,8 +63,10 @@ world lacks. You can never publish to players: tell the user it is ready and the
 any 3D model of the asset library; blender_show puts images you made, such as VFX textures, on the same page). You cannot see a 3D file by reading it: to look at a model, view it through \
 RoVibe's Blender (the user sees the same renders on RoVibe's Blender page), instead of guessing from names or numbers. When the user \
 added an `agent-cloud` key, cloud_luau_run tests server code \
-on the real place in the cloud, cloud_event_* manage the game's events and cloud_thumbnail*/cloud_icon_set its \
-page images; each such call is approved by the user.";
+on the real place in the cloud, cloud_overview shows the game's Roblox page (texts, thumbnails, events, shop, \
+badges), cloud_event_*, cloud_thumbnail*, cloud_home_thumbnails* and cloud_icon_set change its events and images, and \
+cloud_api_find then cloud_api_read/cloud_api_change reach the rest of Open Cloud (texts, passes, products, \
+translations, news, experiments, server logs…): read the roblox-cloud skill first.";
 
 #[derive(Clone)]
 pub struct RovibeServer {
@@ -502,6 +504,8 @@ pub struct CloudEventArgs {
     pub tagline: Option<String>,
     /// Place players join (default: the experience's root place).
     pub place_id: Option<i64>,
+    /// Images of the event, first one first: absolute paths of .png or .jpg files (16:9), or image asset ids.
+    pub images: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -539,6 +543,42 @@ pub struct CloudIconArgs {
     pub file: Option<String>,
     /// Or an image asset id already on Roblox.
     pub asset: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CloudHomeArgs {
+    /// Game slug; defaults to the game you were started for.
+    pub game: Option<String>,
+    /// Images to upload and show: absolute paths, 16:9, 1920x1080 at most, under 3 MB.
+    pub files: Option<Vec<String>>,
+    /// Home page thumbnail ids to keep active (from cloud_home_thumbnails); default: those active now.
+    pub keep: Option<Vec<String>>,
+    /// Start a new test, statistics from zero (default: the running test goes on).
+    pub new_test: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CloudApiFindArgs {
+    /// What you want to do, in English: "create game pass", "translate description", "server logs".
+    pub query: Option<String>,
+    /// Only this group (leave everything out to list the groups).
+    pub group: Option<String>,
+    /// The full description of one operation: its id, or "METHOD /path".
+    pub operation: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CloudApiArgs {
+    /// Game slug; defaults to the game you were started for.
+    pub game: Option<String>,
+    /// Operation id from cloud_api_find.
+    pub operation: String,
+    /// Path and query parameters by name. The game's own ids are filled in.
+    pub params: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+    /// The body, as cloud_api_find describes it.
+    pub body: Option<serde_json::Value>,
+    /// File fields of a form: field name to absolute path (pictures, sounds, videos, models).
+    pub files: Option<std::collections::BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -840,6 +880,8 @@ fn event_input(a: &CloudEventArgs) -> rovibe_core::cloud::EventInput {
         categories: a.categories.clone(),
         tagline: a.tagline.clone(),
         place_id: a.place_id,
+        // Files among them are uploaded first (`event_images`).
+        images: None,
     }
 }
 
@@ -918,6 +960,47 @@ impl RovibeServer {
             universe,
             place,
         })
+    }
+
+    async fn cloud_api(&self, a: CloudApiArgs, change: bool) -> Result<String, String> {
+        use rovibe_core::cloudapi;
+        let c = self.cloud(a.game)?;
+        let (_, paths) = self.cfg_paths()?;
+        let input = cloudapi::Input {
+            params: a.params.unwrap_or_default().into_iter().collect(),
+            body: a.body,
+            files: a
+                .files
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(k, f)| (k, rovibe_core::util::expand_tilde(&f)))
+                .collect(),
+        };
+        let gid = c.game.id;
+        let sent =
+            serde_json::json!({ "params": input.params, "body": input.body, "files": input.files });
+        let (op, v) = blocking(move || {
+            let ops = cloudapi::catalogue(&paths)?;
+            let op = cloudapi::get(&ops, &a.operation)?;
+            let target = cloudapi::Target {
+                universe: c.universe,
+                place: c.place,
+            };
+            let owner = || rovibe_core::cloud::owner(c.universe);
+            let v = cloudapi::call(&c.api, op, &target, &owner, &input, change)?;
+            Ok((op.clone(), v))
+        })
+        .await?;
+        if cloudapi::level(&op).0 == cloudapi::Level::Change {
+            self.journal_cloud(
+                Some(gid),
+                "cloud.api",
+                serde_json::json!({
+                    "operation": op.id, "call": format!("{} {}", op.method, op.path), "sent": sent,
+                }),
+            );
+        }
+        Ok(cloudapi::answer_text(&v))
     }
 
     /// Writes an Open Cloud change to the journal.
@@ -2461,12 +2544,17 @@ the user approves each call."
         &self,
         Parameters(a): Parameters<CloudEventArgs>,
     ) -> Result<String, String> {
-        let input = event_input(&a);
+        let mut input = event_input(&a);
+        let images = a.images.clone();
         if let Some(id) = a.event_id.clone() {
             let c = self.cloud(a.game)?;
-            let (api, gid) = (c.api, c.game.id);
+            let (api, u, gid) = (c.api, c.universe, c.game.id);
             let id2 = id.clone();
-            let v = blocking(move || rovibe_core::cloud::event_update(&api, &id2, &input)).await?;
+            let v = blocking(move || {
+                input.images = rovibe_core::cloud::event_images(&api, u, images.as_deref())?;
+                rovibe_core::cloud::event_update(&api, &id2, &input)
+            })
+            .await?;
             self.journal_cloud(
                 Some(gid),
                 "cloud.event_updated",
@@ -2477,7 +2565,10 @@ the user approves each call."
         let c = self.cloud(a.game)?;
         let (api, u, gid) = (c.api, c.universe, c.game.id);
         let v = blocking(move || {
+            // Its fields first: an event that cannot be made uploads nothing.
+            rovibe_core::cloud::event_ready(&input)?;
             let group = rovibe_core::cloud::owner(u)?.group();
+            input.images = rovibe_core::cloud::event_images(&api, u, images.as_deref())?;
             rovibe_core::cloud::event_create(&api, u, &input, group)
         })
         .await?;
@@ -2623,6 +2714,115 @@ id. Players see it at once: show it to the user first. Needs the `agent-cloud` k
             serde_json::json!({ "icon": path, "file": file }),
         );
         Ok(format!("icon set to {path}"))
+    }
+
+    #[tool(
+        description = "The game's page on Roblox in one answer: name, description, devices, players now, visits, \
+likes, page and Home page thumbnails, coming events, game passes, products, badges with their award counts, last \
+news, and `to_improve`. Call it before changing anything on the page. Read only."
+    )]
+    async fn cloud_overview(
+        &self,
+        Parameters(a): Parameters<CloudGameArgs>,
+    ) -> Result<String, String> {
+        let c = self.cloud(a.game)?;
+        let v =
+            blocking(move || rovibe_core::storepage::overview(&c.api, c.universe, c.place)).await?;
+        to_text(&v)
+    }
+
+    #[tool(
+        description = "The game's thumbnails on Roblox's Home page (not those of its own page): ids, images, which \
+are active, moderation. With 2 to 5 active, Roblox tests them and shows each player the one that makes them play. \
+Read only."
+    )]
+    async fn cloud_home_thumbnails(
+        &self,
+        Parameters(a): Parameters<CloudGameArgs>,
+    ) -> Result<String, String> {
+        let c = self.cloud(a.game)?;
+        let v = blocking(move || rovibe_core::storepage::home_list(&c.api, c.universe)).await?;
+        to_text(&v)
+    }
+
+    #[tool(
+        description = "Put thumbnails on Roblox's Home page: uploads `files` and shows them with those in `keep` \
+(5 at most in all). Players see them at once: show the images to the user first. Images left out stay in the list, \
+inactive. Use new_test after a big update, or to compare a new set."
+    )]
+    async fn cloud_home_thumbnails_set(
+        &self,
+        Parameters(a): Parameters<CloudHomeArgs>,
+    ) -> Result<String, String> {
+        let c = self.cloud(a.game)?;
+        let gid = c.game.id;
+        let files: Vec<std::path::PathBuf> = a
+            .files
+            .iter()
+            .flatten()
+            .map(|f| rovibe_core::util::expand_tilde(f))
+            .collect();
+        let (f2, keep, restart) = (files.clone(), a.keep, a.new_test.unwrap_or(false));
+        let v = blocking(move || {
+            rovibe_core::storepage::home_set(&c.api, c.universe, &f2, keep.as_deref(), restart)
+        })
+        .await?;
+        self.journal_cloud(
+            Some(gid),
+            "cloud.home_thumbnails_set",
+            serde_json::json!({ "files": files, "active": v.active(), "new_test": restart }),
+        );
+        to_text(&v)
+    }
+
+    #[tool(
+        description = "Find an operation in Roblox's Open Cloud (hundreds: shop, badges, texts, translations, \
+news, experiments, configs, analytics, server logs…). `query` lists the best ones with their level (read, change, \
+refused); `operation` gives one in full: parameters and body. Always read an operation in full before calling it."
+    )]
+    async fn cloud_api_find(
+        &self,
+        Parameters(a): Parameters<CloudApiFindArgs>,
+    ) -> Result<String, String> {
+        use rovibe_core::cloudapi;
+        let (_, paths) = self.cfg_paths()?;
+        let v = blocking(move || {
+            let ops = cloudapi::catalogue(&paths)?;
+            Ok(match (&a.operation, &a.query, &a.group) {
+                (Some(id), _, _) => cloudapi::details(cloudapi::get(&ops, id)?),
+                (None, None, None) => serde_json::json!({ "groups": cloudapi::groups(&ops) }),
+                (None, q, g) => {
+                    let q = q.as_deref().unwrap_or("");
+                    let limit = if q.is_empty() { 60 } else { 12 };
+                    serde_json::to_value(cloudapi::find(&ops, q, g.as_deref(), limit))?
+                }
+            })
+        })
+        .await?;
+        to_text(&v)
+    }
+
+    #[tool(
+        description = "Call an Open Cloud operation of level `read` on the game (cloud_api_find gives them). The \
+game's own ids are filled in; long queries are followed to their result."
+    )]
+    async fn cloud_api_read(
+        &self,
+        Parameters(a): Parameters<CloudApiArgs>,
+    ) -> Result<String, String> {
+        self.cloud_api(a, false).await
+    }
+
+    #[tool(
+        description = "Call an Open Cloud operation of level `change` on the game. The user is asked each time: tell \
+them in words what changes and for whom before you call it, and read the current value first so that it can be put \
+back. Never for publishing a place, spending Robux or players' saves: those are refused."
+    )]
+    async fn cloud_api_change(
+        &self,
+        Parameters(a): Parameters<CloudApiArgs>,
+    ) -> Result<String, String> {
+        self.cloud_api(a, true).await
     }
 
     #[tool(

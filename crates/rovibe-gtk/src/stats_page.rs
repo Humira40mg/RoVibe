@@ -1865,11 +1865,13 @@ impl StatsPage {
                 "agent-cloud",
                 tr!("Cloud actions for agents (optional)"),
                 tr!(
-                    "Not set: agents cannot run Luau tests in the cloud or manage events and thumbnails"
+                    "Not set: agents cannot see or change your games' Roblox pages (thumbnails, events, shop, \
+                     texts) or run Luau tests in the cloud"
                 ),
                 tr!(
-                    "API systems luau-execution-sessions (write), game events (universe.event: read, write) and \
-                 assets (asset: read, write), on your experiences. Agents then ask you before each call."
+                    "The button opens Roblox's form with the permissions already ticked for your games: give the key \
+                     a name, save, copy it and paste it below. Prices, texts and servers never change without your \
+                     yes, and agents never publish."
                 ),
             ),
             (
@@ -1916,6 +1918,9 @@ impl StatsPage {
                     None => unset.to_string(),
                 })
                 .build();
+            if key == rovibe_core::cloud::KEY {
+                self.cloud_key_row(&group, &state, current.as_ref().map(|(k, _)| k.clone()));
+            }
             if matches!(current, Some((_, Store::SecretService | Store::File))) {
                 let rm = gtk::Button::with_label(tr!("Remove"));
                 rm.add_css_class("flat");
@@ -2005,6 +2010,59 @@ impl StatsPage {
             me.reload();
         });
         d.present(Some(&self.root));
+    }
+
+    /// The cloud key's button (Roblox's form with the permissions ticked) and, under a key already there,
+    /// what Roblox says it lacks.
+    fn cloud_key_row(
+        &self,
+        group: &adw::PreferencesGroup,
+        state: &adw::ActionRow,
+        key: Option<String>,
+    ) {
+        use rovibe_core::cloudkey;
+        let universes: Vec<i64> = rovibe_core::games::list_active(&self.ctx.borrow().db, None)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|g| g.universe_id)
+            .collect();
+        let create = gtk::Button::with_label(tr!("Create on Roblox"));
+        create.set_valign(gtk::Align::Center);
+        create.connect_clicked(move |b| {
+            let w = b.root().and_downcast::<gtk::Window>();
+            gtk::UriLauncher::new(&cloudkey::link(&universes)).launch(
+                w.as_ref(),
+                gtk::gio::Cancellable::NONE,
+                |_| {},
+            );
+        });
+        group.set_header_suffix(Some(&create));
+        let Some(key) = key else { return };
+        state.set_subtitle(tr!("Asking Roblox what this key can do…"));
+        state.set_subtitle_lines(4);
+        let state = state.downgrade();
+        glib::spawn_future_local(async move {
+            let r = gtk::gio::spawn_blocking(move || cloudkey::check(&key)).await;
+            let Some(state) = state.upgrade() else { return };
+            state.set_subtitle(&match r {
+                Ok(Ok(r)) if !r.works() => {
+                    tr!("Roblox no longer accepts this key: create a new one").to_string()
+                }
+                Ok(Ok(r)) if r.missing.is_empty() => {
+                    tr!("Works, with every permission agents can use").to_string()
+                }
+                Ok(Ok(r)) => tr!(
+                    "Works, without: {list}",
+                    list = r
+                        .missing
+                        .iter()
+                        .map(|(s, _)| s.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                _ => tr!("Roblox did not answer: permissions not checked").to_string(),
+            });
+        });
     }
 
     fn annotate_dialog(self: &Rc<Self>) {

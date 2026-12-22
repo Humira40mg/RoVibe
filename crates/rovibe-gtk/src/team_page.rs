@@ -109,7 +109,7 @@ struct MissionKind {
     checks: Option<&'static [&'static str]>,
 }
 
-const MISSION_KINDS: [MissionKind; 7] = [
+const MISSION_KINDS: [MissionKind; 9] = [
     MissionKind {
         label: tr_noop!("Free"),
         hint: tr_noop!("Write the mission yourself"),
@@ -161,6 +161,24 @@ const MISSION_KINDS: [MissionKind; 7] = [
         ),
         done: tr_noop!("studio_fuzz_remotes finds no server error"),
         checks: Some(&["types", "lint", "build", "perf", "unit", "playtest"]),
+    },
+    MissionKind {
+        label: tr_noop!("Roblox page"),
+        hint: tr_noop!("Thumbnails, description, passes, badges"),
+        text: tr_noop!(
+            "Improve the game's page on Roblox: \n\nLook at it first (cloud_overview), then propose the changes with the images and texts ready. Change it only once I have said yes."
+        ),
+        done: tr_noop!("cloud_overview shows the new page"),
+        checks: Some(&[]),
+    },
+    MissionKind {
+        label: tr_noop!("Roblox event"),
+        hint: tr_noop!("Something happens in the game on a date"),
+        text: tr_noop!(
+            "Prepare this event: \n\nFrom when to when: \n\nWhat players get: \n\nMake it private on Roblox, with its image, and show it to me before it goes public."
+        ),
+        done: tr_noop!("The event is on Roblox, private, with its image and the right times"),
+        checks: Some(&[]),
     },
     MissionKind {
         label: tr_noop!("Review"),

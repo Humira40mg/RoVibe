@@ -1107,7 +1107,7 @@ pub fn guard_hook(cfg: &Config, rovibe: &Path) -> Value {
 /// agent's own state, asset cards and reuse, and players' feedback (the developer hands it to agents; `stats.feedback_agent_replies =
 /// "draft"` keeps their replies for the developer's yes). Locks, `studio_switch` and asset changes still
 /// ask (permission mode permitting).
-pub const ROVIBE_ALLOWED: [&str; 38] = [
+pub const ROVIBE_ALLOWED: [&str; 39] = [
     "game_list",
     "game_show",
     "lock_status",
@@ -1117,6 +1117,7 @@ pub const ROVIBE_ALLOWED: [&str; 38] = [
     "game_map",
     "place_lint",
     "roblox_api",
+    "cloud_api_find",
     "assets_search",
     "assets_get",
     "assets_use",
@@ -1208,7 +1209,10 @@ pub fn session_settings(
     };
     let mut v = json!({
         "env": env,
-        "permissions": { "allow": ROVIBE_ALLOWED.iter().map(|t| format!("mcp__rovibe__{t}")).collect::<Vec<_>>() },
+        "permissions": {
+            "allow": ROVIBE_ALLOWED.iter().map(|t| format!("mcp__rovibe__{t}")).collect::<Vec<_>>(),
+            "ask": crate::team::ALWAYS_ASKED.iter().map(|(_, t)| format!("mcp__rovibe__{t}")).collect::<Vec<_>>(),
+        },
         "hooks": {
             "SessionStart": sync,
             "UserPromptSubmit": prompt,
@@ -4095,6 +4099,10 @@ mod tests {
         assert!(rules("allow").contains(&"mcp__rovibe__studio_switch".to_string()));
         assert!(rules("deny").contains(&"mcp__rovibe__publish_saved".to_string()));
         assert!(rules("deny").contains(&"mcp__rovibe__cloud_icon_set".to_string()));
+        // Refused without the right, and never without a question.
+        assert!(rules("deny").contains(&"mcp__rovibe__cloud_api_change".to_string()));
+        assert!(rules("ask").contains(&"mcp__rovibe__cloud_api_change".to_string()));
+        assert!(!rules("allow").contains(&"mcp__rovibe__cloud_api_change".to_string()));
     }
 
     #[test]
