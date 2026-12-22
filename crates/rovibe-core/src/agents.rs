@@ -245,7 +245,14 @@ pub fn switch_work(
         .context("the running session has no game")?;
     let g = crate::games::get(conn, game)?;
     if let Some(t) = transcript_path(paths, running.id).filter(|t| t.is_file()) {
-        crate::memhooks::hand_over(conn, cfg, env, &running, &t);
+        crate::memhooks::hand_over(
+            conn,
+            cfg,
+            env,
+            &running,
+            &t,
+            "when the employee moved to another model",
+        );
     }
     stop(conn, &running)?;
     let o = match &running.mission {
@@ -273,6 +280,65 @@ pub fn switch_work(
 pub const SWITCHED_CHAT: &str = "Your model or effort was just changed, so this is a new conversation. \
 The previous one is archived: search it with memory_recall if the user refers to it. Say in one line that \
 you are ready, then wait for the user's message.";
+
+/// What [`resolve_waiting`] did.
+#[derive(Debug, Clone, Serialize)]
+pub struct Resolved {
+    /// The session, now stopped (its conversation is kept: a message resumes it).
+    pub agent: Agent,
+    /// Whether their coffee break started.
+    pub coffee: bool,
+}
+
+/// The user has nothing more to say to an employee who waits for them: their conversation is archived
+/// and its mission's handover note written (the mission stays open), the session stops, and they go on
+/// their coffee break at once (unless coffee breaks are off, or one already runs), whatever
+/// `coffee_min_hours` and `coffee_after_sessions` say. Only a session that waits for the user: one
+/// that works is stopped with `agent stop`.
+pub fn resolve_waiting(
+    conn: &Connection,
+    cfg: &Config,
+    paths: &Paths,
+    env: &crate::config::Environment,
+    slug: &str,
+    rovibe: &Path,
+) -> anyhow::Result<Resolved> {
+    let e = crate::team::current(env, slug)?;
+    let name = &e.profile.name;
+    let a = match open_session(conn, slug)? {
+        Some(a) if matches!(a.state.as_str(), "waiting" | "blocked") => a,
+        Some(a) if a.state == "working" => bail!(
+            "{name} is working, not waiting for you (stop them with `rovibe agent stop {}`)",
+            a.name
+        ),
+        _ => bail!("{name} is not waiting for you"),
+    };
+    if let Some(t) = transcript_path(paths, a.id) {
+        crate::memhooks::hand_over(
+            conn,
+            cfg,
+            env,
+            &a,
+            &t,
+            "when the user closed the conversation",
+        );
+    }
+    let agent = stop(conn, &a)?;
+    crate::journal::log(
+        conn,
+        "user",
+        a.game_id,
+        "agent.resolve",
+        &json!({ "agent": a.id, "name": a.name, "employee": slug }),
+    )?;
+    let coffee = cfg.memory.coffee
+        && !crate::coffee::pending(env, &e).is_empty()
+        && !crate::coffee::running(&e.dir)
+        && crate::coffee::spawn(rovibe, slug)
+            .map_err(|err| eprintln!("rovibe: {err:#}"))
+            .is_ok();
+    Ok(Resolved { agent, coffee })
+}
 
 /// Archives (`true`) or brings back (`false`) an agent. Returns it, unchanged when it already was.
 pub fn set_archived(conn: &Connection, id: i64, archived: bool, at: i64) -> anyhow::Result<Agent> {
@@ -4129,6 +4195,76 @@ mod tests {
         assert!(r.employee.work.auto);
         assert_eq!(r.employee.profile.model, None);
         let _ = g;
+    }
+
+    #[test]
+    fn a_waiting_conversation_is_resolved() {
+        let (conn, mut cfg, g, d) = setup();
+        cfg.memory.coffee = false;
+        let paths = Paths::under(d.path());
+        let env = cfg.environments[0].clone();
+        crate::team::hire(
+            &env,
+            &crate::team::Hire {
+                name: "Léa".into(),
+                expectation: "Bien faire.".into(),
+                ..Default::default()
+            },
+            "fr",
+            false,
+        )
+        .unwrap();
+        let rovibe = Path::new("/usr/bin/rovibe");
+        let resolve = || resolve_waiting(&conn, &cfg, &paths, &env, "lea", rovibe);
+        // Nothing open, or a session that works: refused.
+        assert!(format!("{:#}", resolve().unwrap_err()).contains("not waiting"));
+        let a = create(
+            &conn,
+            &NewAgent {
+                name: "lea".into(),
+                game_id: Some(g.id),
+                backend: "tmux".into(),
+                session_id: Some("s-9".into()),
+                employee: Some("lea".into()),
+                ..NewAgent::default()
+            },
+            1,
+        )
+        .unwrap();
+        assert!(format!("{:#}", resolve().unwrap_err()).contains("is working"));
+        update(
+            &conn,
+            a.id,
+            &Change {
+                state: Some("waiting".into()),
+                waiting_for: Some(Some("Je fais aussi le menu ?".into())),
+                ..Change::default()
+            },
+            2,
+        )
+        .unwrap();
+        let t = d.path().join("s-9.jsonl");
+        std::fs::write(
+            &t,
+            [
+                r#"{"type":"user","message":{"content":"Ajoute une boutique"},"timestamp":"t1"}"#,
+                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Fait. Je fais aussi le menu ?"}]},"timestamp":"t2"}"#,
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        let note = transcript_note(&paths, a.id);
+        std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+        std::fs::write(&note, t.to_string_lossy().as_bytes()).unwrap();
+        let r = resolve().unwrap();
+        assert_eq!((r.agent.state.as_str(), r.coffee), ("stopped", false));
+        assert_eq!(r.agent.waiting_for, None);
+        // Archived for the coffee break; out of the office's live sessions.
+        let e = crate::team::current(&env, "lea").unwrap();
+        assert_eq!(crate::coffee::pending(&env, &e).len(), 1);
+        assert!(!get(&conn, a.id).unwrap().is_active());
+        // Done: a second time is refused.
+        assert!(resolve().is_err());
     }
 
     #[test]

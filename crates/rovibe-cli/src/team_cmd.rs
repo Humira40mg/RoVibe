@@ -211,6 +211,14 @@ pub enum TeamCmd {
         #[arg(long)]
         env: Option<String>,
     },
+    /// Resolve the conversation of an employee who waits for you when you have nothing more to say:
+    /// it is archived (its mission stays open, with its handover note), the session stops and they go
+    /// on their coffee break now. A message later resumes the conversation.
+    Resolve {
+        employee: String,
+        #[arg(long)]
+        env: Option<String>,
+    },
     /// Coffee break: a small model reads the employee's latest sessions and updates their playbook and
     /// the game memory. Without an employee: everyone (with --due, only those it is due for).
     PauseCafe {
@@ -506,6 +514,30 @@ pub fn team_cmd(c: TeamCmd, json: bool) -> anyhow::Result<()> {
                 return print_json(&emp);
             }
             println!("{} updated", emp.profile.name);
+            Ok(())
+        }
+        TeamCmd::Resolve { employee, env } => {
+            let e = env_of(&ctx, env.as_deref())?;
+            let r = rovibe_core::agents::resolve_waiting(
+                &ctx.db,
+                &ctx.config,
+                &ctx.paths,
+                e,
+                &employee,
+                &rovibe_exe(),
+            )?;
+            if json {
+                return print_json(&r);
+            }
+            println!(
+                "« {} » resolved: {}",
+                r.agent.name,
+                if r.coffee {
+                    "their coffee break started"
+                } else {
+                    "they are in the break room"
+                }
+            );
             Ok(())
         }
         TeamCmd::Work {

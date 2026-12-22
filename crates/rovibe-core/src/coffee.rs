@@ -276,6 +276,12 @@ fn lock(dir: &Path) -> anyhow::Result<Lock> {
     Ok(Lock(f))
 }
 
+/// Whether a break of the employee in `dir` runs now (its lock is there and not stale).
+pub fn running(dir: &Path) -> bool {
+    let f = dir.join(LOCK_FILE);
+    f.exists() && now() - team::mtime_s(&f) <= LOCK_STALE_S
+}
+
 /// Runs a break for `slug` now (and waits for it).
 pub fn run(
     cfg: &Config,
