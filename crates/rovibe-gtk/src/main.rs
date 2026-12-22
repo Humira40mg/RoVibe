@@ -21,6 +21,7 @@ mod game_edit;
 mod gdd_window;
 mod health_page;
 mod library_page;
+mod markdown;
 mod mcp_page;
 mod memory_page;
 mod office;

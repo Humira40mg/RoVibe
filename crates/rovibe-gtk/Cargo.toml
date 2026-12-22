@@ -23,6 +23,8 @@ adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
 vte = { package = "vte4", version = "0.10" }
 # The library's bookcase is drawn (cairo); the names on the spines need Pango on cairo.
 pangocairo = "0.22"
+# Reads the Markdown of the chat (markdown.rs).
+pulldown-cmark = { version = "0.13", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"
