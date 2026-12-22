@@ -67,6 +67,9 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
 - checks: agents hear about the type and lint errors they add as they edit (luau-lsp, selene, StyLua, Rojo),
   cannot stop while they broke something, run play tests with scenarios, read Studio's errors with the file and line,
   and capture saved camera views; each mission says what must pass ([`docs/CHECKS.md`](docs/CHECKS.md));
+- videos: an employee films your games in Studio without their music but with their sound effects, and cuts
+  presentation videos on the beat of the music you choose; they remember your feedback
+  ([`docs/VIDEO.md`](docs/VIDEO.md));
 - the game map: what each game's code and world hold (scripts and their modules, remotes and whether the server
   checks them, saved data, tags and attributes) and the problems they show, in every agent's briefing, plus a world
   check without Studio and the Roblox API at hand ([`docs/GAME_MAP.md`](docs/GAME_MAP.md));

@@ -6,6 +6,7 @@ pub mod agents;
 pub mod assets;
 pub mod attachments;
 pub mod backup;
+pub mod beats;
 pub mod blender;
 pub mod checks;
 pub mod claude_mcp;
@@ -68,6 +69,7 @@ pub mod today;
 pub mod usage;
 pub mod util;
 pub mod vaultgit;
+pub mod video;
 pub mod voice;
 pub mod worlds;
 

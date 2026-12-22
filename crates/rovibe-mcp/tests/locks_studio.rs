@@ -177,7 +177,11 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
             "studio_views",
             "studio_world_diff",
             "team_list",
-            "team_message"
+            "team_message",
+            "video_montage",
+            "video_music",
+            "video_project",
+            "video_shoot",
         ]
     );
 

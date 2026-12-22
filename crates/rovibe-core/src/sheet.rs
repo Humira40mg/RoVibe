@@ -5,7 +5,7 @@
 //! Everything is drawn here with the `image` crate and the window's Nunito font (SIL OFL), so the MCP
 //! server needs no other library. Images stay small (cells of about 400 px): a model reads them cheaply.
 
-use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
+use ab_glyph::{Font, FontRef, PxScale, ScaleFont, VariableFont};
 pub use image::{Rgba, RgbaImage, imageops};
 
 static FONT: &[u8] = include_bytes!("../../rovibe-gtk/fonts/Nunito.ttf");
@@ -30,6 +30,13 @@ pub const PLAYER_COLORS: [Rgba<u8>; 8] = [
 
 fn font() -> FontRef<'static> {
     FontRef::try_from_slice(FONT).expect("the bundled font")
+}
+
+/// The same font in its heaviest weight, for words read at a glance over a video.
+fn heavy_font() -> FontRef<'static> {
+    let mut f = font();
+    f.set_variation(b"wght", 900.0);
+    f
 }
 
 /// Reads a screenshot (PNG, JPEG…).
@@ -67,15 +74,28 @@ pub fn fit_width(img: &RgbaImage, w: u32) -> RgbaImage {
 
 fn blend(dst: &mut Rgba<u8>, c: Rgba<u8>, a: f32) {
     let a = a.clamp(0.0, 1.0) * (c.0[3] as f32 / 255.0);
-    for i in 0..3 {
-        dst.0[i] = (dst.0[i] as f32 * (1.0 - a) + c.0[i] as f32 * a).round() as u8;
+    let under = dst.0[3] as f32 / 255.0 * (1.0 - a);
+    let all = a + under;
+    if all <= 0.0 {
+        return;
     }
-    dst.0[3] = 255;
+    for i in 0..3 {
+        dst.0[i] = ((dst.0[i] as f32 * under + c.0[i] as f32 * a) / all).round() as u8;
+    }
+    dst.0[3] = (all * 255.0).round() as u8;
 }
 
 /// Width of a text in pixels at `size`.
 pub fn text_width(text: &str, size: f32) -> f32 {
-    let f = font();
+    width_in(&font(), text, size)
+}
+
+/// Width of a text written with [`heavy`].
+pub fn heavy_width(text: &str, size: f32) -> f32 {
+    width_in(&heavy_font(), text, size)
+}
+
+fn width_in(f: &FontRef, text: &str, size: f32) -> f32 {
     let s = f.as_scaled(PxScale::from(size));
     let mut w = 0.0;
     let mut prev = None;
@@ -92,7 +112,22 @@ pub fn text_width(text: &str, size: f32) -> f32 {
 
 /// Writes `text` with its top-left corner at (x, y).
 pub fn text(img: &mut RgbaImage, x: f32, y: f32, size: f32, color: Rgba<u8>, text: &str) {
-    let f = font();
+    write_in(&font(), img, (x, y), size, color, text);
+}
+
+/// Like [`text`], in the heaviest weight.
+pub fn heavy(img: &mut RgbaImage, x: f32, y: f32, size: f32, color: Rgba<u8>, text: &str) {
+    write_in(&heavy_font(), img, (x, y), size, color, text);
+}
+
+fn write_in(
+    f: &FontRef,
+    img: &mut RgbaImage,
+    (x, y): (f32, f32),
+    size: f32,
+    color: Rgba<u8>,
+    text: &str,
+) {
     let s = f.as_scaled(PxScale::from(size));
     let base = y + s.ascent();
     let mut pen = x;

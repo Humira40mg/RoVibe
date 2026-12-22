@@ -283,7 +283,7 @@ fn category(name: &str, description: &str) -> &'static str {
         "stats"
     } else if has(&["sfx", "audio", "sound", "music", "voice"]) {
         "sound"
-    } else if has(&["image", "thumbnail", "icon", "art"]) {
+    } else if has(&["image", "thumbnail", "icon", "art", "video"]) {
         "image"
     } else if has(&["luau", "rojo", "-ts", "typescript", "code"]) || d.contains("luau") {
         "code"

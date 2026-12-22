@@ -94,6 +94,14 @@ features: their briefing lists the team's latest finished missions on their game
 covers it), look with `studio_views`, try what a player would do wrong, and report each problem with the steps,
 the file and line and who should fix it. Someone who checks their own work finds it good.
 
+## The video editor
+
+RoVibe comes with one: the first time the window opens after the update, **Charlie** joins the team of each
+environment that has games (`rovibe team video-editor`; once, and not when someone already has the specialty
+**Video editor**, Monteur vidéo…). They film your games and cut presentation videos on the beat of the music you
+choose. A mission for them opens the **New video** dialog; what you say about a video goes to their lessons; and
+their conversations stay with the game they are about. See [`VIDEO.md`](VIDEO.md).
+
 ## The mission report
 
 Before you close a mission, open its **report** (the document icon on the mission, or a finished mission under

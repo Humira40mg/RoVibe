@@ -17,6 +17,10 @@ base64 = "0.23"
 rmcp = { version = "3.12", default-features = false, features = ["server", "client", "macros", "transport-io", "transport-child-process"] }
 tokio = { version = "1", features = ["rt", "io-std", "macros", "process", "time"] }
 
+# Finding Studio's view on a picture of the screen (filming.rs).
+image = { version = "0.25", default-features = false, features = ["png"] }
+
 [dev-dependencies]
+full_moon = { version = "3.2", features = ["luau", "roblox"] }
 tokio = { version = "1", features = ["rt", "io-std", "macros", "io-util", "process", "time"] }
 tempfile = "3"

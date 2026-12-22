@@ -194,6 +194,22 @@ the plugin connected.
 removed and changed since (position, size, look, physics, source, ui, text, value, attributes, tags), up to 300
 of each.
 
+## Videos
+
+Only for employees whose specialty is video editing (the tools are not listed for the others). See
+[VIDEO.md](VIDEO.md).
+
+- `video_project` `{ game?, title?, format?, video?, import?, name?, about? }`: starts a video (`title`), adds a clip
+  the user recorded (`import`), or tells where the video stands: its music with the energy of each bar, its takes,
+  its versions.
+- `video_music` `{ game?, video?, all?, choose?, file?, user_said? }`: the game's musics to propose; then sets the one
+  the user chose (`choose` an asset, or `file`). Refused without `user_said`, the user's words.
+- `video_shoot` `{ video?, name, about?, seconds?, code?, client_code?, camera?, interface?, you_play?, warmup?, mute?,
+  keep?, sync_code? }`: films Studio's view during a play test, without the game's music and with its sound effects.
+  Needs the studio lock and an open session.
+- `video_montage` `{ game?, video?, shots?, start_bar?, music_db?, sfx_db?, logo? }`: cuts the shots on the beats, mixes
+  the sounds and makes a new version.
+
 ## Code checks
 
 ### `code_check`
