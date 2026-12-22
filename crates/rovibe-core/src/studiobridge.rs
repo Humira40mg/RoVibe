@@ -446,7 +446,9 @@ fn dictate(cfg: &Config, paths: &Paths, path: &str) -> anyhow::Result<Value> {
             crate::voice::stop(d.child);
             let text = crate::voice::transcribe(&v, &d.wav);
             let _ = std::fs::remove_file(&d.wav);
-            Ok(json!({ "ok": true, "text": text? }))
+            let text =
+                text.map_err(|e| anyhow::anyhow!(crate::voice::told(&e, &cfg.ui.language)))?;
+            Ok(json!({ "ok": true, "text": text }))
         }
         "/dictate/cancel" => {
             if let Some(d) = dictation().take() {
