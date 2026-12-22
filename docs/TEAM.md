@@ -169,6 +169,10 @@ session runs, the first message starts one as a conversation (`rovibe agent star
 is not a mission. It reads the conversation back from Claude Code's transcript (`rovibe agent chat <id>`); other CLIs
 only have the CLI view.
 
+Messages are shown as Markdown: tables (a wide one scrolls sideways), code blocks with a copy button, nested and
+numbered lists, checkboxes, quotes, headings, links (web addresses, and files of the computer given by their full
+path). Line breaks stay as written and HTML shows as text. The copy button under a reply copies it as written.
+
 The box grows with the text up to about ten lines, then scrolls: Enter sends, Shift+Enter starts a new line. Pictures
 and files go with a message: paste them (Ctrl+V, a screenshot or files copied in the file manager), drop them on the
 window or pick them with the + button. They are copied to `~/.local/share/rovibe/attachments/<employee>/` (200 MB at

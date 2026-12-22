@@ -143,14 +143,7 @@ fn bubble(m: &ChatMessage, cache: &Thumbs, listen: Option<gtk::Button>) -> gtk::
         "rv-bubble-them"
     });
     if !text.is_empty() {
-        let label = gtk::Label::new(None);
-        label.set_markup(&crate::memory_page::md_to_pango(&text));
-        label.set_wrap(true);
-        label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-        label.set_xalign(0.0);
-        label.set_selectable(true);
-        label.set_max_width_chars(80);
-        b.append(&label);
+        b.append(&crate::markdown::view(&text));
     }
     if !files.is_empty() {
         for f in &files {
@@ -174,6 +167,10 @@ fn bubble(m: &ChatMessage, cache: &Thumbs, listen: Option<gtk::Button>) -> gtk::
     }
     if let Some(l) = listen {
         foot.append(&l);
+    }
+    if !mine && !text.is_empty() {
+        // The whole message as it was written (a selection stops at a table or a code block).
+        foot.append(&crate::markdown::copy_button(&text));
     }
     if foot.first_child().is_some() {
         b.append(&foot);
