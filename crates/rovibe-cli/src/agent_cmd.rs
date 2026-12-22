@@ -533,6 +533,17 @@ pub fn agent_cmd(c: AgentCmd, json: bool) -> anyhow::Result<()> {
     }
 }
 
+fn print_denial(reason: &str) {
+    println!(
+        "{}",
+        json!({ "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        } })
+    );
+}
+
 fn hook(agent: Option<i64>) -> anyhow::Result<()> {
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input)?;
@@ -543,6 +554,13 @@ fn hook(agent: Option<i64>) -> anyhow::Result<()> {
     } else {
         None
     };
+    if denial.is_none() {
+        // Claude Code's own message to a colleague: it would stay unread (teamtalk.rs).
+        if let Some(reason) = teamtalk::native_denial(&ctx.db, &ctx.config, &v, agent)? {
+            print_denial(&reason);
+            return Ok(());
+        }
+    }
     if let Some(reason) = &denial {
         let who = agent
             .and_then(|id| agents::get(&ctx.db, id).ok())
@@ -554,14 +572,7 @@ fn hook(agent: Option<i64>) -> anyhow::Result<()> {
             "lock.studio_denied",
             &json!({ "tool": v["tool_name"], "agent": agent }),
         );
-        println!(
-            "{}",
-            json!({ "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": reason,
-            } })
-        );
+        print_denial(reason);
         // A refused call is no use of Studio: it must not keep a released lock alive.
         return Ok(());
     }

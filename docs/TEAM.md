@@ -205,6 +205,21 @@ The asker's tool call waits up to 10 minutes, which costs no tokens; a later ans
 is what the colleague sends with `answer_to`, or their last message of the turn. If their session fails, is stopped
 or cannot start, the asker is told. An answer that comes after the asker's session ended is in `team_list` of the next one.
 
+The two may be in **different permission modes** (one in auto mode, the other asking you for everything):
+
+- Messages go through RoVibe, not through Claude Code's own messages between sessions (`SendMessage`), which it holds
+  back between a session that asks for permissions and one that skips them. An employee who tries `SendMessage` on a
+  colleague is sent to `team_message`; their messages to sub-agents are untouched.
+- `team_message` and `team_list` are pre-approved in every employee's session.
+- A woken session keeps the permission mode it was last in, whatever `[agents] permission_mode` says for new ones. A new
+  conversation takes the mode of the one it replaces, except `bypassPermissions`, which only you turn on.
+- Each keeps their own permissions: what a colleague asks for still needs your approval where their mode asks for it, and
+  an employee is told never to have a colleague do what was refused to them.
+- When the colleague stands before a permission request for more than a minute, the asker is told and goes on; the
+  answer comes later.
+
+Good to know:
+
 - Colleagues' messages say they are not from you and approve nothing in your name. Archives mark them
   `## colleague (not the user)`, so a coffee break does not take them for your wishes.
 - A turn started by a colleague leaves no report and no "finished" notification.

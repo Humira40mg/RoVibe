@@ -353,3 +353,121 @@ fn a_colleague_who_cannot_wake_is_said_once() {
     e.run(&["team", "deliver"]);
     assert_eq!(e.calls().matches("--bg").count(), tries, "not tried again");
 }
+
+/// Léa works in auto mode, Noé in one that asks for everything: they talk, and each keeps their own mode.
+#[test]
+fn they_talk_across_permission_modes_and_each_keeps_theirs() {
+    let e = Env::new();
+    let (lea, noe) = (
+        e.start("lea", "Build the dock"),
+        e.start("noe", "Build the shop"),
+    );
+    let hook = |agent: i64, v: Value| e.hook(&["agent", "hook"], agent, v);
+    let turn = |agent: i64, sid: &str, mode: &str| {
+        hook(
+            agent,
+            json!({"hook_event_name":"SessionStart","session_id":sid,"source":"startup"}),
+        );
+        hook(
+            agent,
+            json!({"hook_event_name":"UserPromptSubmit","session_id":sid,"permission_mode":mode,"prompt":"Go"}),
+        );
+        // A sub-agent's mode is not the session's.
+        hook(
+            agent,
+            json!({"hook_event_name":"PostToolUse","session_id":sid,"tool_name":"Read","agent_id":"intern-1",
+                "permission_mode":"bypassPermissions"}),
+        );
+        hook(
+            agent,
+            json!({"hook_event_name":"Stop","session_id":sid,"permission_mode":mode,"last_assistant_message":"Done"}),
+        );
+    };
+    let last_call = || e.calls().rsplit("--bg").next().unwrap().to_string();
+    let mut l = Mcp::new(&e, "lea", lea);
+    let mut n = Mcp::new(&e, "noe", noe);
+
+    turn(noe, "s-noe", "default");
+    l.call(
+        "team_message",
+        json!({"to": "noe", "message": "The shop is yours", "expect_answer": false}),
+    );
+    assert!(l.result().0);
+    let c = last_call();
+    assert!(
+        c.contains("--resume s-noe") && c.contains("--permission-mode manual"),
+        "{c}"
+    );
+
+    turn(lea, "s-lea", "auto");
+    n.call(
+        "team_message",
+        json!({"to": "lea", "message": "Thanks", "expect_answer": false}),
+    );
+    assert!(n.result().0);
+    let c = last_call();
+    assert!(
+        c.contains("--resume s-lea") && c.contains("--permission-mode auto"),
+        "{c}"
+    );
+
+    // Claude Code's own message would stay unread: refused, with the way that works.
+    let out = hook(
+        lea,
+        json!({"hook_event_name":"PreToolUse","session_id":"s-lea","tool_name":"SendMessage",
+            "tool_input":{"to":"noe","message":"Hi"}}),
+    );
+    let out: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert!(out.to_string().contains("team_message"), "{out}");
+}
+
+#[test]
+fn a_new_conversation_keeps_the_mode_and_a_colleague_before_a_permission_is_not_waited_for() {
+    let e = Env::new();
+    let (lea, noe) = (
+        e.start("lea", "Build the dock"),
+        e.start("noe", "Build the shop"),
+    );
+    let db = rusqlite::Connection::open(e.dir.path().join("home/data/rovibe.db")).unwrap();
+    let mut l = Mcp::new(&e, "lea", lea);
+    // Noé's conversation went cold: a new one starts, in its mode, unless it skipped every permission.
+    let mut open = noe;
+    for (mode, kept) in [("plan", true), ("bypassPermissions", false)] {
+        e.hook(
+            &["agent", "hook"],
+            open,
+            json!({"hook_event_name":"Stop","session_id":format!("s-{mode}"),"permission_mode":mode,
+                "last_assistant_message":"Done"}),
+        );
+        db.execute(
+            "UPDATE agent SET updated_at = updated_at - 7200 WHERE id = ?1",
+            [open],
+        )
+        .unwrap();
+        l.call(
+            "team_message",
+            json!({"to": "noe", "message": "The shop is yours", "expect_answer": false}),
+        );
+        assert!(l.result().0);
+        let c = e.calls().rsplit("--bg").next().unwrap().to_string();
+        assert!(c.contains("fresh conversation"), "{c}");
+        assert_eq!(
+            c.contains(&format!("--permission-mode {mode}")),
+            kept,
+            "{c}"
+        );
+        open = e.messages().last().unwrap()["to_agent"].as_i64().unwrap();
+        assert_ne!(open, noe);
+    }
+
+    // He asks the user for a permission and nobody is there: Léa goes on.
+    db.execute(
+        "UPDATE agent SET state = 'waiting', waiting_for = 'Bash', updated_at = updated_at - 600 WHERE id = ?1",
+        [open],
+    )
+    .unwrap();
+    l.call("team_message", json!({"to": "noe", "message": "Done?"}));
+    let (ok, t) = l.result();
+    assert!(ok && t.contains("noe waits for the user (Bash)"), "{t}");
+}

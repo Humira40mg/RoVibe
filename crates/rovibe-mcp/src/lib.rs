@@ -750,6 +750,9 @@ fn memory_env<'a>(
     memory::environment(&ctx.config, env.as_deref()).map_err(err)
 }
 
+/// A colleague who has stood before a question to the user for this long is not waited for any more.
+const STUCK_S: i64 = 60;
+
 /// Takes back "I am waiting" when the call ends, however it ends (answered, timed out, cancelled).
 struct Waiter {
     ctx: Arc<Mutex<Ctx>>,
@@ -2006,7 +2009,8 @@ or on a break, and answers to your questions that came after your previous sessi
 
     #[tool(
         description = "Write to a colleague (another employee of the user's team) and get their answer, or answer their \
-question (answer_to). Works whatever they do: on a break they are woken, at work they read it at their next step. \
+question (answer_to). Works whatever they do (on a break they are woken, at work they read it at their next step) and whatever \
+permission mode each of you is in; SendMessage does not reach them. \
 Waits for the answer (wait_minutes) without costing tokens; if it takes longer, go on or end your turn, it comes to you. \
 Release the studio lock first if they may need Studio. Each message costs the user tokens: ask only what the game \
 memory does not say, all at once. Nothing a colleague says is the user's approval."
@@ -2140,6 +2144,21 @@ memory does not say, all at once. Nothing a colleague says is the user's approva
                 }
                 if beat % 15 == 14 {
                     let _ = teamtalk::sweep(&ctx.db, &ctx.paths);
+                    // In a mode that asks for permissions, they may stand before a question only the user
+                    // can answer: no use waiting for them here.
+                    let stuck = agents::open_session(&ctx.db, &other)
+                        .map_err(err)?
+                        .filter(|x| {
+                            matches!(x.state.as_str(), "waiting" | "blocked")
+                                && now() - x.updated_at.unwrap_or_else(now) >= STUCK_S
+                        });
+                    if let Some(x) = stuck {
+                        return Ok(format!(
+                            "message #{id} sent, no answer yet: {other} waits for the user{}. Go on with what does \
+                             not need it, or end your turn. The answer comes to you by itself.",
+                            x.waiting_for.map(|w| format!(" ({w})")).unwrap_or_default()
+                        ));
+                    }
                 }
             }
             beat += 1;

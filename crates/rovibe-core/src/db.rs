@@ -607,6 +607,10 @@ CREATE INDEX team_message_to ON team_message(env, to_slug, delivered_at);
 CREATE INDEX team_message_from ON team_message(env, from_slug, created_at);
 ALTER TABLE agent ADD COLUMN colleague_turn INTEGER NOT NULL DEFAULT 0;
 "#,
+    // 26 — the permission mode a session was last seen in (its hooks say it): waking it keeps it.
+    r#"
+ALTER TABLE agent ADD COLUMN permission_mode TEXT;
+"#,
 ];
 
 /// Opens the database, sets the connection pragmas and runs pending migrations.

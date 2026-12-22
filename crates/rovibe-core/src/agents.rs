@@ -691,6 +691,35 @@ pub fn hook_agent(
     })
 }
 
+/// Remembers the permission mode a session is in, as its hooks say it (it changes in the middle of a
+/// session): what wakes it later must not change it. A sub-agent's own mode is not the session's.
+fn note_permission_mode(conn: &Connection, input: &Value, agent: i64) -> anyhow::Result<()> {
+    let Some(mode) = input["permission_mode"].as_str() else {
+        return Ok(());
+    };
+    if input["agent_id"].is_string() {
+        return Ok(());
+    }
+    // Hooks call the manual mode `default`; `--permission-mode` only knows `manual`.
+    let mode = if mode == "default" { "manual" } else { mode };
+    conn.execute(
+        "UPDATE agent SET permission_mode = ?2 WHERE id = ?1 AND permission_mode IS NOT ?2",
+        params![agent, mode],
+    )?;
+    Ok(())
+}
+
+/// The permission mode the session was last seen in.
+pub fn permission_mode(conn: &Connection, agent: i64) -> Option<String> {
+    conn.query_row(
+        "SELECT permission_mode FROM agent WHERE id = ?1",
+        [agent],
+        |r| r.get(0),
+    )
+    .ok()
+    .flatten()
+}
+
 /// Studio MCP tools that make 3D models in Studio (from primitive parts, or an AI mesh): refused, every 3D
 /// model is made in RoVibe's Blender.
 const MODEL_IN_STUDIO_TOOLS: [&str; 2] = ["generate_procedural_model", "generate_mesh"];
@@ -898,6 +927,7 @@ pub fn apply_hook(
     let Some(a) = hook_agent(conn, input, agent_id)? else {
         return Ok(None);
     };
+    note_permission_mode(conn, input, a.id)?;
     let event = input["hook_event_name"].as_str().unwrap_or_default();
     if input["tool_name"]
         .as_str()
@@ -1150,6 +1180,14 @@ pub fn session_settings(
         );
         if let Some(list) = v["hooks"]["PostToolUse"].as_array_mut() {
             list.push(json!({ "hooks": [{ "type": "command", "command": inbox, "timeout": 5 }] }));
+        }
+        // Claude Code's own messages between sessions stay unread here (and between two permission
+        // modes in general): one written to a colleague is sent back with the way that works.
+        if let Some(list) = v["hooks"]["PreToolUse"].as_array_mut() {
+            list.push(json!({
+                "matcher": "^SendMessage$",
+                "hooks": [{ "type": "command", "command": cmd, "timeout": 5 }],
+            }));
         }
     }
     // The work's checks (checks.rs): a Luau file's problems before the first change, the new ones after
@@ -2474,6 +2512,8 @@ pub fn deliver(
         model: a.model.clone(),
         backend: Some(a.backend.clone()),
         resume: Some(sid),
+        // The mode it was in, whatever `[agents] permission_mode` says for new sessions.
+        permission_mode: permission_mode(conn, a.id),
         ..StartOptions::default()
     };
     let launch = plan_launch(cfg, paths, &g, a, &o, rovibe, &cwd)?;
