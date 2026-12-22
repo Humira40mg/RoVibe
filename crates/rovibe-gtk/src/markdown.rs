@@ -56,7 +56,8 @@ fn is_web(url: &str) -> bool {
 /// Where a link leads: the web, or a file of this computer (agents link files as `/path/file.luau:12`).
 /// None for the rest (a path inside the game's folder): only its words are shown.
 fn href(url: &str) -> Option<String> {
-    if is_web(url) {
+    // `note:` leads to a note of the memory (memory_page.rs writes and follows those).
+    if is_web(url) || url.starts_with("note:") {
         return Some(url.to_string());
     }
     let path = url.strip_prefix("file://").unwrap_or(url);
@@ -300,7 +301,7 @@ impl Inline {
                         "<a href=\"{}\" title=\"{}\">",
                         esc(to),
                         // A title is markup itself.
-                        esc(&esc(&dest_url))
+                        esc(&esc(dest_url.trim_start_matches("note:")))
                     ));
                 }
                 self.links.push(to.is_some());

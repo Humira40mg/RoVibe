@@ -83,7 +83,7 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
   ([`docs/LIBRARY.md`](docs/LIBRARY.md));
 - game memory: a Markdown vault (Obsidian-compatible) indexed in SQLite with full-text search, links and backlinks,
   a module map of each game's code, MCP tools for agents, a briefing at the start of each agent session, and a
-  Memory page with a graph of each note's neighbourhood;
+  Memory page with a map of each game's notes (an emoji per note, click one to read it);
 - stats: live numbers read through Open Cloud (MemoryStore queue and a data store record the games keep), API keys
   in the desktop keyring, a Stats page with graded tiles, charts over time for every number, funnels and a comparison
   of all games, the `live_summary` tool for agents, and the RoVibe Stats module (Luau or roblox-ts) with its agent

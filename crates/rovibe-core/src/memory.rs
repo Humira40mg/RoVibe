@@ -734,6 +734,12 @@ pub fn read_id(conn: &Connection, cfg: &Config, id: i64) -> anyhow::Result<Note>
     Ok(note)
 }
 
+/// The `title` property of a note's file: missions and reports are called `MISSION` or by their date.
+pub fn front_title(env: &Environment, path: &str) -> Option<String> {
+    let text = std::fs::read_to_string(vault(env).join(format!("{path}.md"))).ok()?;
+    split_note(&text).0.scalar("title")
+}
+
 /// Syncs, then reads one note.
 pub fn read(conn: &Connection, cfg: &Config, env: &Environment, key: &str) -> anyhow::Result<Note> {
     sync(conn, env)?;

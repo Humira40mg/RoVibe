@@ -208,3 +208,59 @@ fn scan_maps_modules_and_keeps_user_text() {
     let mods = std::fs::read_to_string(e.vault().join("boat-race/Modules.md")).unwrap();
     assert!(mods.contains("Boats"), "{mods}");
 }
+
+#[test]
+fn emojis_of_the_notes() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = Env::new();
+    for (t, kind) in [("Shop", "system"), ("Saves", "system"), ("Odd", "lesson")] {
+        e.json(&[
+            "memory",
+            "write",
+            t,
+            "--game",
+            "boat-race",
+            "--kind",
+            kind,
+            "--body",
+            "Text.",
+        ]);
+    }
+    // Answers by the number each title has in the question; nothing usable for « Odd ».
+    let claude = e.home.path().join("claude");
+    write(
+        &claude,
+        "#!/bin/sh\necho \"$@\" > \"$0.args\"\nn() { echo \"$2\" | sed -n \"s/^\\([0-9]*\\)\\. $1 (.*/\\1/p\" | grep . || echo 0; }\n\
+         echo \"[[$(n Shop \"$2\"),\\\"🛒\\\"],[$(n Saves \"$2\"),\\\"💾\\\"],[$(n Odd \"$2\"),\\\"odd\\\"]]\"\n",
+    );
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let icons = |args: &[&str]| -> serde_json::Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_rovibe"))
+            .env("ROVIBE_HOME", e.home.path())
+            .env("ROVIBE_CLAUDE", &claude)
+            .args(["memory", "icons", "--json"])
+            .args(args)
+            .output()
+            .unwrap();
+        serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)))
+    };
+    // The user's pick comes first and stays.
+    let r = icons(&["--note", "boat-race/Saves", "--emoji", "🐷"]);
+    assert_eq!(r["emoji"], "🐷");
+    let r = icons(&["--game", "boat-race"]);
+    assert_eq!((&r["picked"], &r["waiting"]), (&1.into(), &0.into()), "{r}");
+    let args = std::fs::read_to_string(e.home.path().join("claude.args")).unwrap();
+    assert!(args.contains("--model haiku"), "{args}");
+    let kept: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(e.vault().join(".rovibe-icons.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(kept["boat-race/Shop"]["emoji"], "🛒");
+    assert_eq!(kept["boat-race/Saves"]["emoji"], "🐷");
+    // No idea is an answer too: the note is not asked about again.
+    assert_eq!(kept["boat-race/Odd"]["by"], "none");
+    std::fs::remove_file(e.home.path().join("claude.args")).unwrap();
+    assert_eq!(icons(&["--game", "boat-race"])["picked"], 0);
+    assert!(!e.home.path().join("claude.args").exists());
+}
