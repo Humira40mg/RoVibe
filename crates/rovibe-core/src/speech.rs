@@ -7,10 +7,11 @@
 //! Piper streams raw audio, sentence by sentence, into a player (pw-play, paplay, aplay or ffplay): the
 //! first words are heard before the whole text is made.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -119,7 +120,18 @@ fn raw_player_args(program: &Path, rate: u32) -> Option<Vec<String>> {
     let name = program.file_name()?.to_str()?;
     let a: Vec<&str> = match name {
         "pw-play" | "pw-cat" => {
-            let mut a = vec!["--rate", &r, "--channels", "1", "--format", "s16", "-"];
+            // Without --raw, pw-play takes stdin for a sound file and refuses it ("Format not
+            // recognised"), which cuts Piper off.
+            let mut a = vec![
+                "--raw",
+                "--rate",
+                &r,
+                "--channels",
+                "1",
+                "--format",
+                "s16",
+                "-",
+            ];
             if name == "pw-cat" {
                 a.insert(0, "--playback");
             }
@@ -379,9 +391,43 @@ fn inline(line: &str) -> String {
     words.join(" ")
 }
 
-/// A reading in progress: stop it, or ask whether it is over.
+/// A reading in progress: stop it, or ask whether it is over and how it went.
 pub struct Reading {
+    /// The programs, in the order sound goes through them (Piper, then the player).
     children: Vec<Child>,
+    /// What each wrote on stderr (its last lines say why it failed).
+    errors: Vec<Arc<Mutex<String>>>,
+}
+
+/// Keeps what a child writes on stderr (the last 4 KB), read from another thread.
+fn keep_stderr(child: &mut Child) -> Arc<Mutex<String>> {
+    let out = Arc::new(Mutex::new(String::new()));
+    if let Some(mut err) = child.stderr.take() {
+        let out = out.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            while let Ok(n) = err.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let mut o = out.lock().unwrap_or_else(|e| e.into_inner());
+                o.push_str(&String::from_utf8_lossy(&buf[..n]));
+                if o.len() > 4096 {
+                    let cut = o.len() - 4096;
+                    let cut = (cut..o.len()).find(|i| o.is_char_boundary(*i)).unwrap_or(0);
+                    o.drain(..cut);
+                }
+            }
+        });
+    }
+    out
+}
+
+impl Reading {
+    fn new(mut children: Vec<Child>) -> Reading {
+        let errors = children.iter_mut().map(keep_stderr).collect();
+        Reading { children, errors }
+    }
 }
 
 impl Reading {
@@ -407,6 +453,34 @@ impl Reading {
         }
     }
 
+    /// Once it is over ([`Reading::is_done`]): why it failed, if it did. The player is looked at first:
+    /// when it refuses the sound, Piper only sees its pipe cut.
+    pub fn failure(&mut self) -> Option<String> {
+        let mut why = None;
+        for (c, err) in self.children.iter_mut().zip(&self.errors).rev() {
+            let Ok(st) = c.wait() else { continue };
+            if st.success() {
+                continue;
+            }
+            // Its stderr may still be on its way.
+            std::thread::sleep(Duration::from_millis(30));
+            let err = err.lock().unwrap_or_else(|e| e.into_inner());
+            let last = err
+                .lines()
+                .rev()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("");
+            why = Some(if last.is_empty() {
+                format!("the voice program stopped with {st}")
+            } else {
+                format!("the voice program stopped with {st}: {last}")
+            });
+            break;
+        }
+        why
+    }
+
     /// Waits until it is read (for the command line); `max` at most, then stops.
     pub fn wait(mut self, max: Duration) -> anyhow::Result<()> {
         let end = std::time::Instant::now() + max;
@@ -417,14 +491,10 @@ impl Reading {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        for c in &mut self.children {
-            if let Ok(st) = c.wait()
-                && !st.success()
-            {
-                bail!("the voice program stopped with {st}");
-            }
+        match self.failure() {
+            Some(why) => bail!("{why}"),
+            None => Ok(()),
         }
-        Ok(())
     }
 }
 
@@ -471,7 +541,7 @@ pub fn speak(s: &SpeechSettings, paths: &Paths, lang: &str, text: &str) -> anyho
                 .arg(format!("{:.3}", 1.0 / speed))
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
+                .stderr(Stdio::piped())
                 .process_group(0)
                 .spawn()
                 .with_context(|| format!("starting {}", program.display()))?;
@@ -480,7 +550,7 @@ pub fn speak(s: &SpeechSettings, paths: &Paths, lang: &str, text: &str) -> anyho
                 .args(&args)
                 .stdin(Stdio::from(audio))
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(Stdio::piped())
                 .process_group(0)
                 .spawn();
             let play = match play {
@@ -492,9 +562,7 @@ pub fn speak(s: &SpeechSettings, paths: &Paths, lang: &str, text: &str) -> anyho
                 }
             };
             feed(&mut synth, text);
-            Ok(Reading {
-                children: vec![synth, play],
-            })
+            Ok(Reading::new(vec![synth, play]))
         }
         Engine::Espeak(program) => {
             let wpm = ((175.0 * speed) as u32).to_string();
@@ -502,12 +570,12 @@ pub fn speak(s: &SpeechSettings, paths: &Paths, lang: &str, text: &str) -> anyho
                 .args(["-v", lang, "-s", &wpm, "--stdin"])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(Stdio::piped())
                 .process_group(0)
                 .spawn()
                 .with_context(|| format!("starting {}", program.display()))?;
             feed(&mut c, text);
-            Ok(Reading { children: vec![c] })
+            Ok(Reading::new(vec![c]))
         }
         Engine::Command(cmd) => {
             let mut c = Command::new("sh")
@@ -517,12 +585,12 @@ pub fn speak(s: &SpeechSettings, paths: &Paths, lang: &str, text: &str) -> anyho
                 .env("ROVIBE_SPEECH_SPEED", format!("{speed}"))
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(Stdio::piped())
                 .process_group(0)
                 .spawn()
                 .with_context(|| format!("starting {cmd}"))?;
             feed(&mut c, text);
-            Ok(Reading { children: vec![c] })
+            Ok(Reading::new(vec![c]))
         }
     }
 }
@@ -729,6 +797,45 @@ mod tests {
         let p = raw_player_args(Path::new("/usr/bin/paplay"), 16000).unwrap();
         assert_eq!(p.last().unwrap(), "--rate=16000");
         assert!(raw_player_args(Path::new("/usr/bin/vlc"), 22050).is_none());
+        // pw-play reads a sound file from stdin unless told it is raw.
+        let pw = raw_player_args(Path::new("/usr/sbin/pw-play"), 22050).unwrap();
+        assert_eq!(pw[0], "--raw");
+        assert!(pw.contains(&"22050".to_string()) && pw.last().unwrap() == "-");
+        let cat = raw_player_args(Path::new("/usr/bin/pw-cat"), 22050).unwrap();
+        assert_eq!(cat[..2], ["--playback", "--raw"]);
+    }
+
+    #[test]
+    fn a_player_that_refuses_the_sound_says_why() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = Paths::under(d.path());
+        let bin = d.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        // Piper writes on; the player refuses at once, like pw-play without --raw.
+        script(
+            &bin.join("piper-fake"),
+            "cat > /dev/null
+exit 120",
+        );
+        script(
+            &bin.join("pw-play"),
+            "echo 'sndfile: failed to open audio file \"-\": Format not recognised.' >&2\necho 'error: open failed: Input/output error' >&2\nexit 1",
+        );
+        let voices = voices_dir(&paths);
+        std::fs::create_dir_all(&voices).unwrap();
+        std::fs::write(voices.join("en_US-lessac-medium.onnx"), b"x").unwrap();
+        std::fs::write(voices.join("en_US-lessac-medium.onnx.json"), "{}").unwrap();
+        let s = SpeechSettings {
+            piper: bin.join("piper-fake").display().to_string(),
+            player: bin.join("pw-play").display().to_string(),
+            ..Default::default()
+        };
+        let err = speak(&s, &paths, "en", "Hello")
+            .unwrap()
+            .wait(Duration::from_secs(10))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("open failed"), "{err}");
     }
 
     #[test]

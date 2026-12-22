@@ -1658,6 +1658,7 @@
 "Reading aloud" = "Leitura em voz alta"
 "RoVibe reads replies with Piper, a small voice that runs on this computer, without the internet or the graphics card. It downloads Piper (about 200 MB) and the voice {voice} (about 60 MB) once." = "O RoVibe lê as respostas com o Piper, uma pequena voz que roda neste computador, sem internet nem placa de vídeo. Ele baixa uma única vez o Piper (cerca de 200 MB) e a voz {voice} (cerca de 60 MB)."
 "Speed" = "Velocidade"
+"Could not read aloud: {why}" = "Não foi possível ler em voz alta: {why}"
 "Stop reading" = "Parar a leitura"
 "The voice could not be installed: {e}" = "Não foi possível instalar a voz: {e}"
 "The voice is installed." = "A voz está instalada."

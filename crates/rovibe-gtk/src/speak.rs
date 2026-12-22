@@ -23,12 +23,17 @@ const STOP: &str = "media-playback-stop-symbolic";
 #[derive(Default)]
 struct State {
     reading: Option<Reading>,
+    /// Hears why the reading failed (a player that refuses the sound…).
+    fail: Option<Fail>,
     /// The text being read (buttons of the same text show "stop").
     now: Option<String>,
-    queue: VecDeque<String>,
+    queue: VecDeque<(String, Fail)>,
     watchers: Vec<Weak<dyn Fn()>>,
     polling: bool,
 }
+
+/// Hears why something could not be read.
+pub type Fail = Rc<dyn Fn(&str)>;
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::default();
@@ -55,7 +60,7 @@ fn changed() {
     }
 }
 
-fn start(ctx: &Shared, text: &str) -> Result<(), String> {
+fn start(ctx: &Shared, text: &str, fail: Fail) -> Result<(), String> {
     let r = {
         let c = ctx.borrow();
         speech::speak(
@@ -69,6 +74,7 @@ fn start(ctx: &Shared, text: &str) -> Result<(), String> {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.reading = Some(r);
+        s.fail = Some(fail);
         s.now = Some(text.to_string());
     });
     poll(ctx);
@@ -86,18 +92,24 @@ fn poll(ctx: &Shared) {
         let over = STATE.with(|s| {
             let mut s = s.borrow_mut();
             if s.reading.as_mut().is_some_and(|r| !r.is_done()) {
-                return false;
+                return None;
             }
-            s.reading = None;
+            let why = s.reading.take().and_then(|mut r| r.failure());
+            let fail = s.fail.take();
             s.now = None;
-            true
+            Some(why.zip(fail))
         });
-        if !over {
+        let Some(failed) = over else {
             return glib::ControlFlow::Continue;
+        };
+        // Said outside the state: the message may start another reading.
+        if let Some((why, fail)) = failed {
+            fail(&tr!("Could not read aloud: {why}", why));
         }
-        while let Some(next) = STATE.with(|s| s.borrow_mut().queue.pop_front()) {
-            if start(&ctx, &next).is_ok() {
-                return glib::ControlFlow::Continue;
+        while let Some((next, fail)) = STATE.with(|s| s.borrow_mut().queue.pop_front()) {
+            match start(&ctx, &next, fail.clone()) {
+                Ok(()) => return glib::ControlFlow::Continue,
+                Err(e) => fail(&e),
             }
         }
         STATE.with(|s| s.borrow_mut().polling = false);
@@ -107,19 +119,19 @@ fn poll(ctx: &Shared) {
 }
 
 /// Reads `text` now, stopping what was read and forgetting what waited.
-pub fn say(ctx: &Shared, text: &str) -> Result<(), String> {
+pub fn say(ctx: &Shared, text: &str, fail: Fail) -> Result<(), String> {
     stop();
-    start(ctx, text)
+    start(ctx, text, fail)
 }
 
 /// Reads `text` once what is read now (and what waits before it) is over.
-pub fn queue(ctx: &Shared, text: &str) -> Result<(), String> {
+pub fn queue(ctx: &Shared, text: &str, fail: Fail) -> Result<(), String> {
     let busy = STATE.with(|s| s.borrow().reading.is_some());
     if busy {
-        STATE.with(|s| s.borrow_mut().queue.push_back(text.to_string()));
+        STATE.with(|s| s.borrow_mut().queue.push_back((text.to_string(), fail)));
         Ok(())
     } else {
-        start(ctx, text)
+        start(ctx, text, fail)
     }
 }
 
@@ -129,6 +141,7 @@ pub fn stop() {
         let mut s = s.borrow_mut();
         s.queue.clear();
         s.now = None;
+        s.fail = None;
         s.reading.take()
     });
     if let Some(r) = r {
@@ -183,7 +196,7 @@ pub fn button(ctx: &Shared, text: &str, fail: Rc<dyn Fn(&str)>) -> gtk::Button {
             );
             return;
         }
-        if let Err(e) = say(&ctx, &text) {
+        if let Err(e) = say(&ctx, &text, fail.clone()) {
             fail(&e);
         }
     });
@@ -265,7 +278,7 @@ pub fn install(ctx: Shared, told: Rc<dyn Fn(&str)>, then: Option<String>) {
             Ok(_) => {
                 told(tr!("The voice is installed."));
                 if let Some(t) = then
-                    && let Err(e) = say(&ctx, &t)
+                    && let Err(e) = say(&ctx, &t, told.clone())
                 {
                     told(&e);
                 }

@@ -430,7 +430,7 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
             {
                 *heard.borrow_mut() = Some(r.clone());
                 if aloud.is_active()
-                    && let Err(e) = crate::speak::queue(&ctx, &r)
+                    && let Err(e) = crate::speak::queue(&ctx, &r, fail.clone())
                 {
                     fail(&e);
                 }

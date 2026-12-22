@@ -631,7 +631,7 @@ fn speech_settings(
                     told.clone(),
                     Some(hello.into()),
                 );
-            } else if let Err(e) = crate::speak::say(&ctx, hello) {
+            } else if let Err(e) = crate::speak::say(&ctx, hello, told.clone()) {
                 told(&e);
             }
         });
