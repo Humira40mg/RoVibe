@@ -230,6 +230,7 @@
 "Why it was generated" = "Por qué se generó"
 "Games" = "Juegos"
 "Roblox asset" = "Asset de Roblox"
+"Copy" = "Copiar"
 "Copy the id" = "Copiar el id"
 "Roblox id copied" = "Id de Roblox copiado"
 "Save changes" = "Guardar los cambios"
@@ -1733,4 +1734,3 @@
 "misled {n} time(s)" = "confundió {n} vez/veces"
 "you taught it" = "se lo enseñaste tú"
 "{name} reads these lessons at the start of each session. They come from what you corrected, from their missions and from their coffee breaks. Remove a useless one: {name} forgets it and won't learn it again, nor will their coffee break." = "{name} relee estas lecciones al empezar cada sesión. Vienen de tus correcciones, de sus misiones y de sus pausas café. Quita una inútil: {name} la olvida y no la volverá a aprender, ni en sus misiones ni en su pausa café."
-"Copy" = "Copiar"
