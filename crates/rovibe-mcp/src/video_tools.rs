@@ -1,7 +1,6 @@
 //! `video_project`, `video_music` and `video_montage`: the video editor's tools around the filming
 //! (filming.rs). The work is in rovibe_core::video; this turns it into short texts an agent reads.
 
-
 use anyhow::Context;
 use rmcp::schemars::{self, JsonSchema};
 use rovibe_core::beats::{BAR, Rhythm};
