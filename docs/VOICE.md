@@ -171,7 +171,14 @@ Any other speech program, a bigger local model for example, can read instead: se
 RoVibe records the system's default input unless you pick another one in *Settings › Dictation › Microphone*
 (`[voice] microphone`, a PipeWire/PulseAudio source name; recorded with `pw-record --target` or `parecord`).
 
-A recording whose loudest sound stays near zero is not sent to whisper: you get *Nothing heard: the microphone
-« … » sent only silence*, naming the input. It usually means a headset's microphone is muted (its button or arm)
-or is not the one you speak into: unmute it, or pick another microphone. (On silence, whisper would otherwise make
-up a subtitle credit such as « Sous-titres réalisés par la communauté d'Amara.org »; those lines are dropped too.)
+A recording whose loudest sound stays near zero is not sent to whisper: you get *Nothing heard: the recording
+from « … » is almost silent*, naming the input. Either nothing was said, or the microphone is muted (a headset's
+button or arm) or is not the one you speak into. (On silence, whisper would otherwise make up a subtitle credit
+such as « Sous-titres réalisés par la communauté d'Amara.org »; those lines are dropped too.)
+
+### A busy graphics card
+
+A whisper.cpp built for the graphics card (CUDA, Vulkan…) aborts when the card's memory is full, for example
+while an agent generates voices or music with a large model (`GGML_ASSERT(buffer) failed`). RoVibe then runs it
+again on the processor (`-ng`): a few seconds slower, but the words still come. It stays on the processor for five
+minutes, then tries the graphics card again.

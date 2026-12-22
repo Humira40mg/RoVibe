@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -282,11 +283,11 @@ pub fn wait_stopped(mut child: Child) {
     let _ = child.wait();
 }
 
-/// A recording whose loudest sample stays under this (of 32 768, about -38 dBFS) is silence: a muted or
-/// unplugged microphone. Speech goes far above; a working microphone's room noise too.
+/// A recording whose loudest sample stays under this (of 32 768, about -38 dBFS) is silence: nothing was
+/// said, or the microphone is muted. Speech goes far above (a quiet room peaks around 200 to 600).
 const SILENT_PEAK: u16 = 400;
 
-/// The recording held only silence: the microphone is muted, off, or not the one spoken into.
+/// The recording is almost silent: nothing said, or a microphone muted, off, or not the one spoken into.
 #[derive(Debug, Clone)]
 pub struct Silent {
     /// The input it came from, in words, when known.
@@ -297,11 +298,11 @@ impl std::fmt::Display for Silent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "nothing heard: the microphone sent only silence{}. Check that it is not muted, or choose \
-             another one ([voice] microphone, or Settings in the window)",
+            "nothing heard: the recording{} is almost silent. Speak closer to the microphone, check \
+             that it is not muted, or choose another one ([voice] microphone, or Settings in the window)",
             self.input
                 .as_deref()
-                .map(|i| format!(" (input: {i})"))
+                .map(|i| format!(" from {i}"))
                 .unwrap_or_default()
         )
     }
@@ -316,14 +317,14 @@ impl Silent {
             Some(i) => crate::i18n::tr_in(
                 lang,
                 crate::tr_noop!(
-                    "Nothing heard: the microphone « {input} » sent only silence. Check that it is not muted (button or arm of a headset), or choose another microphone in Settings."
+                    "Nothing heard: the recording from « {input} » is almost silent. Speak closer to the microphone, check that it is not muted (button or arm of a headset), or choose another one in Settings."
                 ),
             )
             .replace("{input}", i),
             None => crate::i18n::tr_in(
                 lang,
                 crate::tr_noop!(
-                    "Nothing heard: the microphone sent only silence. Check that it is not muted (button or arm of a headset), or choose another microphone in Settings."
+                    "Nothing heard: the recording is almost silent. Speak closer to the microphone, check that it is not muted (button or arm of a headset), or choose another one in Settings."
                 ),
             ),
         }
@@ -396,15 +397,32 @@ pub fn transcribe(v: &VoiceSettings, wav: &Path) -> anyhow::Result<String> {
         .map(|n| n.get().min(8))
         .unwrap_or(4)
         .to_string();
-    let out = Command::new(&w)
-        .arg("-m")
-        .arg(&m)
-        .arg("-f")
-        .arg(wav)
-        .args(["-l", lang, "-t", &threads, "-nt", "-np"])
-        .stdin(Stdio::null())
-        .output()
-        .with_context(|| format!("running {}", w.display()))?;
+    let run = |cpu: bool| -> anyhow::Result<std::process::Output> {
+        let mut c = Command::new(&w);
+        c.arg("-m")
+            .arg(&m)
+            .arg("-f")
+            .arg(wav)
+            .args(["-l", lang, "-t", &threads, "-nt", "-np"]);
+        if cpu {
+            c.arg("-ng");
+        }
+        c.stdin(Stdio::null())
+            .output()
+            .with_context(|| format!("running {}", w.display()))
+    };
+    // A graphics card full of other work (a model generating voices, a game…) makes a GPU build of
+    // whisper.cpp abort (GGML_ASSERT(buffer)): it then runs on the processor, slower but working, and
+    // stays there a few minutes instead of failing first every time.
+    let cpu_first = CPU_UNTIL.load(Ordering::Relaxed) > crate::util::now();
+    let mut out = run(cpu_first)?;
+    if !out.status.success() && !cpu_first {
+        let cpu = run(true)?;
+        if cpu.status.success() {
+            CPU_UNTIL.store(crate::util::now() + CPU_FOR_SECS, Ordering::Relaxed);
+        }
+        out = cpu;
+    }
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         bail!(
@@ -417,6 +435,10 @@ pub fn transcribe(v: &VoiceSettings, wav: &Path) -> anyhow::Result<String> {
     }
     Ok(clean(&String::from_utf8_lossy(&out.stdout)))
 }
+
+/// Until when (Unix seconds) whisper runs on the processor, after the graphics card failed it.
+static CPU_UNTIL: AtomicI64 = AtomicI64::new(0);
+const CPU_FOR_SECS: i64 = 5 * 60;
 
 /// What whisper writes on silence or noise, learnt from film subtitles: never something said.
 const MADE_UP: [&str; 14] = [
@@ -535,6 +557,31 @@ mod tests {
             ["Headset Mono", "Built-in Audio"]
         );
         assert!(parse_sources("nope").is_empty());
+    }
+
+    #[test]
+    fn a_full_graphics_card_falls_back_to_the_processor() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let w = d.path().join("whisper-cli");
+        std::fs::write(
+            &w,
+            "#!/bin/sh\nfor a; do [ \"$a\" = -ng ] && { echo \" Sur le processeur.\"; exit 0; }; done\necho 'ggml-backend.cpp:346: GGML_ASSERT(buffer) failed' >&2\nexit 134\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let m = d.path().join("ggml-base.bin");
+        std::fs::write(&m, b"x").unwrap();
+        let v = VoiceSettings {
+            whisper: w.display().to_string(),
+            model: m.display().to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            transcribe(&v, &d.path().join("a.wav")).unwrap(),
+            "Sur le processeur."
+        );
+        assert!(CPU_UNTIL.load(Ordering::Relaxed) > crate::util::now());
     }
 
     #[test]
