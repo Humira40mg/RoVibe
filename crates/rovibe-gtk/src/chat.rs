@@ -133,15 +133,26 @@ fn reachable(a: &Agent) -> bool {
 
 /// A message; `listen` (the button that reads it aloud) goes on its last line.
 fn bubble(m: &ChatMessage, cache: &Thumbs, listen: Option<gtk::Button>) -> gtk::Widget {
-    let mine = m.role == "user";
+    // What the employee and a colleague wrote to each other sits on the side of the one who wrote it.
+    let mine = matches!(m.role.as_str(), "user" | "colleague");
     let (text, files) = attachments::split(&m.text);
     let b = gtk::Box::new(gtk::Orientation::Vertical, 4);
     b.add_css_class("rv-bubble");
-    b.add_css_class(if mine {
-        "rv-bubble-me"
-    } else {
-        "rv-bubble-them"
+    b.add_css_class(match (&m.colleague, mine) {
+        (Some(_), _) => "rv-bubble-colleague",
+        (None, true) => "rv-bubble-me",
+        (None, false) => "rv-bubble-them",
     });
+    if let Some(c) = &m.colleague {
+        let l = gtk::Label::new(Some(&if mine {
+            tr!("{name}, their colleague", name = c.as_str())
+        } else {
+            tr!("To {name}, their colleague", name = c.as_str())
+        }));
+        l.add_css_class("caption-heading");
+        l.set_xalign(0.0);
+        b.append(&l);
+    }
     if !text.is_empty() {
         let label = gtk::Label::new(None);
         label.set_markup(&crate::memory_page::md_to_pango(&text));
@@ -386,6 +397,17 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .map(|t| agents::chat_messages(&t))
                 .unwrap_or_default();
+            if let Some(s) = &s {
+                let c = ctx.borrow();
+                let env = s
+                    .game
+                    .as_deref()
+                    .and_then(|g| rovibe_core::games::get(&c.db, g).ok())
+                    .and_then(|g| c.config.environment(&g.environment));
+                if let Some(env) = env {
+                    msgs = rovibe_core::teamtalk::conversation(&c.db, env, s, msgs);
+                }
+            }
             let p = pending.borrow().clone();
             if let Some(p) = p {
                 if msgs
@@ -399,6 +421,7 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
                         role: "user".into(),
                         text: p,
                         at: None,
+                        colleague: None,
                     });
                 }
             }
@@ -419,7 +442,7 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
             let working = s.as_ref().is_some_and(|s| s.state == "working");
             let last_reply = msgs
                 .last()
-                .filter(|m| m.role != "user")
+                .filter(|m| m.role == "assistant")
                 .map(|m| m.text.clone());
             let first_look = heard.borrow().is_none();
             if first_look {
@@ -459,7 +482,7 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
             }
             let from = msgs.len().saturating_sub(SHOWN);
             for m in &msgs[from..] {
-                let listen = (m.role != "user"
+                let listen = (m.role == "assistant"
                     && !rovibe_core::speech::spoken_text(&m.text).is_empty())
                 .then(|| crate::speak::button(&ctx, &m.text, fail.clone()));
                 list.append(&bubble(m, &thumbs, listen));

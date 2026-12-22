@@ -79,12 +79,23 @@ pub struct Person {
     pub unread: usize,
     /// The open mission on the board.
     pub mission: Option<String>,
+    /// They talk with a colleague: whom they wait for, or whose question they answer.
+    pub talk: Option<Talk>,
     /// Their sub-agents at work (interns at the side table): what each one does.
     pub interns: Vec<String>,
     /// While they work: the newest Studio capture of their session, shown on their screen.
     pub capture: Option<std::path::PathBuf>,
     /// Their clothes, hair and face (kept in their folder, drawn at random when hired).
     pub look: Look,
+}
+
+/// A conversation between two employees, by the other one's name.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Talk {
+    /// They wait for this colleague's answer.
+    Asks(String),
+    /// They answer this colleague.
+    Answers(String),
 }
 
 /// What a click hit.
@@ -708,6 +719,21 @@ fn bubble(cr: &Context, x: f64, y: f64, sign: &str, c: Rgb, t: f64) {
     let _ = cr.fill();
     font(cr, 17.0, true);
     centered(cr, x, y - 12.0 + lift, sign, c);
+}
+
+/// The bubble of someone talking with a colleague: their name.
+fn talk_bubble(cr: &Context, x: f64, y: f64, name: &str, t: f64) {
+    let lift = (t * 3.0).sin() * 2.0;
+    font(cr, 12.0, true);
+    let label = fit(cr, name, 76.0);
+    let w = text_w(cr, &label) + 18.0;
+    fill_rounded(cr, x - 14.0, y - 30.0 + lift, w, 24.0, 8.0, TEAL);
+    set(cr, TEAL);
+    cr.move_to(x - 4.0, y - 7.0 + lift);
+    cr.line_to(x - 4.0, y + 1.0 + lift);
+    cr.line_to(x + 6.0, y - 7.0 + lift);
+    let _ = cr.fill();
+    text(cr, x - 5.0, y - 14.0 + lift, &label, CREAM);
 }
 
 impl Office {
@@ -1421,12 +1447,28 @@ impl Office {
                 52.0,
                 84.0,
                 me,
-                tr!("Talk to {name}", name = p.name.as_str()),
+                match &p.talk {
+                    Some(Talk::Asks(c)) => tr!(
+                        "{name} asked {colleague} something and waits for the answer. Click to read.",
+                        name = p.name.as_str(),
+                        colleague = c.as_str()
+                    ),
+                    Some(Talk::Answers(c)) => tr!(
+                        "{name} answers {colleague}. Click to read.",
+                        name = p.name.as_str(),
+                        colleague = c.as_str()
+                    ),
+                    None => tr!("Talk to {name}", name = p.name.as_str()),
+                },
             );
             match p.doing {
                 Doing::Waiting => bubble(cr, cx + 26.0, desk_y - 74.0, "?", RED, t),
                 Doing::Done => bubble(cr, cx + 26.0, desk_y - 74.0, "!", TEAL, t),
-                _ => {}
+                _ => {
+                    if let Some(Talk::Asks(c) | Talk::Answers(c)) = &p.talk {
+                        talk_bubble(cr, cx + 34.0, desk_y - 74.0, c, t);
+                    }
+                }
             }
         } else {
             set(cr, INK);

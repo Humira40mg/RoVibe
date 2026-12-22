@@ -1837,6 +1837,8 @@ pub fn relay_from_transcript(jsonl: &str, previous: Option<&str>, why: &str) -> 
             continue;
         }
         match role {
+            // A colleague's words are not the user's.
+            "user" if !crate::teamtalk::parse(&text).is_empty() => {}
             "user" => user.push(text),
             "assistant" => last_answer = Some(text),
             _ => {}
@@ -1939,6 +1941,21 @@ pub fn transcript_text(jsonl: &str) -> String {
         if text.is_empty() || text.starts_with("<command-") || text.starts_with("<local-command") {
             continue;
         }
+        // What a colleague wrote is never taken for the user's word (coffee breaks learn from the user's).
+        let theirs = if role == "user" {
+            crate::teamtalk::parse(&text)
+        } else {
+            vec![]
+        };
+        let (role, text) = if theirs.is_empty() {
+            (role, text)
+        } else {
+            let t: Vec<String> = theirs
+                .iter()
+                .map(|m| format!("{}: {}", m.from, m.text))
+                .collect();
+            ("colleague (not the user)", t.join("\n"))
+        };
         if role != last_role {
             let when = v["timestamp"].as_str().unwrap_or_default();
             let when = when.get(..16).unwrap_or(when).replace('T', " ");

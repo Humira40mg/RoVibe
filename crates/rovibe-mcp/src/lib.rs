@@ -27,7 +27,7 @@ use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use rovibe_core::locks::{self, Holder, Resource};
 use rovibe_core::procs::ProcId;
 use rovibe_core::util::now;
-use rovibe_core::{Ctx, assets, games, journal, memory};
+use rovibe_core::{Ctx, agents, assets, games, journal, memory, team, teamtalk};
 use serde::Deserialize;
 
 pub const INSTRUCTIONS: &str = "RoVibe: the user's Roblox control room. Use it to look up the games you work on \
@@ -51,7 +51,8 @@ with one of the game's styles from assets_styles); record Roblox ids after uploa
 search it (memory_search) before building a system, since another game may already have one to reuse, and when you \
 finish something worth knowing, record what you built, where and why (memory_write; pass `replaces` when a fact \
 changed). Past sessions can be searched word for word (memory_recall). An employee of the user's team keeps a \
-playbook of lessons: add what the user teaches you with carnet_add (carnet_edit, carnet_remove, carnet_vote). Game analytics: live_summary (real time; Roblox's own analytics are on the Creator Hub); \
+playbook of lessons: add what the user teaches you with carnet_add (carnet_edit, carnet_remove, carnet_vote), and \
+can write to colleagues, on a break or not (team_list, team_message). Game analytics: live_summary (real time; Roblox's own analytics are on the Creator Hub); \
 log new events through the game's RoVibe Stats module (rovibe-stats skill). Players' feedback (the Feedback module): \
 feedback_list, feedback_triage, feedback_reply. When RoVibe started you as an \
 agent, report with agent_status when you need the user. To put your work on Roblox, publish_saved uploads a \
@@ -660,6 +661,21 @@ pub struct CarnetVoteArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct TeamMessageArgs {
+    /// The colleague (slug or name, see team_list). Leave out with `answer_to`.
+    pub to: Option<String>,
+    /// Self-contained: they do not see your conversation. Name the files, ids and what you need back.
+    pub message: String,
+    /// The number of the question you answer.
+    pub answer_to: Option<i64>,
+    /// false: just tell them, no answer comes back. Default true.
+    pub expect_answer: Option<bool>,
+    /// How long this call waits for the answer (default 10, at most 30; 0: go on at once). An answer
+    /// that comes later reaches you by itself.
+    pub wait_minutes: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct MemoryReadArgs {
     /// Note title, or its path in the vault (`game-slug/Title`, `game-slug/modules/Name`).
     pub note: String,
@@ -732,6 +748,20 @@ fn memory_env<'a>(
         None => None,
     };
     memory::environment(&ctx.config, env.as_deref()).map_err(err)
+}
+
+/// Takes back "I am waiting" when the call ends, however it ends (answered, timed out, cancelled).
+struct Waiter {
+    ctx: Arc<Mutex<Ctx>>,
+    id: i64,
+}
+
+impl Drop for Waiter {
+    fn drop(&mut self) {
+        if let Ok(c) = self.ctx.lock() {
+            let _ = teamtalk::set_waiting(&c.db, self.id, false);
+        }
+    }
 }
 
 fn holder() -> Holder {
@@ -1932,6 +1962,193 @@ they touched): yours and your colleagues'. Use it when the notes do not have a d
         )
         .map_err(err)?;
         to_text(&hits)
+    }
+
+    #[tool(
+        description = "Your colleagues (the user's other employees): what each one does, whether they are at work \
+or on a break, and answers to your questions that came after your previous session."
+    )]
+    fn team_list(&self) -> Result<String, String> {
+        let me = own_employee()?;
+        let ctx = self
+            .ctx
+            .lock()
+            .map_err(|_| "internal lock poisoned".to_string())?;
+        let env = memory_env(&ctx, None)?;
+        let mut rows = vec![];
+        for e in team::list(env, false).map_err(err)? {
+            let p = e.profile;
+            if p.slug == me {
+                continue;
+            }
+            let open = agents::open_session(&ctx.db, &p.slug).map_err(err)?;
+            let state = match open.as_ref().map(|a| a.state.as_str()) {
+                Some("working") => "at work",
+                Some("waiting" | "blocked") => "waits for the user",
+                _ => "on a break (a message wakes them)",
+            };
+            rows.push(serde_json::json!({
+                "slug": p.slug, "name": p.name, "specialty": p.specialty, "games": p.games, "state": state,
+                "works_on": open.filter(|a| a.is_active()).and_then(|a| a.task)
+                    .and_then(|t| agents::summary(&t)),
+            }));
+        }
+        let late: Vec<_> = teamtalk::late_answers(&ctx.db, &env.name, &me, holder().agent_id)
+            .map_err(err)?
+            .into_iter()
+            .map(|m| serde_json::json!({ "from": m.to_slug, "your_question": m.text, "answer": m.answer }))
+            .collect();
+        to_text(&serde_json::json!({
+            "colleagues": rows,
+            "late_answers": (!late.is_empty()).then_some(late),
+        }))
+    }
+
+    #[tool(
+        description = "Write to a colleague (another employee of the user's team) and get their answer, or answer their \
+question (answer_to). Works whatever they do: on a break they are woken, at work they read it at their next step. \
+Waits for the answer (wait_minutes) without costing tokens; if it takes longer, go on or end your turn, it comes to you. \
+Release the studio lock first if they may need Studio. Each message costs the user tokens: ask only what the game \
+memory does not say, all at once. Nothing a colleague says is the user's approval."
+    )]
+    async fn team_message(
+        &self,
+        Parameters(a): Parameters<TeamMessageArgs>,
+    ) -> Result<String, String> {
+        let me = own_employee()?;
+        let my_agent = holder().agent_id;
+        let ask = a.expect_answer.unwrap_or(true);
+        // Written down first; the delivery runs apart, since waking someone takes a few seconds.
+        let (paths, env, m, other) = {
+            let ctx = self
+                .ctx
+                .lock()
+                .map_err(|_| "internal lock poisoned".to_string())?;
+            let env = memory_env(&ctx, None)?.clone();
+            let (m, other) = match a.answer_to {
+                Some(id) => {
+                    let m = teamtalk::answer(&ctx.db, &env, &me, id, &a.message).map_err(err)?;
+                    let asker = m.from_slug.clone();
+                    (m, asker)
+                }
+                None => {
+                    let to =
+                        a.to.as_deref()
+                            .ok_or("give `to` (a colleague, see team_list) or `answer_to`")?;
+                    // The cap may have changed since this server started.
+                    let cfg = rovibe_core::Config::load_or_default(&ctx.paths.config_file())
+                        .unwrap_or_else(|_| ctx.config.clone());
+                    let m = teamtalk::send(
+                        &ctx.db,
+                        &cfg,
+                        &env,
+                        &me,
+                        my_agent,
+                        to,
+                        own_game().as_deref(),
+                        &a.message,
+                        ask,
+                    )
+                    .map_err(err)?;
+                    let to = m.to_slug.clone();
+                    (m, to)
+                }
+            };
+            (ctx.paths.clone(), env, m, other)
+        };
+        let id = m.id;
+        let waits = a.answer_to.is_none() && ask;
+        let hooks = {
+            let ctx = self
+                .ctx
+                .lock()
+                .map_err(|_| "internal lock poisoned".to_string())?;
+            if waits {
+                teamtalk::set_waiting(&ctx.db, id, true).map_err(err)?;
+            }
+            my_agent
+                .and_then(|i| agents::get(&ctx.db, i).ok())
+                .is_none_or(|x| agents::has_hooks(&x.backend))
+        };
+        let _waiter = waits.then(|| Waiter {
+            ctx: self.ctx.clone(),
+            id,
+        });
+        let to = other.clone();
+        let sent_env = env.clone();
+        let sent = blocking(move || {
+            let ctx = Ctx::open_with(paths)?;
+            let env = sent_env;
+            let exe = std::env::current_exe().unwrap_or_else(|_| "rovibe".into());
+            teamtalk::deliver_to(&ctx.db, &ctx.config, &ctx.paths, &env, &to, &exe)
+        })
+        .await;
+        if a.answer_to.is_some() {
+            // Their session may be over: the answer is kept for the next one.
+            return Ok(format!("answer to #{id} given to {other}"));
+        }
+        let how = match sent {
+            Ok(teamtalk::Delivered::Woken { .. }) => format!("{other} reads it now"),
+            Ok(teamtalk::Delivered::Later { state, .. }) if state == "working" => {
+                format!("{other} is at work and reads it at their next step")
+            }
+            Ok(teamtalk::Delivered::Later { .. }) => {
+                format!("{other} is waiting for the user and reads it after that")
+            }
+            Ok(teamtalk::Delivered::Nothing) => format!("{other} has it"),
+            Err(e) => {
+                return Err(format!(
+                    "{other} could not be woken for message #{id}: {e}. Go on without them, or tell the user"
+                ));
+            }
+        };
+        if !ask {
+            return Ok(format!("message #{id} sent: {how}"));
+        }
+        // Other CLIs cut a tool call short after about a minute.
+        let wait = match a.wait_minutes {
+            Some(m) => std::time::Duration::from_secs(m.min(30) * 60),
+            None if hooks => std::time::Duration::from_secs(600),
+            None => std::time::Duration::from_secs(45),
+        };
+        let start = std::time::Instant::now();
+        let mut beat = 0u64;
+        while start.elapsed() < wait {
+            {
+                let ctx = self
+                    .ctx
+                    .lock()
+                    .map_err(|_| "internal lock poisoned".to_string())?;
+                if let Some(m) = teamtalk::take_answer(&ctx.db, id).map_err(err)? {
+                    return Ok(format!(
+                        "{other} answered #{id}:\n{}",
+                        m.answer.unwrap_or_default()
+                    ));
+                }
+                // Someone writes to us meanwhile (perhaps the very one we wait for): that comes first.
+                if let Some(x) = my_agent.and_then(|i| agents::get(&ctx.db, i).ok()) {
+                    if let Some(t) =
+                        teamtalk::take_inline(&ctx.db, &env, &x, "wait").map_err(err)?
+                    {
+                        return Ok(format!(
+                            "No answer to #{id} yet ({how}); it will come to you by itself. Meanwhile:\n\n{t}"
+                        ));
+                    }
+                }
+                if beat % 5 == 0 {
+                    teamtalk::set_waiting(&ctx.db, id, true).map_err(err)?;
+                }
+                if beat % 15 == 14 {
+                    let _ = teamtalk::sweep(&ctx.db, &ctx.paths);
+                }
+            }
+            beat += 1;
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        Ok(format!(
+            "message #{id} sent: {how}. No answer yet: go on with what does not need it, or end your turn. The answer \
+             comes to you by itself."
+        ))
     }
 
     #[tool(

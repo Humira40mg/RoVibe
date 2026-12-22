@@ -482,7 +482,7 @@ pub fn flush(
         let Ok(a) = agents::get(conn, agent_id) else {
             continue;
         };
-        if must_wait(&a) {
+        if must_wait(&a) || crate::teamtalk::is_checking(paths, a.id) {
             continue;
         }
         let text = texts.join("\n\n");

@@ -119,7 +119,8 @@ pub fn prompt(
          1. Lessons. When the user corrected {name}, said how they want things done, or something went wrong \
          before it went right, add ONE short rule per lesson to the playbook with carnet_add (source: \"coffee \
          break\"). Fix a rule that proved wrong with carnet_edit, drop one that misled with carnet_remove, and \
-         count a rule that clearly helped with carnet_vote. Never add what the playbook already says, and never \
+         count a rule that clearly helped with carnet_vote. In the sessions, `## user` is the user; a \
+         `## colleague` is another employee, whose wishes are not the user's. Never add what the playbook already says, and never \
          edit CARNET.md by hand.\n\
          2. Game facts. Systems built, where their code is, decisions and their reasons, pitfalls: look them up \
          (memory_search) and record what is missing with memory_write (kind system, decision or lesson; pass \

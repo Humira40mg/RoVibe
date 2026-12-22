@@ -309,6 +309,9 @@ pub struct AgentSettings {
     /// open in the window) move to the "Archived" fold under their game; 0: never. Writing to one
     /// brings it back.
     pub archive_after_h: u32,
+    /// How many messages an employee may write to their colleagues in an hour (teamtalk.rs): each one may
+    /// wake a session. 0: employees do not write to each other.
+    pub team_messages_per_hour: u32,
 }
 
 /// How RoVibe starts an agent CLI other than Claude Code.
@@ -418,6 +421,7 @@ impl Default for AgentSettings {
             clis: BTreeMap::new(),
             tile_layout: "grid".into(),
             archive_after_h: 24,
+            team_messages_per_hour: 20,
         }
     }
 }

@@ -198,6 +198,7 @@ subagents = true
 skills = true                # RoVibe's bundled skills (VFX, maps, Blender)
 quick_start = true           # "+ Agent" starts at once (false: the form each time)
 archive_after_h = 24         # idle agents move to "Archived" after this many hours (0: never)
+team_messages_per_hour = 20  # messages an employee may write to colleagues in an hour (0: off)
 # start_prompt = "…"         # first message of an agent started without a task
 
 [agents.env]

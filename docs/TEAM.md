@@ -188,6 +188,33 @@ checker, the playtester and the audio intern with Sonnet at high effort. A sub-a
 its model never touches its boss's cache. `[agents.subagent_models]` changes them, as `rovibe-checker = "haiku"` or
 `rovibe-audio = "opus:xhigh"`.
 
+## Employees talk to each other
+
+An employee can write to a colleague: a question they answer better, work theirs depends on, a problem found in it.
+Their briefing lists the colleagues; the MCP tools are `team_list` and `team_message` ([MCP_TOOLS.md](MCP_TOOLS.md)).
+The colleague gets it wherever they are:
+
+| The colleague is | What happens |
+| --- | --- |
+| On a break (no session, or a finished turn) | RoVibe wakes them: in the same conversation when it ended less than an hour ago on the same game, otherwise in a new one (reading a long cold conversation again costs more; they can still search it). The background coffee break goes on beside it. |
+| At work | They read it with the result of their next tool call (`rovibe team inbox`, a `PostToolUse` hook), answer, and go on. If their turn ends first, it is their next prompt. |
+| Waiting for a colleague's answer | Their wait ends with the message, so two employees who ask each other something never block each other. |
+| Waiting for you (a permission, a question) | They read it once you have answered. |
+
+The asker's tool call waits up to 10 minutes, which costs no tokens; a later answer comes to them by itself. The answer
+is what the colleague sends with `answer_to`, or their last message of the turn. If their session fails, is stopped
+or cannot start, the asker is told. An answer that comes after the asker's session ended is in `team_list` of the next one.
+
+- Colleagues' messages say they are not from you and approve nothing in your name. Archives mark them
+  `## colleague (not the user)`, so a coffee break does not take them for your wishes.
+- A turn started by a colleague leaves no report and no "finished" notification.
+- You see it all: the messaging window of either one shows the exchange (teal bubbles), the office shows a bubble with the
+  other's name, and `rovibe team messages [employee]` lists everything.
+- `[agents] team_messages_per_hour` (20) is the most each employee may write in an hour; `0` turns it off.
+
+Codex, OpenCode and Antigravity have no hooks: a message is typed into their terminal, they answer with the tool, and their
+own calls wait 45 seconds by default.
+
 ## A team per game
 
 The game selected in the sidebar shows its team: under the game, its employees and what they are doing (at work,

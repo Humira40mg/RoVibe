@@ -1011,7 +1011,7 @@ pub fn guard_hook(cfg: &Config, rovibe: &Path) -> Value {
 /// agent's own state, asset cards and reuse, and players' feedback (the developer hands it to agents; `stats.feedback_agent_replies =
 /// "draft"` keeps their replies for the developer's yes). Locks, `studio_switch` and asset changes still
 /// ask (permission mode permitting).
-pub const ROVIBE_ALLOWED: [&str; 36] = [
+pub const ROVIBE_ALLOWED: [&str; 38] = [
     "game_list",
     "game_show",
     "lock_status",
@@ -1036,6 +1036,8 @@ pub const ROVIBE_ALLOWED: [&str; 36] = [
     "carnet_edit",
     "carnet_remove",
     "carnet_vote",
+    "team_list",
+    "team_message",
     "live_summary",
     "live_errors",
     "feedback_list",
@@ -1140,6 +1142,16 @@ pub fn session_settings(
         v["env"]["CLAUDE_CODE_GOAL_CHECKIN_MINUTES"] = json!("0");
     }
     v["crossSessionInbound"] = json!("hold");
+    // Colleagues' messages reach an employee at work with the result of a tool call (teamtalk.rs).
+    if env.contains_key("ROVIBE_EMPLOYEE") && cfg.agents.team_messages_per_hour > 0 {
+        let inbox = format!(
+            "{home}{} team inbox --agent {agent_id}",
+            shell_quote(&rovibe.to_string_lossy())
+        );
+        if let Some(list) = v["hooks"]["PostToolUse"].as_array_mut() {
+            list.push(json!({ "hooks": [{ "type": "command", "command": inbox, "timeout": 5 }] }));
+        }
+    }
     // The work's checks (checks.rs): a Luau file's problems before the first change, the new ones after
     // each change, and the mission's checks before the agent may stop (Claude waits for all three).
     if cfg.checks.enabled {
@@ -1397,6 +1409,16 @@ pub struct Launch {
     pub cwd: PathBuf,
 }
 
+/// What Claude Code tells the processes a session starts about that session.
+const SESSION_VARS: [&str; 6] = [
+    "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_BRIDGE_SESSION_ID",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_PROJECT_DIR",
+];
+
 impl Launch {
     /// The command, with every `ROVIBE_*` variable of this process left out: whatever `claude` or
     /// tmux start (a daemon, a server) must not carry RoVibe's identity to sessions it serves later.
@@ -1406,6 +1428,11 @@ impl Launch {
             if k.to_string_lossy().starts_with("ROVIBE_") {
                 c.env_remove(&k);
             }
+        }
+        // An employee's own session may start this one (teamtalk.rs, through its MCP server or a hook):
+        // the new session is not a part of that one.
+        for k in SESSION_VARS {
+            c.env_remove(k);
         }
         c.args(&self.args).current_dir(&self.cwd);
         c
@@ -2136,6 +2163,14 @@ pub fn start(
                 (Some(m), Some(d)) => Some(format!("{}\n\n{}", m.trim_end(), d.trim_end())),
                 (m, d) => m.or(d),
             };
+            // The colleagues they can write to.
+            let colleagues = cfg
+                .environment(&g.environment)
+                .and_then(|env| crate::teamtalk::briefing(cfg, env, a.employee.as_deref()?));
+            let memory = match (memory, colleagues) {
+                (Some(m), Some(d)) => Some(format!("{}\n\n{}", m.trim_end(), d.trim_end())),
+                (m, d) => m.or(d),
+            };
             // And the game map.
             let memory = match (
                 memory,
@@ -2611,11 +2646,15 @@ pub fn transcript_path(paths: &Paths, id: i64) -> Option<PathBuf> {
 /// One message of a conversation, for the chat window.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ChatMessage {
-    /// `user` or `assistant`.
+    /// `user`, `assistant`, `colleague` (they wrote to this employee) or `to_colleague` (this employee
+    /// wrote to them).
     pub role: String,
     pub text: String,
     /// ISO time, when the transcript has one.
     pub at: Option<String>,
+    /// The colleague's name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub colleague: Option<String>,
 }
 
 /// The conversation of a Claude Code transcript: what the user wrote and what the agent answered,
@@ -2653,6 +2692,20 @@ pub fn chat_messages(jsonl: &str) -> Vec<ChatMessage> {
             continue;
         }
         let at = v["timestamp"].as_str().map(str::to_string);
+        let theirs = if role == "user" {
+            crate::teamtalk::parse(text)
+        } else {
+            vec![]
+        };
+        if !theirs.is_empty() {
+            out.extend(theirs.into_iter().map(|m| ChatMessage {
+                role: "colleague".into(),
+                text: m.text,
+                at: at.clone(),
+                colleague: Some(m.from),
+            }));
+            continue;
+        }
         match out.last_mut() {
             Some(m) if m.role == role => {
                 m.text.push_str("\n\n");
@@ -2665,6 +2718,7 @@ pub fn chat_messages(jsonl: &str) -> Vec<ChatMessage> {
                 role: role.into(),
                 text: text.to_string(),
                 at,
+                colleague: None,
             }),
         }
     }

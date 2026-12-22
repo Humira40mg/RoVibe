@@ -184,6 +184,13 @@ pub fn on_hook(
                 return None;
             }
             let prompt = input["prompt"].as_str()?.trim();
+            // A colleague's message: their words, without RoVibe's lines around them.
+            let theirs: Vec<String> = crate::teamtalk::parse(prompt)
+                .into_iter()
+                .map(|m| m.text)
+                .collect();
+            let theirs = theirs.join("\n");
+            let prompt = if theirs.is_empty() { prompt } else { &theirs };
             if prompt.starts_with('/') || prompt.chars().count() < 8 {
                 return None;
             }
@@ -212,7 +219,10 @@ pub fn on_hook(
             Some(COMPACT_KEEP.to_string())
         }
         "Stop" => {
-            report(env, a, input);
+            // An answer to a colleague goes to them, not on the user's pile (nor over a mission's report).
+            if !crate::teamtalk::colleague_turn(conn, a.id) {
+                report(env, a, input);
+            }
             archive(conn, cfg, env, a, input, ARCHIVE_EVERY_S);
             crate::semantic::spawn_if_due(cfg, env, rovibe);
             None

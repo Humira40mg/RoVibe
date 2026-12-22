@@ -14,7 +14,7 @@ use rovibe_core::team::{self, Employee, Mission};
 use rovibe_core::usage;
 
 use crate::dialogs::{AgentRequest, Shared, StartDone};
-use crate::office::{Doing, Hit, Office, Person, Reserve};
+use crate::office::{Doing, Hit, Office, Person, Reserve, Talk};
 use crate::studio_page::run_rovibe;
 
 mod mission_report;
@@ -699,8 +699,31 @@ impl TeamPage {
                 })
                 .collect()
         };
+        // Who talks with whom right now (a colleague may be on another game's team).
+        let talks: Vec<Option<Talk>> = {
+            let c = self.ctx.borrow();
+            let name = |slug: String| {
+                env.as_ref()
+                    .and_then(|env| team::get(env, &slug).ok())
+                    .map(|e| e.profile.name)
+                    .unwrap_or(slug)
+            };
+            people
+                .iter()
+                .map(|e| {
+                    let (env, slug) = (env.as_ref()?, &e.profile.slug);
+                    let live = live_session(&agents, slug)?;
+                    rovibe_core::teamtalk::waits_for(&c.db, &env.name, slug)
+                        .map(|s| Talk::Asks(name(s)))
+                        .or_else(|| {
+                            rovibe_core::teamtalk::answering(&c.db, live.id)
+                                .map(|s| Talk::Answers(name(s)))
+                        })
+                })
+                .collect()
+        };
         let sig = format!(
-            "{game:?}|{captures:?}|{:?}|{interns:?}|{:?}|{:?}|{:?}|{:?}",
+            "{game:?}|{talks:?}|{captures:?}|{:?}|{interns:?}|{:?}|{:?}|{:?}|{:?}",
             env.as_ref().map(|e| &e.name),
             people,
             missions,
@@ -744,7 +767,8 @@ impl TeamPage {
                 .iter()
                 .zip(&missions)
                 .zip(captures)
-                .map(|((e, ms), capture)| {
+                .zip(talks)
+                .map(|(((e, ms), capture), talk)| {
                     let p = &e.profile;
                     let live = live_session(&agents, &p.slug);
                     let doing = match live {
@@ -770,6 +794,7 @@ impl TeamPage {
                         })
                         .unwrap_or_default();
                     Person {
+                        talk,
                         interns,
                         slug: p.slug.clone(),
                         name: p.name.clone(),
