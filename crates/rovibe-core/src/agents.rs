@@ -1107,7 +1107,7 @@ pub fn guard_hook(cfg: &Config, rovibe: &Path) -> Value {
 /// agent's own state, asset cards and reuse, and players' feedback (the developer hands it to agents; `stats.feedback_agent_replies =
 /// "draft"` keeps their replies for the developer's yes). Locks, `studio_switch` and asset changes still
 /// ask (permission mode permitting).
-pub const ROVIBE_ALLOWED: [&str; 38] = [
+pub const ROVIBE_ALLOWED: [&str; 41] = [
     "game_list",
     "game_show",
     "lock_status",
@@ -1146,6 +1146,9 @@ pub const ROVIBE_ALLOWED: [&str; 38] = [
     "blender_view_asset",
     "blender_import",
     "blender_reset",
+    "video_project",
+    "video_music",
+    "video_montage",
 ];
 
 pub fn session_settings(

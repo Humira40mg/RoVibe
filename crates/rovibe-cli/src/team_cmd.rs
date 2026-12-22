@@ -55,6 +55,10 @@ pub enum TeamCmd {
         #[arg(long)]
         env: Option<String>,
     },
+    /// Hire the video editor RoVibe comes with (they film the games and cut their presentation videos), in
+    /// each environment that has games. The window does it at start; done once, and not when someone on the
+    /// team already has that job.
+    VideoEditor,
     /// The team (with --all, those who left too).
     List {
         #[arg(long)]
@@ -408,6 +412,52 @@ pub fn team_cmd(c: TeamCmd, json: bool) -> anyhow::Result<()> {
                 display_path(&emp.dir),
                 emp.profile.slug
             );
+            Ok(())
+        }
+        TeamCmd::VideoEditor => {
+            let mut hired = vec![];
+            let mut notes = vec![];
+            for e in &ctx.config.environments {
+                let games = rovibe_core::games::list_active(&ctx.db, Some(&e.name))?;
+                if games.is_empty() {
+                    continue;
+                }
+                // An environment on a disk that is not there waits for the next time.
+                match team::ensure_video_editor(e, &lang(&ctx), git) {
+                    Ok(Some(emp)) => {
+                        journal::log(
+                            &ctx.db,
+                            "rovibe",
+                            None,
+                            "team.hire",
+                            &json!({ "employee": emp.profile.slug, "environment": e.name }),
+                        )?;
+                        hired.push(json!({
+                            "environment": e.name,
+                            "slug": emp.profile.slug,
+                            "name": emp.profile.name,
+                        }));
+                    }
+                    Ok(None) => {}
+                    Err(x) => notes.push(format!("{x:#}")),
+                }
+            }
+            if json {
+                return print_json(&json!({ "hired": hired, "notes": notes }));
+            }
+            if hired.is_empty() {
+                println!("nobody to hire");
+            }
+            for h in &hired {
+                println!(
+                    "{} joined the team of « {} »: video editor",
+                    h["name"].as_str().unwrap_or_default(),
+                    h["environment"].as_str().unwrap_or_default()
+                );
+            }
+            for n in notes {
+                println!("  note: {n}");
+            }
             Ok(())
         }
         TeamCmd::List { all, env } => {

@@ -112,6 +112,7 @@ mod tests {
             "building-maps",
             "roblox-method",
             "roblox-retention",
+            "roblox-video",
             "roblox-libraries",
             "blender-core",
             "blender-asset-qa",

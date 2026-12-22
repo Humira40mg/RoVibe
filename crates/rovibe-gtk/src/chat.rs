@@ -5,6 +5,9 @@
 //! The box grows with the text, up to [`BOX_MAX`] (Enter sends, Shift+Enter goes to the next line). Pictures
 //! and files go with a message: pasted (Ctrl+V), dropped on the window or picked with the + button. They are
 //! copied for the agent (rovibe_core::attachments) and shown in the conversation.
+//!
+//! The video editor has one conversation per game (`per_game`): once they worked for another game, the next
+//! message starts a fresh one. What they keep is in their lessons and in the memory of each game.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -111,6 +114,10 @@ pub struct ChatArgs {
     pub name: String,
     pub cli: String,
     pub games: Vec<Game>,
+    /// The game shown in the window: what a new conversation is about.
+    pub game: Option<String>,
+    /// Their conversation is about one game, and is not carried over to another (the video editor).
+    pub per_game: bool,
     pub start: Rc<dyn Fn(AgentRequest, StartDone)>,
     pub open_agent: Rc<dyn Fn(i64)>,
     pub toast: Rc<dyn Fn(&str)>,
@@ -126,6 +133,11 @@ fn session(ctx: &Shared, slug: &str) -> Option<Agent> {
         .into_iter()
         .filter(|a| a.employee.as_deref() == Some(slug))
         .max_by_key(|a| a.id)
+}
+
+/// The session a chat about `game` goes on with: their newest, when it is about that game.
+fn session_on(ctx: &Shared, slug: &str, game: Option<&str>) -> Option<Agent> {
+    session(ctx, slug).filter(|s| game.is_none() || s.game.as_deref() == game)
 }
 
 /// Whether a message can reach `a` (it runs, or Claude Code can resume it).
@@ -356,6 +368,33 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
     resolve.set_tooltip_text(Some(rovibe_core::i18n::tr(crate::team_page::RESOLVE_TIP)));
     resolve.set_visible(false);
     header.pack_start(&resolve);
+    // The game this conversation is about, for someone who has one per game: the one of the session that runs,
+    // else the one shown in the window.
+    let about = Rc::new(Cell::new(0usize));
+    let of_game: Rc<dyn Fn() -> Option<String>> = {
+        let (a, about) = (a.clone(), about.clone());
+        Rc::new(move || {
+            a.per_game
+                .then(|| a.games.get(about.get()).map(|g| g.slug.clone()))
+                .flatten()
+        })
+    };
+    let pick_game =
+        gtk::DropDown::from_strings(&a.games.iter().map(|g| g.name.as_str()).collect::<Vec<_>>());
+    if a.per_game {
+        let at = |slug: Option<&str>| a.games.iter().position(|g| Some(g.slug.as_str()) == slug);
+        let running = session(&ctx, &a.slug).filter(|s| s.is_active());
+        let i = at(running.as_ref().and_then(|s| s.game.as_deref()))
+            .or_else(|| at(a.game.as_deref()))
+            .unwrap_or(0);
+        about.set(i);
+        pick_game.set_selected(i as u32);
+        pick_game.set_tooltip_text(Some(tr!(
+            "The game you talk about: each game has its own conversation"
+        )));
+        pick_game.set_visible(a.games.len() > 1);
+        header.pack_start(&pick_game);
+    }
     let page = adw::ToolbarView::new();
     page.add_top_bar(&header);
     page.set_content(Some(&scroll));
@@ -381,9 +420,10 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
     };
     let refresh: Rc<dyn Fn()> = {
         let resolve = resolve.clone();
-        let (ctx, a, list, scroll, status, shown, pending, thumbs, heard, aloud, fail) = (
+        let (ctx, a, of_game, list, scroll, status, shown, pending, thumbs, heard, aloud, fail) = (
             ctx.clone(),
             a.clone(),
+            of_game.clone(),
             list.clone(),
             scroll.clone(),
             status.clone(),
@@ -395,7 +435,14 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
             fail.clone(),
         );
         Rc::new(move || {
-            let s = session(&ctx, &a.slug);
+            let game = of_game();
+            let s = session_on(&ctx, &a.slug, game.as_deref());
+            // Busy for another game: they answer about this one afterwards.
+            let elsewhere = s
+                .is_none()
+                .then(|| session(&ctx, &a.slug).filter(|s| s.is_active()))
+                .flatten()
+                .and_then(|s| s.game);
             let mut msgs: Vec<ChatMessage> = s
                 .as_ref()
                 .and_then(|s| agents::transcript_path(&ctx.borrow().paths, s.id))
@@ -440,6 +487,16 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
                     .map(|w| tr!("{name} waits for you: {w}", name = a.name.as_str(), w))
                     .unwrap_or_else(|| tr!("{name} waits for you", name = a.name.as_str())),
                 Some(s) if reachable(s) => String::new(),
+                None if elsewhere.is_some() => tr!(
+                    "{name} is busy with {game}: write once they are done, or stop them first.",
+                    name = a.name.as_str(),
+                    game = elsewhere
+                        .as_deref()
+                        .and_then(|e| a.games.iter().find(|g| g.slug == e))
+                        .map(|g| g.name.as_str())
+                        .or(elsewhere.as_deref())
+                        .unwrap_or_default()
+                ),
                 _ => tr!("No conversation yet: your message starts one (not a mission).",)
                     .to_string(),
             };
@@ -468,7 +525,7 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
                 resolve.set_visible(waits);
                 resolve.set_sensitive(true);
             }
-            let sig = format!("{state}|{}|{:?}", msgs.len(), msgs.last());
+            let sig = format!("{game:?}|{state}|{}|{:?}", msgs.len(), msgs.last());
             if *shown.borrow() == sig {
                 return;
             }
@@ -513,6 +570,20 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
             glib::ControlFlow::Continue
         });
     }
+    if a.per_game {
+        let (about, pending, heard, refresh) = (
+            about.clone(),
+            pending.clone(),
+            heard.clone(),
+            refresh.clone(),
+        );
+        pick_game.connect_selected_notify(move |d| {
+            about.set(d.selected() as usize);
+            *pending.borrow_mut() = None;
+            *heard.borrow_mut() = None;
+            refresh();
+        });
+    }
     dialog.connect_closed(move |_| {
         open.set(false);
         crate::speak::stop();
@@ -539,16 +610,16 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
     }
 
     {
-        let (ctx, a, d) = (ctx.clone(), a.clone(), dialog.clone());
-        screen.connect_clicked(
-            move |_| match session(&ctx, &a.slug).filter(|s| s.is_active()) {
+        let (ctx, a, d, of_game) = (ctx.clone(), a.clone(), dialog.clone(), of_game.clone());
+        screen.connect_clicked(move |_| {
+            match session_on(&ctx, &a.slug, of_game().as_deref()).filter(|s| s.is_active()) {
                 Some(s) => {
                     d.close();
                     (a.open_agent)(s.id);
                 }
                 None => (a.toast)(tr!("No session runs: write to them to start one.")),
-            },
-        );
+            }
+        });
     }
 
     // The files given for the next message, as copied, in the order they came.
@@ -695,9 +766,10 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
     }
 
     let do_send: Rc<dyn Fn()> = {
-        let (ctx, a, view, send, add, pending, refresh, status, files, show_given) = (
+        let (ctx, a, of_game, view, send, add, pending, refresh, status, files, show_given) = (
             ctx.clone(),
             a.clone(),
+            of_game.clone(),
             view.clone(),
             send.clone(),
             add.clone(),
@@ -758,13 +830,17 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
                 }
                 view2.grab_focus();
             };
-            match session(&ctx, &a.slug).filter(reachable) {
+            let game = of_game();
+            match session_on(&ctx, &a.slug, game.as_deref()).filter(reachable) {
                 Some(s) => run_rovibe(
                     vec!["agent".into(), "send".into(), s.id.to_string(), text],
                     move |r| done(r.map(|_| ())),
                 ),
                 None => {
-                    let Some(g) = a.games.first() else {
+                    // The game picked here, else the one shown in the window when they work on it.
+                    let on = game.or_else(|| a.game.clone());
+                    let on = a.games.iter().find(|g| Some(&g.slug) == on.as_ref());
+                    let Some(g) = on.or(a.games.first()) else {
                         return done(Err(tr!("Add a game first.").to_string()));
                     };
                     let done = Rc::new(done);

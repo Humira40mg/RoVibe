@@ -7,6 +7,7 @@
 //! Every tool here is reachable by an agent. Nothing in this crate may publish a place to players
 //! (plan §8): `publish_saved` uploads versions players never see (`rovibe_core::places::Saved`).
 
+pub mod filming;
 pub mod fuzz;
 pub mod gateway;
 pub mod ops;
@@ -15,6 +16,7 @@ pub mod playtest;
 pub mod plugin_tools;
 pub mod studio_checks;
 pub mod studio_client;
+pub mod video_tools;
 pub mod visuals;
 
 use std::sync::{Arc, Mutex};
@@ -750,6 +752,43 @@ fn memory_env<'a>(
     memory::environment(&ctx.config, env.as_deref()).map_err(err)
 }
 
+/// The game a video tool works on: the given one, else this agent's.
+fn video_game(ctx: &Ctx, game: Option<&str>) -> anyhow::Result<games::Game> {
+    let g = game
+        .map(str::to_string)
+        .or_else(own_game)
+        .ok_or_else(|| anyhow::anyhow!("say which game"))?;
+    games::get(&ctx.db, &g)
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct VideoShootArgs {
+    /// Which video (its folder name); default: the newest of the game.
+    pub video: Option<String>,
+    /// Short name of the take (`boss-explodes`).
+    pub name: String,
+    /// What it shows, in one line.
+    pub about: Option<String>,
+    /// Default 10, at most 90.
+    pub seconds: Option<f64>,
+    /// Luau run on the server when the recording starts (it may wait).
+    pub code: Option<String>,
+    /// Luau run on the player's client when the recording starts (move the character, use a tool).
+    pub client_code: Option<String>,
+    pub camera: Option<filming::Camera>,
+    /// Show the game's own interface (default false; Roblox's is always hidden).
+    pub interface: Option<bool>,
+    /// The user plays while you record: they get a notification 5 seconds before. Ask them first.
+    pub you_play: Option<bool>,
+    /// Seconds of play before the recording (default 2, at most 60).
+    pub warmup: Option<u64>,
+    /// Words in the path of sounds that are music and were still heard.
+    pub mute: Option<Vec<String>>,
+    /// Words in the path of sounds silenced by mistake.
+    pub keep: Option<Vec<String>>,
+    pub sync_code: Option<bool>,
+}
+
 /// A colleague who has stood before a question to the user for this long is not waited for any more.
 const STUCK_S: i64 = 60;
 
@@ -940,10 +979,124 @@ async fn blocking<T: Send + 'static>(
 #[tool_router]
 impl RovibeServer {
     pub fn new(ctx: Ctx) -> Self {
+        let mut tool_router = Self::tool_router();
+        // The video tools are the video editor's: every tool listed costs each session tokens.
+        if let Ok(me) = own_employee() {
+            let editor = memory_env(&ctx, None)
+                .ok()
+                .and_then(|e| team::get(e, &me).ok())
+                .is_some_and(|e| team::is_video_editor(e.profile.specialty.as_deref()));
+            if !editor {
+                for t in [
+                    "video_project",
+                    "video_music",
+                    "video_shoot",
+                    "video_montage",
+                ] {
+                    tool_router.remove_route(t);
+                }
+            }
+        }
         RovibeServer {
             ctx: Arc::new(Mutex::new(ctx)),
-            tool_router: Self::tool_router(),
+            tool_router,
         }
+    }
+
+    #[tool(
+        description = "Presentation videos of a game: start one (title), see the newest one or another (its music with \
+tempo and bars, its takes with their strongest moments, its latest version), or add a file the user recorded as a \
+take (import). Read the roblox-video book first."
+    )]
+    async fn video_project(
+        &self,
+        Parameters(a): Parameters<video_tools::ProjectArgs>,
+    ) -> Result<rmcp::model::CallToolResult, String> {
+        let ctx = self.ctx.clone();
+        let (text, sheet) = blocking(move || {
+            let c = ctx
+                .lock()
+                .map_err(|_| anyhow::anyhow!("internal lock poisoned"))?;
+            let g = video_game(&c, a.game.as_deref())?;
+            video_tools::project(&c, &g, &a)
+        })
+        .await?;
+        Ok(with_images(text, sheet.as_slice()))
+    }
+
+    #[tool(
+        description = "The game's musics, to propose two or three to the user; then set the one THEY chose (choose or file, \
+with user_said: their words) and get its tempo, its bars, how loud each is and where it rises, to cut on it."
+    )]
+    async fn video_music(
+        &self,
+        Parameters(a): Parameters<video_tools::MusicArgs>,
+    ) -> Result<String, String> {
+        let ctx = self.ctx.clone();
+        blocking(move || {
+            let c = ctx
+                .lock()
+                .map_err(|_| anyhow::anyhow!("internal lock poisoned"))?;
+            let g = video_game(&c, a.game.as_deref())?;
+            video_tools::music(&c, &g, &a)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Film a take for a video: starts a play test and records Studio's view at 60 images per second, with \
+the game's sound effects and WITHOUT its music. code (server) and client_code start with the recording: make the moment \
+happen. camera: player, path, orbit or follow. you_play: the user plays while you record. Returns pictures of the take, its \
+strongest moments in seconds, and what music was silenced. Studio must be visible on the user's screen. Needs the \
+studio lock and your place open (studio_switch)."
+    )]
+    async fn video_shoot(
+        &self,
+        Parameters(a): Parameters<VideoShootArgs>,
+    ) -> Result<rmcp::model::CallToolResult, String> {
+        let r = filming::video_shoot(
+            &self.ctx,
+            filming::ShootArgs {
+                video: a.video,
+                name: a.name,
+                about: a.about,
+                seconds: a.seconds,
+                code: a.code,
+                client_code: a.client_code,
+                camera: a.camera,
+                interface: a.interface,
+                you_play: a.you_play,
+                warmup: a.warmup,
+                mute: a.mute.unwrap_or_default(),
+                keep: a.keep.unwrap_or_default(),
+                sync_code: a.sync_code,
+            },
+        )
+        .await
+        .map_err(err)?;
+        Ok(with_images(r.text, r.sheet.as_slice()))
+    }
+
+    #[tool(
+        description = "Cut the video on its music: shots counted in beats, mixed with the game's sound effects, 1080p at 60 \
+images per second. Returns the file, what to check, and one picture per shot. Each call makes a new version; without \
+shots it renders montage.json again (change one shot there instead of sending all of them)."
+    )]
+    async fn video_montage(
+        &self,
+        Parameters(a): Parameters<video_tools::MontageArgs>,
+    ) -> Result<rmcp::model::CallToolResult, String> {
+        // Rendering takes a while: the database is not held meanwhile.
+        let p = {
+            let c = self
+                .ctx
+                .lock()
+                .map_err(|_| "internal lock poisoned".to_string())?;
+            let g = video_game(&c, a.game.as_deref()).map_err(err)?;
+            rovibe_core::video::project(&c.config, &g, a.video.as_deref()).map_err(err)?
+        };
+        let (text, sheet) = blocking(move || video_tools::montage(&p, a)).await?;
+        Ok(with_images(text, sheet.as_slice()))
     }
 
     #[tool(
@@ -1954,13 +2107,20 @@ they touched): yours and your colleagues'. Use it when the notes do not have a d
             .lock()
             .map_err(|_| "internal lock poisoned".to_string())?;
         let env = memory_env(&ctx, a.game.as_deref())?;
+        // The video editor's past conversations stay with the game they were about.
+        let game = a.game.clone().or_else(|| {
+            let me = team::get(env, &own_employee().ok()?).ok()?;
+            team::is_video_editor(me.profile.specialty.as_deref())
+                .then(own_game)
+                .flatten()
+        });
         let hits = rovibe_core::semantic::recall_archives(
             &ctx.db,
             &ctx.config,
             env,
             &a.query,
             a.employee.as_deref(),
-            a.game.as_deref(),
+            game.as_deref(),
             a.limit.unwrap_or(8),
         )
         .map_err(err)?;

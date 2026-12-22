@@ -673,6 +673,7 @@ impl App {
         a.wire(app);
         a.refresh();
         a.retire_old_agents();
+        a.video_editor();
         // Measurement hook (scripts/measure.sh without xdotool): open N terminals at start.
         // A count, or game slugs (comma-separated): one shell each.
         if let Ok(v) = std::env::var("ROVIBE_OPEN_TERMINALS") {
@@ -2449,6 +2450,23 @@ impl App {
             }
             me.refresh_sidebar();
             me.stack.set_visible_child_name("team");
+            me.team.reload(true);
+        });
+    }
+
+    /// The video editor RoVibe comes with joins each team, once (someone let go does not come back).
+    fn video_editor(self: &Rc<Self>) {
+        let me = self.clone();
+        run_rovibe(vec!["team".into(), "video-editor".into()], move |r| {
+            let Ok(v) = r else { return };
+            let hired = v["hired"].as_array().cloned().unwrap_or_default();
+            let Some(name) = hired.first().and_then(|h| h["name"].as_str()) else {
+                return;
+            };
+            me.toast(&tr!(
+                "{name} joined the team: they film your games and cut their videos",
+                name
+            ));
             me.team.reload(true);
         });
     }
