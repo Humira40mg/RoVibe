@@ -161,6 +161,12 @@ others with a button to put one back; teaching it yourself also takes it off the
 A "?" bubble means the employee waits for you, a "!" bubble means they finished. Below the office, **Waiting for
 you** lists the questions and the unread reports. The **List** switch shows the previous list view.
 
+When an employee waits for an answer you do not need to give, **Resolve** it: the button on their line under
+**Waiting for you**, in their messaging window or in their right-click menu (`rovibe team resolve <employee>`).
+Their conversation is archived and, on a mission, its handover note written (the mission stays open); the session
+stops, they go to the break room and their coffee break starts at once, due or not (not when coffee breaks are off
+or one already runs). Writing to them later goes on with the same conversation.
+
 While an employee works, their screen shows the newest picture in the game's captures folder taken during their
 session (a play test, a camera view): a glance at the office tells you what they are looking at in Studio.
 
@@ -187,6 +193,48 @@ The four interns come with their own model: the 3D artist (models in Blender) wo
 checker, the playtester and the audio intern with Sonnet at high effort. A sub-agent has its own conversation, so
 its model never touches its boss's cache. `[agents.subagent_models]` changes them, as `rovibe-checker = "haiku"` or
 `rovibe-audio = "opus:xhigh"`.
+
+## Employees talk to each other
+
+An employee can write to a colleague: a question they answer better, work theirs depends on, a problem found in it.
+Their briefing lists the colleagues; the MCP tools are `team_list` and `team_message` ([MCP_TOOLS.md](MCP_TOOLS.md)).
+The colleague gets it wherever they are:
+
+| The colleague is | What happens |
+| --- | --- |
+| On a break (no session, or a finished turn) | RoVibe wakes them: in the same conversation when it ended less than an hour ago on the same game, otherwise in a new one (reading a long cold conversation again costs more; they can still search it). The background coffee break goes on beside it. |
+| At work | They read it with the result of their next tool call (`rovibe team inbox`, a `PostToolUse` hook), answer, and go on. If their turn ends first, it is their next prompt. |
+| Waiting for a colleague's answer | Their wait ends with the message, so two employees who ask each other something never block each other. |
+| Waiting for you (a permission, a question) | They read it once you have answered. |
+
+The asker's tool call waits up to 10 minutes, which costs no tokens; a later answer comes to them by itself. The answer
+is what the colleague sends with `answer_to`, or their last message of the turn. If their session fails, is stopped
+or cannot start, the asker is told. An answer that comes after the asker's session ended is in `team_list` of the next one.
+
+The two may be in **different permission modes** (one in auto mode, the other asking you for everything):
+
+- Messages go through RoVibe, not through Claude Code's own messages between sessions (`SendMessage`), which it holds
+  back between a session that asks for permissions and one that skips them. An employee who tries `SendMessage` on a
+  colleague is sent to `team_message`; their messages to sub-agents are untouched.
+- `team_message` and `team_list` are pre-approved in every employee's session.
+- A woken session keeps the permission mode it was last in, whatever `[agents] permission_mode` says for new ones. A new
+  conversation takes the mode of the one it replaces, except `bypassPermissions`, which only you turn on.
+- Each keeps their own permissions: what a colleague asks for still needs your approval where their mode asks for it, and
+  an employee is told never to have a colleague do what was refused to them.
+- When the colleague stands before a permission request for more than a minute, the asker is told and goes on; the
+  answer comes later.
+
+Good to know:
+
+- Colleagues' messages say they are not from you and approve nothing in your name. Archives mark them
+  `## colleague (not the user)`, so a coffee break does not take them for your wishes.
+- A turn started by a colleague leaves no report and no "finished" notification.
+- You see it all: the messaging window of either one shows the exchange (teal bubbles), the office shows a bubble with the
+  other's name, and `rovibe team messages [employee]` lists everything.
+- `[agents] team_messages_per_hour` (20) is the most each employee may write in an hour; `0` turns it off.
+
+Codex, OpenCode and Antigravity have no hooks: a message is typed into their terminal, they answer with the tool, and their
+own calls wait 45 seconds by default.
 
 ## A team per game
 

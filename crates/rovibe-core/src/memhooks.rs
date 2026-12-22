@@ -110,27 +110,24 @@ fn relay(cfg: &Config, env: &Environment, a: &Agent, input: &Value, why: &str) {
     }
 }
 
-/// Archives `a`'s conversation and writes its mission's handover note now, from its transcript: a
-/// session that is moved to another model goes on from that note, not from the old conversation.
+/// Archives `a`'s conversation and writes its mission's handover note now, from its transcript, before
+/// RoVibe ends the session itself (`why` says when, in the note): a session moved to another model goes
+/// on from that note, not from the old conversation, and a conversation the user closed is in the
+/// archives for the coffee break.
 pub fn hand_over(
     conn: &rusqlite::Connection,
     cfg: &Config,
     env: &Environment,
     a: &Agent,
     transcript: &Path,
+    why: &str,
 ) {
     let input = serde_json::json!({
         "session_id": a.session_id.clone(),
         "transcript_path": transcript.to_string_lossy(),
     });
     archive(conn, cfg, env, a, &input, 0);
-    relay(
-        cfg,
-        env,
-        a,
-        &input,
-        "when the employee moved to another model",
-    );
+    relay(cfg, env, a, &input, why);
 }
 
 /// The report of the session: the task and the agent's last answer.
@@ -184,6 +181,13 @@ pub fn on_hook(
                 return None;
             }
             let prompt = input["prompt"].as_str()?.trim();
+            // A colleague's message: their words, without RoVibe's lines around them.
+            let theirs: Vec<String> = crate::teamtalk::parse(prompt)
+                .into_iter()
+                .map(|m| m.text)
+                .collect();
+            let theirs = theirs.join("\n");
+            let prompt = if theirs.is_empty() { prompt } else { &theirs };
             if prompt.starts_with('/') || prompt.chars().count() < 8 {
                 return None;
             }
@@ -212,7 +216,10 @@ pub fn on_hook(
             Some(COMPACT_KEEP.to_string())
         }
         "Stop" => {
-            report(env, a, input);
+            // An answer to a colleague goes to them, not on the user's pile (nor over a mission's report).
+            if !crate::teamtalk::colleague_turn(conn, a.id) {
+                report(env, a, input);
+            }
             archive(conn, cfg, env, a, input, ARCHIVE_EVERY_S);
             crate::semantic::spawn_if_due(cfg, env, rovibe);
             None

@@ -169,7 +169,9 @@ async fn lock_then_switch_world_scratch_and_release() -> anyhow::Result<()> {
             "studio_test",
             "studio_ui_check",
             "studio_views",
-            "studio_world_diff"
+            "studio_world_diff",
+            "team_list",
+            "team_message"
         ]
     );
 

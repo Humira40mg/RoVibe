@@ -14,7 +14,7 @@ use rovibe_core::team::{self, Employee, Mission};
 use rovibe_core::usage;
 
 use crate::dialogs::{AgentRequest, Shared, StartDone};
-use crate::office::{Doing, Hit, Office, Person, Reserve};
+use crate::office::{Doing, Hit, Office, Person, Reserve, Talk};
 use crate::studio_page::run_rovibe;
 
 mod mission_report;
@@ -281,6 +281,11 @@ fn latest_capture(
     }
     best.map(|(_, p)| p)
 }
+
+/// What resolving a conversation does, as its buttons say it.
+pub const RESOLVE_TIP: &str = tr_noop!(
+    "Nothing more to say: their conversation is archived (a mission stays open), their session ends and they go on their coffee break. Writing to them later goes on with it."
+);
 
 fn live_session<'a>(agents: &'a [Agent], slug: &str) -> Option<&'a Agent> {
     agents
@@ -699,8 +704,31 @@ impl TeamPage {
                 })
                 .collect()
         };
+        // Who talks with whom right now (a colleague may be on another game's team).
+        let talks: Vec<Option<Talk>> = {
+            let c = self.ctx.borrow();
+            let name = |slug: String| {
+                env.as_ref()
+                    .and_then(|env| team::get(env, &slug).ok())
+                    .map(|e| e.profile.name)
+                    .unwrap_or(slug)
+            };
+            people
+                .iter()
+                .map(|e| {
+                    let (env, slug) = (env.as_ref()?, &e.profile.slug);
+                    let live = live_session(&agents, slug)?;
+                    rovibe_core::teamtalk::waits_for(&c.db, &env.name, slug)
+                        .map(|s| Talk::Asks(name(s)))
+                        .or_else(|| {
+                            rovibe_core::teamtalk::answering(&c.db, live.id)
+                                .map(|s| Talk::Answers(name(s)))
+                        })
+                })
+                .collect()
+        };
         let sig = format!(
-            "{game:?}|{captures:?}|{:?}|{interns:?}|{:?}|{:?}|{:?}|{:?}",
+            "{game:?}|{talks:?}|{captures:?}|{:?}|{interns:?}|{:?}|{:?}|{:?}|{:?}",
             env.as_ref().map(|e| &e.name),
             people,
             missions,
@@ -744,7 +772,8 @@ impl TeamPage {
                 .iter()
                 .zip(&missions)
                 .zip(captures)
-                .map(|((e, ms), capture)| {
+                .zip(talks)
+                .map(|(((e, ms), capture), talk)| {
                     let p = &e.profile;
                     let live = live_session(&agents, &p.slug);
                     let doing = match live {
@@ -770,6 +799,7 @@ impl TeamPage {
                         })
                         .unwrap_or_default();
                     Person {
+                        talk,
                         interns,
                         slug: p.slug.clone(),
                         name: p.name.clone(),
@@ -1164,6 +1194,7 @@ impl TeamPage {
                     .activatable(true)
                     .build();
                 r.add_prefix(&gtk::Image::from_icon_name("dialog-question-symbolic"));
+                r.add_suffix(&self.resolve_button(&p.slug, &p.name));
                 let (me, id) = (self.clone(), a.id);
                 r.connect_activated(move |_| (me.act.open_agent)(id));
                 rows.push(r);
@@ -1222,6 +1253,19 @@ impl TeamPage {
         *self.inbox_rows.borrow_mut() = kept;
     }
 
+    /// The button that resolves the conversation of an employee who waits for you.
+    fn resolve_button(self: &Rc<Self>, slug: &str, name: &str) -> gtk::Button {
+        let b = gtk::Button::with_label(tr!("Resolve"));
+        b.set_valign(gtk::Align::Center);
+        b.set_tooltip_text(Some(rovibe_core::i18n::tr(RESOLVE_TIP)));
+        let (me, slug, name) = (self.clone(), slug.to_string(), name.to_string());
+        b.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            me.resolve(&slug, &name);
+        });
+        b
+    }
+
     /// A click in the office.
     fn on_hit(self: &Rc<Self>, h: Hit) {
         let slug = match &h {
@@ -1261,6 +1305,11 @@ impl TeamPage {
                         }),
                         open_agent: self.act.open_agent.clone(),
                         toast: self.act.toast.clone(),
+                        resolve: {
+                            let (me, slug, name) =
+                                (self.clone(), e.profile.slug.clone(), e.profile.name.clone());
+                            Rc::new(move || me.resolve(&slug, &name))
+                        },
                     },
                 );
             }
@@ -1297,6 +1346,7 @@ impl TeamPage {
             return;
         };
         let busy = live_session(&d.agents, slug).is_some();
+        let waiting = live_session(&d.agents, slug).is_some_and(|a| a.state == "waiting");
         drop(d);
         let pop = gtk::Popover::new();
         pop.add_css_class("menu");
@@ -1351,6 +1401,20 @@ impl TeamPage {
             },
         );
         let profile = item("avatar-default-symbolic", tr!("Profile and settings…"));
+        if waiting {
+            let resolve = item("object-select-symbolic", tr!("Resolve the conversation"));
+            resolve.set_tooltip_text(Some(rovibe_core::i18n::tr(RESOLVE_TIP)));
+            let (me, pop, slug, name) = (
+                self.clone(),
+                pop.clone(),
+                slug.to_string(),
+                e.profile.name.clone(),
+            );
+            resolve.connect_clicked(move |_| {
+                pop.popdown();
+                me.resolve(&slug, &name);
+            });
+        }
         pop.set_child(Some(&list));
         {
             let (me, pop, slug) = (self.clone(), pop.clone(), slug.to_string());
@@ -2454,6 +2518,33 @@ impl TeamPage {
         row.upcast()
     }
 
+    /// Resolves the conversation of an employee who waits for you (`rovibe team resolve`): it is
+    /// archived, the session stops and they go on their coffee break.
+    fn resolve(self: &Rc<Self>, slug: &str, name: &str) {
+        let Some(env) = self.env() else { return };
+        let args = vec![
+            "team".into(),
+            "resolve".into(),
+            slug.to_string(),
+            "--env".into(),
+            env.name,
+        ];
+        let (me, name) = (self.clone(), name.to_string());
+        run_rovibe(args, move |r| {
+            match r {
+                Ok(v) if v["coffee"] == true => (me.act.toast)(&tr!(
+                    "{name} goes on their coffee break",
+                    name = name.as_str()
+                )),
+                Ok(_) => {
+                    (me.act.toast)(&tr!("{name} goes to the break room", name = name.as_str()))
+                }
+                Err(e) => (me.act.toast)(&e),
+            }
+            me.reload(true);
+        });
+    }
+
     fn start(self: &Rc<Self>, req: AgentRequest) {
         let me = self.clone();
         (self.act.start)(req, Rc::new(move |_| me.reload(true)));
@@ -2482,7 +2573,15 @@ impl TeamPage {
             .content_height(560)
             .build();
         let view = adw::ToolbarView::new();
-        view.add_top_bar(&adw::HeaderBar::new());
+        let header = adw::HeaderBar::new();
+        let toast = self.act.toast.clone();
+        header.pack_start(&crate::speak::button(
+            &self.ctx,
+            body.trim(),
+            Rc::new(move |m: &str| toast(m)),
+        ));
+        dialog.connect_closed(|_| crate::speak::stop());
+        view.add_top_bar(&header);
         let clamp = adw::Clamp::builder()
             .child(&label)
             .margin_top(12)

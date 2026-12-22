@@ -710,3 +710,81 @@ fn employee_missions_and_handover_notes() {
     assert!(c["mission"].is_null(), "{c}");
     assert!(e.calls().contains("without a task yet"));
 }
+
+/// An employee who waits for an answer the user does not need to give: `team resolve` stops the session
+/// (with `claude stop`), keeps the mission open and archives the conversation for the coffee break.
+#[test]
+fn a_waiting_conversation_is_resolved() {
+    let e = Env::new();
+    e.json(&["team", "hire", "Léa", "--expect", "Sois propre."]);
+    let a = e.json(&[
+        "agent",
+        "start",
+        "--game",
+        "boat-race",
+        "--employee",
+        "lea",
+        "--task",
+        "Ajoute une boutique de skins",
+    ]);
+    let id = a["id"].as_i64().unwrap();
+    let (name, mission) = (
+        a["name"].as_str().unwrap().to_string(),
+        a["mission"].as_str().unwrap().to_string(),
+    );
+    // Working: refused.
+    let (ok, out, err) = e.run(&["team", "resolve", "lea"]);
+    assert!(!ok && err.contains("is working"), "{out}{err}");
+    let t = e.fake.path().join("s-lea.jsonl");
+    std::fs::write(
+        &t,
+        [
+            r#"{"type":"user","message":{"content":"Ajoute une boutique de skins"},"timestamp":"t1"}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"La boutique est faite. Je fais aussi le menu ?"}]},"timestamp":"t2"}"#,
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    e.hook(
+        Some(id),
+        serde_json::json!({"hook_event_name": "SessionStart", "session_id": "s-lea", "transcript_path": t, "source": "startup"}),
+    );
+    e.hook(
+        Some(id),
+        serde_json::json!({"hook_event_name": "Notification", "session_id": "s-lea", "transcript_path": t, "notification_type": "idle_prompt", "message": "Claude is waiting for your input"}),
+    );
+    assert_eq!(e.json(&["agent", "show", &name])["state"], "waiting");
+
+    let r = e.json(&["team", "resolve", "lea"]);
+    assert_eq!(r["agent"]["state"], "stopped", "{r}");
+    let calls = std::fs::read_to_string(e.fake.path().join("calls.log")).unwrap();
+    assert!(calls.contains(&format!("stop bg-{name}")), "{calls}");
+    // The mission stays open; the conversation is in the archives, for the coffee break.
+    let ms = e.json(&["team", "missions", "lea"]);
+    assert_eq!(
+        (ms[0]["id"].as_str(), ms[0]["state"].as_str()),
+        (Some(mission.as_str()), Some("open")),
+        "{ms}"
+    );
+    // Their coffee break starts at once (not due yet by the config) and reads the archived conversation.
+    assert_eq!(r["coffee"], true, "{r}");
+    let mut seen = String::new();
+    for _ in 0..50 {
+        seen = std::fs::read_to_string(e.fake.path().join("calls.log")).unwrap();
+        if seen.lines().any(|l| l.starts_with("-p ")) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let break_call = seen
+        .split("\n--\n")
+        .find(|c| c.starts_with("-p ") || c.contains("\n-p "))
+        .unwrap_or("");
+    assert!(
+        break_call.contains("- archives/") && break_call.contains("s-lea"),
+        "{seen}"
+    );
+    // Nothing waits any more.
+    let (ok, _, err) = e.run(&["team", "resolve", "lea"]);
+    assert!(!ok && err.contains("not waiting"), "{err}");
+}

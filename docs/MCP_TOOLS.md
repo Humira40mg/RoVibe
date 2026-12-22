@@ -345,6 +345,14 @@ Employees only (`ROVIBE_EMPLOYEE`): the agent's playbook, one bullet at a time. 
 `learning: ask`), `carnet_edit { id, text }`, `carnet_remove { id }`, `carnet_vote { id, useful }`. Each returns the
 bullet, the number of bullets and `over_limit` (merge some). See [MEMORY.md](MEMORY.md#employees).
 
+### `team_list`, `team_message`
+
+Employees only. `team_list` gives the colleagues (`slug`, `name`, `specialty`, `games`, `state`, `works_on`) and
+`late_answers` (answers that came after the previous session ended). `team_message { to, message, expect_answer?,
+wait_minutes? }` writes to one, waking them when they are on a break, and returns the answer (it waits 10 minutes by default, 30
+at most, 0 not at all; a later answer comes by itself). `team_message { answer_to, message }` answers a question. See
+[TEAM.md](TEAM.md#employees-talk-to-each-other).
+
 `assets_get` also lists the memory notes that use the asset (`memory_notes`).
 
 ## Gateway tools

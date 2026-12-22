@@ -580,6 +580,37 @@ CREATE TABLE live_error (
   PRIMARY KEY (game_id, day, script, message)
 );
 "#,
+    // 25 — employees write to each other (teamtalk.rs): a question and its answer are one row.
+    // `colleague_turn`: colleagues, not the user, started the session's current turn.
+    r#"
+CREATE TABLE team_message (
+  id INTEGER PRIMARY KEY,
+  env TEXT NOT NULL,                     -- environment of the team
+  from_slug TEXT NOT NULL,
+  from_agent INTEGER REFERENCES agent(id) ON DELETE SET NULL,  -- the session that wrote it
+  to_slug TEXT NOT NULL,
+  to_agent INTEGER REFERENCES agent(id) ON DELETE SET NULL,    -- the session that read it
+  game TEXT,
+  text TEXT NOT NULL,
+  ask INTEGER NOT NULL,                  -- 1: a question, the answer goes back
+  created_at INTEGER NOT NULL,
+  delivered_at INTEGER,
+  delivered_via TEXT,                    -- prompt | turn | wait
+  answer TEXT,
+  answered_at INTEGER,
+  answered_via TEXT,                     -- tool | turn | failed
+  answer_seen_at INTEGER,
+  answer_seen_via TEXT,                  -- prompt | turn | wait
+  waiter_at INTEGER                      -- last sign of the tool call that waits for the answer
+);
+CREATE INDEX team_message_to ON team_message(env, to_slug, delivered_at);
+CREATE INDEX team_message_from ON team_message(env, from_slug, created_at);
+ALTER TABLE agent ADD COLUMN colleague_turn INTEGER NOT NULL DEFAULT 0;
+"#,
+    // 26 — the permission mode a session was last seen in (its hooks say it): waking it keeps it.
+    r#"
+ALTER TABLE agent ADD COLUMN permission_mode TEXT;
+"#,
 ];
 
 /// Opens the database, sets the connection pragmas and runs pending migrations.

@@ -7,7 +7,7 @@ use anyhow::Context;
 use clap::Subcommand;
 use rovibe_core::agents::{self, Agent, StartOptions};
 use rovibe_core::util::now;
-use rovibe_core::{Ctx, games, journal};
+use rovibe_core::{Ctx, games, journal, teamtalk};
 use serde_json::json;
 
 use crate::{fmt_time, print_json};
@@ -421,11 +421,25 @@ pub fn agent_cmd(c: AgentCmd, json: bool) -> anyhow::Result<()> {
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .map(|t| agents::chat_messages(&t))
                 .unwrap_or_default();
+            let env = a
+                .game
+                .as_deref()
+                .and_then(|g| games::get(&ctx.db, g).ok())
+                .and_then(|g| ctx.config.environment(&g.environment));
+            let msgs = match env {
+                Some(env) => teamtalk::conversation(&ctx.db, env, &a, msgs),
+                None => msgs,
+            };
             if json {
                 return print_json(&msgs);
             }
             for m in msgs {
-                println!("## {}\n{}\n", m.role, m.text);
+                let who = match (m.role.as_str(), &m.colleague) {
+                    ("to_colleague", Some(c)) => format!("to {c}"),
+                    ("colleague", Some(c)) => format!("from {c}"),
+                    (r, _) => r.to_string(),
+                };
+                println!("## {who}\n{}\n", m.text);
             }
             Ok(())
         }
@@ -519,6 +533,17 @@ pub fn agent_cmd(c: AgentCmd, json: bool) -> anyhow::Result<()> {
     }
 }
 
+fn print_denial(reason: &str) {
+    println!(
+        "{}",
+        json!({ "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        } })
+    );
+}
+
 fn hook(agent: Option<i64>) -> anyhow::Result<()> {
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input)?;
@@ -529,6 +554,13 @@ fn hook(agent: Option<i64>) -> anyhow::Result<()> {
     } else {
         None
     };
+    if denial.is_none() {
+        // Claude Code's own message to a colleague: it would stay unread (teamtalk.rs).
+        if let Some(reason) = teamtalk::native_denial(&ctx.db, &ctx.config, &v, agent)? {
+            print_denial(&reason);
+            return Ok(());
+        }
+    }
     if let Some(reason) = &denial {
         let who = agent
             .and_then(|id| agents::get(&ctx.db, id).ok())
@@ -540,18 +572,18 @@ fn hook(agent: Option<i64>) -> anyhow::Result<()> {
             "lock.studio_denied",
             &json!({ "tool": v["tool_name"], "agent": agent }),
         );
-        println!(
-            "{}",
-            json!({ "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": reason,
-            } })
-        );
+        print_denial(reason);
         // A refused call is no use of Studio: it must not keep a released lock alive.
         return Ok(());
     }
     let effect = agents::apply_hook(&ctx.db, &v, agent, now())?;
+    let event = v["hook_event_name"].as_str().unwrap_or_default();
+    // Who started this turn, the user or a colleague (teamtalk.rs), before anything looks at it.
+    if event == "UserPromptSubmit" {
+        if let Ok(Some(a)) = agents::hook_agent(&ctx.db, &v, agent) {
+            teamtalk::on_prompt(&ctx.db, a.id, v["prompt"].as_str().unwrap_or_default())?;
+        }
+    }
     // A book of the library was opened: counted on its card.
     if v["hook_event_name"] == "PostToolUse" && v["tool_name"] == "Skill" {
         if let Some(skill) = v["tool_input"]["skill"].as_str() {
@@ -597,11 +629,27 @@ fn hook(agent: Option<i64>) -> anyhow::Result<()> {
             agents::save_last_answer(&ctx.paths, e.agent.id, text);
         }
     }
+    // The end of a turn answers the colleagues who asked something, and what waited for it goes out.
+    if let (Some(a), "Stop" | "StopFailure" | "SessionEnd") = (&who, event) {
+        if a.employee.is_some() {
+            if event == "Stop" {
+                let last = v["last_assistant_message"].as_str().unwrap_or_default();
+                if let Err(e) = teamtalk::on_stop(&ctx.db, a, last) {
+                    eprintln!("rovibe: colleagues' answers: {e:#}");
+                }
+            }
+            if !teamtalk::due(&ctx.db)?.is_empty() || teamtalk::any_open(&ctx.db) {
+                teamtalk::spawn(&rovibe_exe())?;
+            }
+        }
+    }
     if v["hook_event_name"] == "SessionStart" {
         session_briefing(&ctx, &v, agent, effect.as_ref().map(|e| &e.agent));
     }
     if let Some(e) = effect {
-        if let (Some(msg), true) = (&e.notify, ctx.config.agents.notify) {
+        // A turn between colleagues ends without a word to the user; a permission it asks for does not.
+        let theirs = event == "Stop" && teamtalk::colleague_turn(&ctx.db, e.agent.id);
+        if let (Some(msg), true) = (&e.notify, ctx.config.agents.notify && !theirs) {
             let title = match &e.agent.game {
                 Some(g) => format!("{} · {}", e.agent.name, g),
                 None => e.agent.name.clone(),
@@ -661,6 +709,17 @@ fn session_briefing(ctx: &Ctx, input: &serde_json::Value, id: Option<i64>, agent
         {
             parts.push(b.trim_end().to_string());
         }
+    }
+    // The colleagues they can write to.
+    if let Some(c) = row.as_ref().and_then(|a| {
+        let g = games::get(&ctx.db, &game).ok()?;
+        teamtalk::briefing(
+            &ctx.config,
+            ctx.config.environment(&g.environment)?,
+            a.employee.as_deref()?,
+        )
+    }) {
+        parts.push(c.trim_end().to_string());
     }
     if ctx.config.memory.briefing {
         if let Ok(Some(b)) = rovibe_core::memory::briefing(

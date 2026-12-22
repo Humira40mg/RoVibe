@@ -91,7 +91,7 @@ and `claude agents --json` is matched on it afterwards.
 | `--agents <json>` | RoVibe's sub-agents (below) |
 | `--settings` → `permissions.allow` | the RoVibe tools that only read or write the game memory / the agent's own state (`game_*`, `lock_status`, `assets_search`, `assets_get`, `agent_status`, `memory_*`, `live_summary`) run without a prompt; locks, `studio_switch` and asset changes still ask, depending on the permission mode |
 | `--append-system-prompt` | a short brief: game, agent name, locks, asset library, game memory (`agents.brief = false` to drop it) |
-| `--model`, `--permission-mode` | from the dialog / flags, else `agents.model`, `agents.permission_mode` |
+| `--model`, `--permission-mode` | from the dialog / flags, else `agents.model`, `agents.permission_mode`; a resumed session keeps the permission mode it was last in |
 
 Environment: `ROVIBE_GAME`, `ROVIBE_AGENT`, `ROVIBE_AGENT_ID`, `ROVIBE_AGENT_LABEL` (and `ROVIBE_HOME` when
 set), plus `agents.env` from the config. They go in the `env` key of the session's settings, and the hook commands
@@ -198,6 +198,7 @@ subagents = true
 skills = true                # RoVibe's bundled skills (VFX, maps, Blender)
 quick_start = true           # "+ Agent" starts at once (false: the form each time)
 archive_after_h = 24         # idle agents move to "Archived" after this many hours (0: never)
+team_messages_per_hour = 20  # messages an employee may write to colleagues in an hour (0: off)
 # start_prompt = "…"         # first message of an agent started without a task
 
 [agents.env]

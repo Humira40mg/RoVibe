@@ -4,7 +4,7 @@ use clap::Subcommand;
 use rovibe_core::config::Environment;
 use rovibe_core::team::{self, Hire, NewMission, ProfileUpdate};
 use rovibe_core::util::display_path;
-use rovibe_core::{Ctx, coffee, journal, memory};
+use rovibe_core::{Ctx, coffee, journal, memory, teamtalk};
 use serde_json::json;
 
 use crate::print_json;
@@ -211,6 +211,14 @@ pub enum TeamCmd {
         #[arg(long)]
         env: Option<String>,
     },
+    /// Resolve the conversation of an employee who waits for you when you have nothing more to say:
+    /// it is archived (its mission stays open, with its handover note), the session stops and they go
+    /// on their coffee break now. A message later resumes the conversation.
+    Resolve {
+        employee: String,
+        #[arg(long)]
+        env: Option<String>,
+    },
     /// Coffee break: a small model reads the employee's latest sessions and updates their playbook and
     /// the game memory. Without an employee: everyone (with --due, only those it is due for).
     PauseCafe {
@@ -226,6 +234,28 @@ pub enum TeamCmd {
         quiet: bool,
         #[arg(long)]
         env: Option<String>,
+    },
+    /// What employees wrote to each other, latest last.
+    Messages {
+        /// Only those from or to this employee.
+        employee: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Hand employees the messages of their colleagues that wait for them, waking those on a break
+    /// (hooks and the window run it).
+    Deliver {
+        /// Let the turn that just ended settle first, and wait for its checks.
+        #[arg(long)]
+        settle: bool,
+    },
+    /// Claude Code hook (PostToolUse): colleagues' messages for an employee at work.
+    #[command(hide = true)]
+    Inbox {
+        #[arg(long)]
+        agent: i64,
     },
     /// Your preferences page (every employee reads it): where it is.
     Preferences {
@@ -265,7 +295,41 @@ fn print_change(c: &team::PlaybookChange, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The `team inbox` hook: it runs after every tool call, and never fails it.
+fn inbox(agent: i64) -> anyhow::Result<()> {
+    let mut input = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut input)?;
+    let v: serde_json::Value = serde_json::from_str(&input)?;
+    // A sub-agent's tool call: the message is for the employee, not for their intern.
+    if v["agent_id"].is_string() {
+        return Ok(());
+    }
+    let ctx = Ctx::open()?;
+    let a = rovibe_core::agents::get(&ctx.db, agent)?;
+    let Some(env) = a
+        .game
+        .as_deref()
+        .and_then(|g| rovibe_core::games::get(&ctx.db, g).ok())
+        .and_then(|g| ctx.config.environment(&g.environment))
+    else {
+        return Ok(());
+    };
+    if let Some(t) = teamtalk::take_inline(&ctx.db, env, &a, "turn")? {
+        println!(
+            "{}",
+            json!({ "hookSpecificOutput": { "hookEventName": "PostToolUse", "additionalContext": t } })
+        );
+    }
+    Ok(())
+}
+
 pub fn team_cmd(c: TeamCmd, json: bool) -> anyhow::Result<()> {
+    if let TeamCmd::Inbox { agent } = c {
+        if let Err(e) = inbox(agent) {
+            eprintln!("rovibe team inbox: {e:#}");
+        }
+        return Ok(());
+    }
     let ctx = Ctx::open()?;
     let git = ctx.config.memory.git;
     let max = ctx.config.memory.carnet_max;
@@ -506,6 +570,30 @@ pub fn team_cmd(c: TeamCmd, json: bool) -> anyhow::Result<()> {
                 return print_json(&emp);
             }
             println!("{} updated", emp.profile.name);
+            Ok(())
+        }
+        TeamCmd::Resolve { employee, env } => {
+            let e = env_of(&ctx, env.as_deref())?;
+            let r = rovibe_core::agents::resolve_waiting(
+                &ctx.db,
+                &ctx.config,
+                &ctx.paths,
+                e,
+                &employee,
+                &rovibe_exe(),
+            )?;
+            if json {
+                return print_json(&r);
+            }
+            println!(
+                "« {} » resolved: {}",
+                r.agent.name,
+                if r.coffee {
+                    "their coffee break started"
+                } else {
+                    "they are in the break room"
+                }
+            );
             Ok(())
         }
         TeamCmd::Work {
@@ -836,6 +924,73 @@ pub fn team_cmd(c: TeamCmd, json: bool) -> anyhow::Result<()> {
             }
             Ok(())
         }
+        TeamCmd::Messages {
+            employee,
+            limit,
+            env,
+        } => {
+            let e = env_of(&ctx, env.as_deref())?;
+            let l = teamtalk::list(&ctx.db, &e.name, employee.as_deref(), limit)?;
+            if json {
+                return print_json(&l);
+            }
+            if l.is_empty() {
+                println!("no message between employees yet");
+            }
+            for m in l {
+                println!(
+                    "#{} {}  {} → {}{}\n{}",
+                    m.id,
+                    crate::fmt_time(m.created_at),
+                    m.from_slug,
+                    m.to_slug,
+                    if m.delivered_at.is_none() {
+                        "  (not read yet)"
+                    } else {
+                        ""
+                    },
+                    m.text
+                );
+                if let Some(a) = &m.answer {
+                    println!(
+                        "  {} → {}\n  {}",
+                        m.to_slug,
+                        m.from_slug,
+                        a.replace('\n', "\n  ")
+                    );
+                }
+                println!();
+            }
+            Ok(())
+        }
+        TeamCmd::Deliver { settle } => {
+            let exe = rovibe_exe();
+            if settle {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+            }
+            let mut notes = vec![];
+            // The checks of a mission may hold the end of a turn for five minutes.
+            for _ in 0..70 {
+                if settle && rovibe_core::orchestrator::running_bot(&ctx.paths).is_none() {
+                    // What the user wrote goes first.
+                    rovibe_core::orchestrator::flush(&ctx.db, &ctx.config, &ctx.paths, &exe)?;
+                }
+                let (n, checking) = teamtalk::deliver_all(&ctx.db, &ctx.config, &ctx.paths, &exe)?;
+                notes.extend(n);
+                if !settle || !checking {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
+            if json {
+                return print_json(&json!({ "delivered": notes }));
+            }
+            for n in notes {
+                println!("{n}");
+            }
+            Ok(())
+        }
+        TeamCmd::Inbox { .. } => unreachable!("handled before the context opens"),
         TeamCmd::PauseCafe {
             employee,
             due,

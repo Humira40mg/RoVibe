@@ -320,7 +320,18 @@ impl TeamPage {
             .content_height(640)
             .build();
         let view = adw::ToolbarView::new();
-        view.add_top_bar(&adw::HeaderBar::new());
+        let header = adw::HeaderBar::new();
+        // What the agent says, read aloud.
+        if let Some(a) = r.last_answer.as_ref().or(r.relay.as_ref()) {
+            let toast = self.act.toast.clone();
+            header.pack_start(&crate::speak::button(
+                &self.ctx,
+                a,
+                Rc::new(move |m: &str| toast(m)),
+            ));
+            dialog.connect_closed(|_| crate::speak::stop());
+        }
+        view.add_top_bar(&header);
         view.add_bottom_bar(&bottom);
         view.set_content(Some(
             &gtk::ScrolledWindow::builder()

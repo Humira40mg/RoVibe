@@ -2267,8 +2267,17 @@ impl App {
                 .is_empty()
                 && rovibe_core::orchestrator::running_bot(&c.paths).is_none()
         };
+        // Colleagues' messages: hooks deliver them at the end of a turn, this catches what they missed.
+        let team = {
+            let c = self.ctx.borrow();
+            rovibe_core::teamtalk::any_open(&c.db)
+                || rovibe_core::teamtalk::due(&c.db).is_ok_and(|d| !d.is_empty())
+        };
         let me = self.clone();
         run_rovibe(vec!["agent".into(), "sync".into()], move |_| {
+            if team {
+                run_rovibe(vec!["team".into(), "deliver".into()], |_| {});
+            }
             if flush {
                 let me = me.clone();
                 run_rovibe(vec!["agent".into(), "flush".into()], move |_| {

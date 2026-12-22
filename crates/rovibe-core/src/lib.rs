@@ -57,6 +57,7 @@ pub mod speech;
 pub mod stats;
 pub mod studiobridge;
 pub mod team;
+pub mod teamtalk;
 pub mod timers;
 pub mod today;
 pub mod usage;

@@ -245,7 +245,14 @@ pub fn switch_work(
         .context("the running session has no game")?;
     let g = crate::games::get(conn, game)?;
     if let Some(t) = transcript_path(paths, running.id).filter(|t| t.is_file()) {
-        crate::memhooks::hand_over(conn, cfg, env, &running, &t);
+        crate::memhooks::hand_over(
+            conn,
+            cfg,
+            env,
+            &running,
+            &t,
+            "when the employee moved to another model",
+        );
     }
     stop(conn, &running)?;
     let o = match &running.mission {
@@ -273,6 +280,65 @@ pub fn switch_work(
 pub const SWITCHED_CHAT: &str = "Your model or effort was just changed, so this is a new conversation. \
 The previous one is archived: search it with memory_recall if the user refers to it. Say in one line that \
 you are ready, then wait for the user's message.";
+
+/// What [`resolve_waiting`] did.
+#[derive(Debug, Clone, Serialize)]
+pub struct Resolved {
+    /// The session, now stopped (its conversation is kept: a message resumes it).
+    pub agent: Agent,
+    /// Whether their coffee break started.
+    pub coffee: bool,
+}
+
+/// The user has nothing more to say to an employee who waits for them: their conversation is archived
+/// and its mission's handover note written (the mission stays open), the session stops, and they go on
+/// their coffee break at once (unless coffee breaks are off, or one already runs), whatever
+/// `coffee_min_hours` and `coffee_after_sessions` say. Only a session that waits for the user: one
+/// that works is stopped with `agent stop`.
+pub fn resolve_waiting(
+    conn: &Connection,
+    cfg: &Config,
+    paths: &Paths,
+    env: &crate::config::Environment,
+    slug: &str,
+    rovibe: &Path,
+) -> anyhow::Result<Resolved> {
+    let e = crate::team::current(env, slug)?;
+    let name = &e.profile.name;
+    let a = match open_session(conn, slug)? {
+        Some(a) if matches!(a.state.as_str(), "waiting" | "blocked") => a,
+        Some(a) if a.state == "working" => bail!(
+            "{name} is working, not waiting for you (stop them with `rovibe agent stop {}`)",
+            a.name
+        ),
+        _ => bail!("{name} is not waiting for you"),
+    };
+    if let Some(t) = transcript_path(paths, a.id) {
+        crate::memhooks::hand_over(
+            conn,
+            cfg,
+            env,
+            &a,
+            &t,
+            "when the user closed the conversation",
+        );
+    }
+    let agent = stop(conn, &a)?;
+    crate::journal::log(
+        conn,
+        "user",
+        a.game_id,
+        "agent.resolve",
+        &json!({ "agent": a.id, "name": a.name, "employee": slug }),
+    )?;
+    let coffee = cfg.memory.coffee
+        && !crate::coffee::pending(env, &e).is_empty()
+        && !crate::coffee::running(&e.dir)
+        && crate::coffee::spawn(rovibe, slug)
+            .map_err(|err| eprintln!("rovibe: {err:#}"))
+            .is_ok();
+    Ok(Resolved { agent, coffee })
+}
 
 /// Archives (`true`) or brings back (`false`) an agent. Returns it, unchanged when it already was.
 pub fn set_archived(conn: &Connection, id: i64, archived: bool, at: i64) -> anyhow::Result<Agent> {
@@ -691,6 +757,35 @@ pub fn hook_agent(
     })
 }
 
+/// Remembers the permission mode a session is in, as its hooks say it (it changes in the middle of a
+/// session): what wakes it later must not change it. A sub-agent's own mode is not the session's.
+fn note_permission_mode(conn: &Connection, input: &Value, agent: i64) -> anyhow::Result<()> {
+    let Some(mode) = input["permission_mode"].as_str() else {
+        return Ok(());
+    };
+    if input["agent_id"].is_string() {
+        return Ok(());
+    }
+    // Hooks call the manual mode `default`; `--permission-mode` only knows `manual`.
+    let mode = if mode == "default" { "manual" } else { mode };
+    conn.execute(
+        "UPDATE agent SET permission_mode = ?2 WHERE id = ?1 AND permission_mode IS NOT ?2",
+        params![agent, mode],
+    )?;
+    Ok(())
+}
+
+/// The permission mode the session was last seen in.
+pub fn permission_mode(conn: &Connection, agent: i64) -> Option<String> {
+    conn.query_row(
+        "SELECT permission_mode FROM agent WHERE id = ?1",
+        [agent],
+        |r| r.get(0),
+    )
+    .ok()
+    .flatten()
+}
+
 /// Studio MCP tools that make 3D models in Studio (from primitive parts, or an AI mesh): refused, every 3D
 /// model is made in RoVibe's Blender.
 const MODEL_IN_STUDIO_TOOLS: [&str; 2] = ["generate_procedural_model", "generate_mesh"];
@@ -898,6 +993,7 @@ pub fn apply_hook(
     let Some(a) = hook_agent(conn, input, agent_id)? else {
         return Ok(None);
     };
+    note_permission_mode(conn, input, a.id)?;
     let event = input["hook_event_name"].as_str().unwrap_or_default();
     if input["tool_name"]
         .as_str()
@@ -1011,7 +1107,7 @@ pub fn guard_hook(cfg: &Config, rovibe: &Path) -> Value {
 /// agent's own state, asset cards and reuse, and players' feedback (the developer hands it to agents; `stats.feedback_agent_replies =
 /// "draft"` keeps their replies for the developer's yes). Locks, `studio_switch` and asset changes still
 /// ask (permission mode permitting).
-pub const ROVIBE_ALLOWED: [&str; 36] = [
+pub const ROVIBE_ALLOWED: [&str; 38] = [
     "game_list",
     "game_show",
     "lock_status",
@@ -1036,6 +1132,8 @@ pub const ROVIBE_ALLOWED: [&str; 36] = [
     "carnet_edit",
     "carnet_remove",
     "carnet_vote",
+    "team_list",
+    "team_message",
     "live_summary",
     "live_errors",
     "feedback_list",
@@ -1140,6 +1238,24 @@ pub fn session_settings(
         v["env"]["CLAUDE_CODE_GOAL_CHECKIN_MINUTES"] = json!("0");
     }
     v["crossSessionInbound"] = json!("hold");
+    // Colleagues' messages reach an employee at work with the result of a tool call (teamtalk.rs).
+    if env.contains_key("ROVIBE_EMPLOYEE") && cfg.agents.team_messages_per_hour > 0 {
+        let inbox = format!(
+            "{home}{} team inbox --agent {agent_id}",
+            shell_quote(&rovibe.to_string_lossy())
+        );
+        if let Some(list) = v["hooks"]["PostToolUse"].as_array_mut() {
+            list.push(json!({ "hooks": [{ "type": "command", "command": inbox, "timeout": 5 }] }));
+        }
+        // Claude Code's own messages between sessions stay unread here (and between two permission
+        // modes in general): one written to a colleague is sent back with the way that works.
+        if let Some(list) = v["hooks"]["PreToolUse"].as_array_mut() {
+            list.push(json!({
+                "matcher": "^SendMessage$",
+                "hooks": [{ "type": "command", "command": cmd, "timeout": 5 }],
+            }));
+        }
+    }
     // The work's checks (checks.rs): a Luau file's problems before the first change, the new ones after
     // each change, and the mission's checks before the agent may stop (Claude waits for all three).
     if cfg.checks.enabled {
@@ -1397,6 +1513,16 @@ pub struct Launch {
     pub cwd: PathBuf,
 }
 
+/// What Claude Code tells the processes a session starts about that session.
+const SESSION_VARS: [&str; 6] = [
+    "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_BRIDGE_SESSION_ID",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_PROJECT_DIR",
+];
+
 impl Launch {
     /// The command, with every `ROVIBE_*` variable of this process left out: whatever `claude` or
     /// tmux start (a daemon, a server) must not carry RoVibe's identity to sessions it serves later.
@@ -1406,6 +1532,11 @@ impl Launch {
             if k.to_string_lossy().starts_with("ROVIBE_") {
                 c.env_remove(&k);
             }
+        }
+        // An employee's own session may start this one (teamtalk.rs, through its MCP server or a hook):
+        // the new session is not a part of that one.
+        for k in SESSION_VARS {
+            c.env_remove(k);
         }
         c.args(&self.args).current_dir(&self.cwd);
         c
@@ -2136,6 +2267,14 @@ pub fn start(
                 (Some(m), Some(d)) => Some(format!("{}\n\n{}", m.trim_end(), d.trim_end())),
                 (m, d) => m.or(d),
             };
+            // The colleagues they can write to.
+            let colleagues = cfg
+                .environment(&g.environment)
+                .and_then(|env| crate::teamtalk::briefing(cfg, env, a.employee.as_deref()?));
+            let memory = match (memory, colleagues) {
+                (Some(m), Some(d)) => Some(format!("{}\n\n{}", m.trim_end(), d.trim_end())),
+                (m, d) => m.or(d),
+            };
             // And the game map.
             let memory = match (
                 memory,
@@ -2439,6 +2578,8 @@ pub fn deliver(
         model: a.model.clone(),
         backend: Some(a.backend.clone()),
         resume: Some(sid),
+        // The mode it was in, whatever `[agents] permission_mode` says for new sessions.
+        permission_mode: permission_mode(conn, a.id),
         ..StartOptions::default()
     };
     let launch = plan_launch(cfg, paths, &g, a, &o, rovibe, &cwd)?;
@@ -2611,11 +2752,15 @@ pub fn transcript_path(paths: &Paths, id: i64) -> Option<PathBuf> {
 /// One message of a conversation, for the chat window.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ChatMessage {
-    /// `user` or `assistant`.
+    /// `user`, `assistant`, `colleague` (they wrote to this employee) or `to_colleague` (this employee
+    /// wrote to them).
     pub role: String,
     pub text: String,
     /// ISO time, when the transcript has one.
     pub at: Option<String>,
+    /// The colleague's name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub colleague: Option<String>,
 }
 
 /// The conversation of a Claude Code transcript: what the user wrote and what the agent answered,
@@ -2653,6 +2798,20 @@ pub fn chat_messages(jsonl: &str) -> Vec<ChatMessage> {
             continue;
         }
         let at = v["timestamp"].as_str().map(str::to_string);
+        let theirs = if role == "user" {
+            crate::teamtalk::parse(text)
+        } else {
+            vec![]
+        };
+        if !theirs.is_empty() {
+            out.extend(theirs.into_iter().map(|m| ChatMessage {
+                role: "colleague".into(),
+                text: m.text,
+                at: at.clone(),
+                colleague: Some(m.from),
+            }));
+            continue;
+        }
         match out.last_mut() {
             Some(m) if m.role == role => {
                 m.text.push_str("\n\n");
@@ -2665,6 +2824,7 @@ pub fn chat_messages(jsonl: &str) -> Vec<ChatMessage> {
                 role: role.into(),
                 text: text.to_string(),
                 at,
+                colleague: None,
             }),
         }
     }
@@ -4129,6 +4289,76 @@ mod tests {
         assert!(r.employee.work.auto);
         assert_eq!(r.employee.profile.model, None);
         let _ = g;
+    }
+
+    #[test]
+    fn a_waiting_conversation_is_resolved() {
+        let (conn, mut cfg, g, d) = setup();
+        cfg.memory.coffee = false;
+        let paths = Paths::under(d.path());
+        let env = cfg.environments[0].clone();
+        crate::team::hire(
+            &env,
+            &crate::team::Hire {
+                name: "Léa".into(),
+                expectation: "Bien faire.".into(),
+                ..Default::default()
+            },
+            "fr",
+            false,
+        )
+        .unwrap();
+        let rovibe = Path::new("/usr/bin/rovibe");
+        let resolve = || resolve_waiting(&conn, &cfg, &paths, &env, "lea", rovibe);
+        // Nothing open, or a session that works: refused.
+        assert!(format!("{:#}", resolve().unwrap_err()).contains("not waiting"));
+        let a = create(
+            &conn,
+            &NewAgent {
+                name: "lea".into(),
+                game_id: Some(g.id),
+                backend: "tmux".into(),
+                session_id: Some("s-9".into()),
+                employee: Some("lea".into()),
+                ..NewAgent::default()
+            },
+            1,
+        )
+        .unwrap();
+        assert!(format!("{:#}", resolve().unwrap_err()).contains("is working"));
+        update(
+            &conn,
+            a.id,
+            &Change {
+                state: Some("waiting".into()),
+                waiting_for: Some(Some("Je fais aussi le menu ?".into())),
+                ..Change::default()
+            },
+            2,
+        )
+        .unwrap();
+        let t = d.path().join("s-9.jsonl");
+        std::fs::write(
+            &t,
+            [
+                r#"{"type":"user","message":{"content":"Ajoute une boutique"},"timestamp":"t1"}"#,
+                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Fait. Je fais aussi le menu ?"}]},"timestamp":"t2"}"#,
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        let note = transcript_note(&paths, a.id);
+        std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+        std::fs::write(&note, t.to_string_lossy().as_bytes()).unwrap();
+        let r = resolve().unwrap();
+        assert_eq!((r.agent.state.as_str(), r.coffee), ("stopped", false));
+        assert_eq!(r.agent.waiting_for, None);
+        // Archived for the coffee break; out of the office's live sessions.
+        let e = crate::team::current(&env, "lea").unwrap();
+        assert_eq!(crate::coffee::pending(&env, &e).len(), 1);
+        assert!(!get(&conn, a.id).unwrap().is_active());
+        // Done: a second time is refused.
+        assert!(resolve().is_err());
     }
 
     #[test]

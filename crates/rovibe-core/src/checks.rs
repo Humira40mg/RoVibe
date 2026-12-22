@@ -1633,6 +1633,7 @@ pub fn on_hook(
             if s.dirty.is_empty() {
                 return Ok(None);
             }
+            let _checking = crate::teamtalk::Checking::start(paths, agent_id);
             let w = agent_work(conn, cfg, agent_id)?;
             let want = wanted(cfg, &w.mission_checks);
             let v = verdict(cfg, paths, &s, &want);
