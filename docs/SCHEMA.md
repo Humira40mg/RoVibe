@@ -59,7 +59,8 @@ asset (same model key as `memory_vec`), `asset_tool` the MCP tools seen making a
 Migration 25 (employees talk to each other) adds `team_message`: one row per message, with its answer, the sessions on
 both sides, and how each half was handed over; `agent.colleague_turn` marks a turn started by a colleague
 ([TEAM.md](TEAM.md#employees-talk-to-each-other)). Migration 26 adds `agent.permission_mode`, the mode a session was
-last seen in: waking it keeps it.
+last seen in: waking it keeps it. Migration 27 adds `game.owner_type` (`user`, `group`), `owner_id` and `owner_at`: who
+owns the game on Roblox and when Roblox said it ([CLOUD.md](CLOUD.md#whose-assets)).
 
 The exact columns are in the migration source; `sqlite3 ~/.local/share/rovibe/rovibe.db .schema` prints them.
 

@@ -611,6 +611,12 @@ ALTER TABLE agent ADD COLUMN colleague_turn INTEGER NOT NULL DEFAULT 0;
     r#"
 ALTER TABLE agent ADD COLUMN permission_mode TEXT;
 "#,
+    // 27 — who owns the game on Roblox (ownership.rs): its assets are uploaded in that name.
+    r#"
+ALTER TABLE game ADD COLUMN owner_type TEXT CHECK (owner_type IN ('user','group'));
+ALTER TABLE game ADD COLUMN owner_id INTEGER;
+ALTER TABLE game ADD COLUMN owner_at INTEGER;             -- when Roblox said it
+"#,
 ];
 
 /// Opens the database, sets the connection pragmas and runs pending migrations.

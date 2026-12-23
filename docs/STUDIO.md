@@ -97,7 +97,8 @@ rovibe studio list                                # what Studio has open (throug
 
 **The world is the game's only source.** Uploads rebuild the place on Roblox from the world file and the code
 folder ([PUBLISH.md](PUBLISH.md#the-world-is-the-only-source)). The cloud place is opened only for Open Cloud calls
-(Studio's `open_cloud_invoke`, whose permissions are granted per place) and play tests: RoVibe never saves it, and
+(Studio's `open_cloud_invoke`, whose permissions are granted per place; uploads go
+[in the name of the game's owner](CLOUD.md#whose-assets)) and play tests: RoVibe never saves it, and
 refuses an agent's Studio calls that would change it there. `studio_switch` to the cloud answers with a `warning`
 saying so. Before opening a world, RoVibe brings into it any work found only on Roblox (`[sync] merge`, when the key
 can read versions).

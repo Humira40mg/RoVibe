@@ -57,6 +57,25 @@ rovibe cloud api call Cloud_UpdatePlace --game boat-race --param updateMask=desc
 
 The game's own ids are filled in. Long analytics queries are followed to their result.
 
+## Whose assets
+
+Roblox gives an upload to the account that sends it, unless the request names a group. In a group's game that is
+wrong: animations and sounds of another owner may not play there, and the other members cannot use the files. So agents
+upload in the name of **the owner of the game's place**, which RoVibe reads from Roblox (public, no key needed),
+keeps with the game (`game_show`: `owner`) and reads again once a day.
+
+- Each session is told the owner in its brief, and gets it as `ROBLOX_GROUP_ID` or `ROBLOX_USER_ID` (the other one is
+  emptied), which the bundled `upload.mjs` and most upload scripts read.
+- Before a Studio tool uploads something, the agent's Claude Code hook checks the name on it and refuses another one,
+  with the lines to write instead (journal `assets.upload_denied`): `open_cloud_invoke` creating an asset,
+  `execute_luau` calling `CreateAssetAsync` or `CreatePlatformContentAsync` without the owner's `CreatorId` and
+  `CreatorType`, and, in a group's game, `upload_image`, which cannot name one. When Roblox does not say who the
+  owner is, uploads wait.
+- `cloud_api_change` writes the owner into a new asset and refuses another; `cloud_luau_run` checks the script.
+
+Not checked: a script or another MCP server that uploads by itself with its own settings, Studio's `generate_*`
+tools, and agent CLIs without hooks (they only have the brief). Assets already uploaded under your account stay there.
+
 ## Luau tests in the cloud
 
 `cloud_luau_run(script, place_version?, timeout_seconds?)` creates a Luau Execution task

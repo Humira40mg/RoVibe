@@ -7,7 +7,7 @@ use anyhow::Context;
 use clap::Subcommand;
 use rovibe_core::agents::{self, Agent, StartOptions};
 use rovibe_core::util::now;
-use rovibe_core::{Ctx, games, journal, teamtalk};
+use rovibe_core::{Ctx, games, journal, ownership, teamtalk};
 use serde_json::json;
 
 use crate::{fmt_time, print_json};
@@ -555,6 +555,19 @@ fn hook(agent: Option<i64>) -> anyhow::Result<()> {
         None
     };
     if denial.is_none() {
+        // An upload in another name than the game's owner (ownership.rs).
+        if let Some(reason) = ownership::upload_denial(&ctx.db, &v, agent, now())? {
+            let who = agent.and_then(|id| agents::get(&ctx.db, id).ok());
+            let _ = journal::log(
+                &ctx.db,
+                &who.as_ref().map_or("agent".into(), |a| a.label()),
+                who.as_ref().and_then(|a| a.game_id),
+                "assets.upload_denied",
+                &json!({ "tool": v["tool_name"], "agent": agent }),
+            );
+            print_denial(&reason);
+            return Ok(());
+        }
         // Claude Code's own message to a colleague: it would stay unread (teamtalk.rs).
         if let Some(reason) = teamtalk::native_denial(&ctx.db, &ctx.config, &v, agent)? {
             print_denial(&reason);
