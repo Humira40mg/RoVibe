@@ -182,3 +182,41 @@ A whisper.cpp built for the graphics card (CUDA, Vulkan…) aborts when the card
 while an agent generates voices or music with a large model (`GGML_ASSERT(buffer) failed`). RoVibe then runs it
 again on the processor (`-ng`): a few seconds slower, but the words still come. It stays on the processor for five
 minutes, then tries the graphics card again.
+
+## 5. Voxtral instead of whisper.cpp (optional)
+
+whisper.cpp stays the default. [Voxtral](https://mistral.ai/news/voxtral) (Mistral's speech model, for example
+Voxtral Mini 3B in GGUF) can transcribe instead, through llama.cpp's server (`llama-server`, built with audio
+support). It keeps words of another language as they are (a French sentence with English game terms in it) and is
+fast on a graphics card. Nothing else changes: same microphone buttons, Space, push-to-talk key and Studio panel.
+
+```toml
+[voice]
+engine = "voxtral"
+
+[voice.voxtral]
+server = "~/llama.cpp/build/bin/llama-server"     # empty: llama-server on the PATH
+model = "~/models/Voxtral-Mini-3B-2507-Q4_K_M.gguf"
+mmproj = "~/models/mmproj-Voxtral-Mini-3B-2507-Q8_0.gguf"
+url = "http://127.0.0.1:8765"                      # default
+args = ["-ngl", "99", "-c", "8192"]                # default; --host and --port come from url
+idle_minutes = 10                                  # default; 0: never stop it
+start_timeout_secs = 120                           # default
+```
+
+- **Only when it is there.** Voxtral is used when a server answers at `url`, or when the server program and both
+  model files are found. Otherwise dictation stays with whisper.cpp, without an error. If Voxtral fails (its
+  server cannot load the model, often a full graphics card), that recording goes to whisper.cpp when it is set up.
+- **One server for everyone.** Before each recording is transcribed, RoVibe asks `GET /health`. A server that
+  answers is used as it is, even one another dictation program started; one still loading is waited for. RoVibe
+  starts its own only when nothing listens there, and never two at once (a lock in RoVibe's state folder). The
+  model starts loading as soon as you start recording.
+- **It stops only its own.** After `idle_minutes` without dictation, and when the window closes, RoVibe stops the
+  server it started, never one another program started. Another program may stop its own at any time: RoVibe asks
+  again before each transcription and starts one if needed.
+- **Transcription, not chat.** RoVibe calls `POST /completion` with Voxtral's transcription prompt
+  (`[INST]<audio>[/INST]lang:fr[TRANSCRIBE]`, the audio marker read from `GET /props`, the language from
+  [Language](#language)), not `/v1/audio/transcriptions`, where Voxtral answers like a chat assistant.
+- **Nothing kept.** The server's output goes nowhere, and the dictated text is never written to a log.
+
+`rovibe voice check` shows which engine is used and whether a server answers.

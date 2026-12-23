@@ -71,6 +71,7 @@ fn main() -> gtk::glib::ExitCode {
                 a.window.connect_close_request(move |_| {
                     a2.release_own_locks();
                     discord::stop();
+                    dictate::stop_own_server();
                     gtk::glib::Propagation::Proceed
                 });
                 a.window.present()

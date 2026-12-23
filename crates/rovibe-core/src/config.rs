@@ -1087,7 +1087,7 @@ impl Default for DiscordSettings {
     }
 }
 
-/// Optional local push-to-talk with whisper.cpp (docs/VOICE.md). Off by default.
+/// Optional local push-to-talk with whisper.cpp or Voxtral (docs/VOICE.md). Off by default.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct VoiceSettings {
@@ -1107,6 +1107,53 @@ pub struct VoiceSettings {
     pub microphone: String,
     /// Holding Space in a text field that has a microphone dictates (a short press still types a space).
     pub hold_space: bool,
+    /// What turns speech into text: `whisper` (whisper.cpp, `whisper` and `model` above) or `voxtral`
+    /// (Voxtral through a llama.cpp server, `[voice.voxtral]`).
+    pub engine: String,
+    #[serde(skip_serializing_if = "VoxtralSettings::is_default")]
+    pub voxtral: VoxtralSettings,
+}
+
+/// Voxtral through llama.cpp's `llama-server` (rovibe_core::voxtral, docs/VOICE.md).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct VoxtralSettings {
+    /// Where the server listens. One already answering there (started by another program) is used as
+    /// it is; RoVibe starts its own only when nothing listens.
+    pub url: String,
+    /// llama.cpp's server program; empty: `llama-server` on the PATH.
+    pub server: String,
+    /// The Voxtral model (`.gguf`).
+    pub model: String,
+    /// Its audio projector (`mmproj-….gguf`).
+    pub mmproj: String,
+    /// More arguments for the server RoVibe starts (`--host` and `--port` come from `url`).
+    pub args: Vec<String>,
+    /// Minutes without dictation before RoVibe stops the server it started (frees the graphics
+    /// memory); 0: never. A server another program started is never stopped.
+    pub idle_minutes: u64,
+    /// Seconds to wait for a server to load its model.
+    pub start_timeout_secs: u64,
+}
+
+impl Default for VoxtralSettings {
+    fn default() -> Self {
+        VoxtralSettings {
+            url: "http://127.0.0.1:8765".into(),
+            server: String::new(),
+            model: String::new(),
+            mmproj: String::new(),
+            args: ["-ngl", "99", "-c", "8192"].map(String::from).to_vec(),
+            idle_minutes: 10,
+            start_timeout_secs: 120,
+        }
+    }
+}
+
+impl VoxtralSettings {
+    pub fn is_default(&self) -> bool {
+        *self == VoxtralSettings::default()
+    }
 }
 
 impl Default for VoiceSettings {
@@ -1120,6 +1167,8 @@ impl Default for VoiceSettings {
             recorder: String::new(),
             microphone: String::new(),
             hold_space: true,
+            engine: "whisper".into(),
+            voxtral: VoxtralSettings::default(),
         }
     }
 }

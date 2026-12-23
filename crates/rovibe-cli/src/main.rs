@@ -1302,8 +1302,31 @@ fn voice_cmd(c: VoiceCmd, json: bool) -> anyhow::Result<()> {
             println!("push-to-talk {}", if r.enabled { "on" } else { "off" });
             println!("key          {}", r.key);
             println!("recorder     {}", show(&r.recorder));
-            println!("whisper.cpp  {}", show(&r.whisper));
-            println!("model        {}", show(&r.model));
+            if r.engine == "voxtral" {
+                use rovibe_core::voxtral;
+                println!("engine       Voxtral (llama.cpp server)");
+                println!("server       {}", show(&r.whisper));
+                println!("model        {}", show(&r.model));
+                println!(
+                    "mmproj       {}",
+                    show(&voxtral::mmproj(&v.voxtral).map(|p| p.display().to_string()))
+                );
+                println!(
+                    "listening    {} ({})",
+                    v.voxtral.url.trim(),
+                    match voxtral::health(&v.voxtral) {
+                        voxtral::Health::Ready => "ready",
+                        voxtral::Health::Waiting => "loading or busy",
+                        voxtral::Health::Nobody => "nothing yet: RoVibe starts it when you dictate",
+                    }
+                );
+            } else {
+                if voice::uses_voxtral(v) {
+                    println!("engine       {}", r.engine);
+                }
+                println!("whisper.cpp  {}", show(&r.whisper));
+                println!("model        {}", show(&r.model));
+            }
             println!("language     {}", r.language);
             for m in &r.missing {
                 println!("- {m}");
@@ -1377,6 +1400,8 @@ fn voice_cmd(c: VoiceCmd, json: bool) -> anyhow::Result<()> {
             Ok(())
         }
         VoiceCmd::Transcribe { file } => {
+            // A Voxtral server an earlier command started and nobody used since stops now.
+            rovibe_core::voxtral::stop_idle(&v.voxtral, false);
             let text = voice::transcribe(v, &absolute(&file)?)?;
             if json {
                 return print_json(&serde_json::json!({ "text": text }));
