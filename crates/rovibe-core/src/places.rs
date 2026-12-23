@@ -298,9 +298,13 @@ fn web_base(host: &str) -> String {
 }
 
 fn public_get(url: &str) -> anyhow::Result<(u16, Value)> {
+    public_get_within(url, Duration::from_secs(15))
+}
+
+fn public_get_within(url: &str, timeout: Duration) -> anyhow::Result<(u16, Value)> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(15)))
+        .timeout_global(Some(timeout))
         .user_agent(concat!("rovibe/", env!("CARGO_PKG_VERSION")))
         .build()
         .into();
@@ -314,10 +318,17 @@ fn public_get(url: &str) -> anyhow::Result<(u16, Value)> {
 /// The universe a place belongs to (public endpoint, no key needed). `None` when no place has this
 /// id (Roblox answers `{"universeId": null}`).
 pub fn universe_of(place_id: i64) -> anyhow::Result<Option<i64>> {
-    let (status, v) = public_get(&format!(
-        "{}/universes/v1/places/{place_id}/universe",
-        crate::stats::api_base()
-    ))?;
+    universe_of_within(place_id, Duration::from_secs(15))
+}
+
+pub fn universe_of_within(place_id: i64, timeout: Duration) -> anyhow::Result<Option<i64>> {
+    let (status, v) = public_get_within(
+        &format!(
+            "{}/universes/v1/places/{place_id}/universe",
+            crate::stats::api_base()
+        ),
+        timeout,
+    )?;
     if status >= 400 && status != 404 && status != 400 {
         bail!("Roblox answered HTTP {status} for place {place_id}");
     }
@@ -337,10 +348,14 @@ pub fn root_place_of(universe_id: i64) -> anyhow::Result<Option<i64>> {
 /// What Roblox's public developer API says of an experience (`rootPlaceId`, `creatorType` User|Group,
 /// `creatorTargetId`, `name`…); private experiences included. Null fields when it does not know it.
 pub fn universe_info(universe_id: i64) -> anyhow::Result<Value> {
-    let (status, v) = public_get(&format!(
-        "{}/v1/universes/{universe_id}",
-        web_base("develop")
-    ))?;
+    universe_info_within(universe_id, Duration::from_secs(15))
+}
+
+pub fn universe_info_within(universe_id: i64, timeout: Duration) -> anyhow::Result<Value> {
+    let (status, v) = public_get_within(
+        &format!("{}/v1/universes/{universe_id}", web_base("develop")),
+        timeout,
+    )?;
     if status >= 500 || status == 429 {
         bail!("Roblox answered HTTP {status} for experience {universe_id}");
     }

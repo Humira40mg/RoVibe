@@ -27,7 +27,8 @@ Every 3D model of a game goes this way; none is built from parts in Studio.
    `assets_link_to_game`.
 3. **Upload** (permanent and moderated: before the first one, tell the user which files and wait for their
    yes): through the Studio MCP's Open Cloud access (`open_cloud_invoke`, Assets API, type Model) when it can read
-   the file, or `node <roblox-vfx-animation>/scripts/upload.mjs Model crate.glb` with the game's API key. Then
+   the file, or `node <roblox-vfx-animation>/scripts/upload.mjs Model crate.glb` with the game's API key. In the
+   name of the game's owner (`game_show`: `owner`, often a group), never of the account you work from. Then
    `assets_mark_uploaded` with the id. Without either, ask the user to import the file with Studio's 3D Importer.
 4. In the game's **world** (`studio_switch` target `world`): `insert_asset` with the id, place it (relative to the
    map's origin, see `building-maps`), and look at it once with `studio_angles`.

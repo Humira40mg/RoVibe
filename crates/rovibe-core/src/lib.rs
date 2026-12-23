@@ -45,6 +45,7 @@ pub mod missionreport;
 pub mod noteicons;
 pub mod notemap;
 pub mod orchestrator;
+pub mod ownership;
 pub mod paths;
 pub mod place_build;
 pub mod place_import;

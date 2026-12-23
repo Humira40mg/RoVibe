@@ -7,6 +7,7 @@ use anyhow::{Context, bail};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 
+use crate::cloud::Owner;
 use crate::config::{Config, Environment, FOLDER_KEYS};
 use crate::util::{now, slugify};
 
@@ -33,6 +34,8 @@ pub struct Game {
     pub updated_at: i64,
     /// When it was archived (`archive`): hidden from the window's list until brought back.
     pub archived_at: Option<i64>,
+    /// Who owns it on Roblox, once read (`ownership::of`): its assets are uploaded in that name.
+    pub owner: Option<Owner>,
 }
 
 /// What `game add` accepts. Only `name` is required when the config has a default environment.
@@ -98,7 +101,7 @@ pub fn parse_color(s: &str) -> anyhow::Result<String> {
 }
 
 const COLS: &str = "id, slug, name, environment, folder_name, folders, repo_path, universe_id, place_id, \
-                    world_path, notes, created_at, updated_at, language, color, archived_at";
+                    world_path, notes, created_at, updated_at, language, color, archived_at, owner_type, owner_id";
 
 fn from_row(r: &Row) -> rusqlite::Result<Game> {
     let folders: Option<String> = r.get(5)?;
@@ -121,6 +124,11 @@ fn from_row(r: &Row) -> rusqlite::Result<Game> {
         language: r.get(13)?,
         color: r.get(14)?,
         archived_at: r.get(15)?,
+        owner: match (r.get::<_, Option<String>>(16)?.as_deref(), r.get(17)?) {
+            (Some("group"), Some(id)) => Some(Owner::Group(id)),
+            (Some("user"), Some(id)) => Some(Owner::User(id)),
+            _ => None,
+        },
     })
 }
 
@@ -257,6 +265,7 @@ pub fn get(conn: &Connection, key: &str) -> anyhow::Result<Game> {
 
 pub fn edit(conn: &Connection, key: &str, e: GameEdit) -> anyhow::Result<Game> {
     let mut g = get(conn, key)?;
+    let ids = (g.universe_id, g.place_id);
     if let Some(n) = e.name {
         let n = n.trim().to_string();
         if n.is_empty() {
@@ -311,6 +320,13 @@ pub fn edit(conn: &Connection, key: &str, e: GameEdit) -> anyhow::Result<Game> {
             g.color
         ],
     )?;
+    // Another experience: another owner, maybe.
+    if ids != (g.universe_id, g.place_id) {
+        conn.execute(
+            "UPDATE game SET owner_type = NULL, owner_id = NULL, owner_at = NULL WHERE id = ?1",
+            [g.id],
+        )?;
+    }
     crate::journal::log(
         conn,
         "user",

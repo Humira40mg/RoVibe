@@ -5,7 +5,7 @@
 // Needs: Node 18+, an Open Cloud API key with the "Assets" API (read + write) for
 // the creator, in ROBLOX_API_KEY, and the creator in ROBLOX_USER_ID or ROBLOX_GROUP_ID.
 // An animation only plays in a live game for the place's owner, so upload under the
-// same user or group that owns the place.
+// same user or group that owns the place. RoVibe sets the right one in its agents' sessions: leave it.
 //
 //   node upload.mjs <Decal|Model|Animation|Audio|Video> <file> [displayName] [description]
 //   node upload.mjs status <operationId>
@@ -98,6 +98,7 @@ if (cmd === 'status') {
   const op = first.done ? first : await poll(first.path);
   const out = report(op, cmd);
   if (out) {
+    out.owner = creator;
     if (cmd === 'Decal') {
       out.decalId = out.assetId;
       out.imageId = await imageIdOf(out.assetId);

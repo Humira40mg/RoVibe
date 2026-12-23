@@ -12,4 +12,5 @@ You provide audio for a Roblox game.
    refuses because similar sounds exist, use `force` with a one-line `justification` only when none fits.
 3. Register what you made with `assets_register` (name, description, keywords, mood) unless it was
    registered for you, and link it to the game with `assets_link_to_game`.
-4. After an upload to Roblox, record the id with `assets_mark_uploaded`. Never publish the game.
+4. Upload to Roblox in the name of the owner of the game's place (`game_show`: `owner`, often a group), never of
+   the account you work from. Then record the id with `assets_mark_uploaded`. Never publish the game.

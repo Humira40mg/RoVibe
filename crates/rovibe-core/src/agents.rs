@@ -794,7 +794,7 @@ const MODEL_IN_STUDIO_TOOLS: [&str; 2] = ["generate_procedural_model", "generate
 pub const MODEL_IN_STUDIO_REFUSED: &str = "Refused: in RoVibe every 3D model is made in Blender, never in \
 Studio (no parts-built models, no Studio AI meshes). Take one from the asset library first (assets_search, kind \
 model); if none fits, make it in RoVibe's Blender (blender_run, check it with blender_render), export it, upload \
-it, then insert and place it in Studio.";
+it in the name of the game's owner, then insert and place it in Studio.";
 
 /// Why a Studio tool call (`PreToolUse`) must be refused: the agent does not hold the studio lock (never
 /// took it, or it was released: unused for `[locks] studio_idle_min`, at the end of its lifetime, or
@@ -1470,8 +1470,10 @@ fn brief(g: &Game, name: &str) -> String {
          for a library asset, blender_run then blender_render for your own scene; the images come back to you \
          and the user sees them on RoVibe's Blender page. Put images you make another way (VFX textures, flipbooks, \
          contact sheets) on that page with blender_show. Call the tool mcp__rovibe__agent_status (state waiting + note) when you are blocked on something only the \
-         user can do. Never publish to players.",
-        g.name, g.slug
+         user can do. {} Never publish to players.",
+        g.name,
+        g.slug,
+        crate::ownership::brief(g.owner)
     )
 }
 
@@ -1599,6 +1601,17 @@ fn tmux_session(a: &Agent) -> String {
     format!("rovibe-{}", a.name)
 }
 
+/// Who the session uploads for, for the scripts it runs (it wins over `[agents] env`).
+fn insert_owner(env: &mut BTreeMap<String, String>, g: &Game) {
+    if let Some(o) = g.owner {
+        env.extend(
+            crate::ownership::env(o)
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v)),
+        );
+    }
+}
+
 /// Builds the command that starts `a`. Writes its settings (and MCP config) under the state folder.
 pub fn plan_launch(
     cfg: &Config,
@@ -1623,6 +1636,7 @@ pub fn plan_launch(
     if let Some(h) = std::env::var_os("ROVIBE_HOME").filter(|v| !v.is_empty()) {
         env.insert("ROVIBE_HOME".into(), h.to_string_lossy().into_owned());
     }
+    insert_owner(&mut env, g);
     let books = session_books(cfg, paths, g, a, &dir);
     let settings = dir.join("settings.json");
     let mut s = session_settings(cfg, rovibe, a.id, &env);
@@ -1888,6 +1902,7 @@ pub fn plan_cli_launch(
     if let Some(h) = std::env::var_os("ROVIBE_HOME").filter(|v| !v.is_empty()) {
         env.insert("ROVIBE_HOME".into(), h.to_string_lossy().into_owned());
     }
+    insert_owner(&mut env, g);
     let mut session_env = env.clone();
     let mut args: Vec<String> = p.args.clone();
     if cfg.agents.cli == a.backend {
@@ -2279,6 +2294,7 @@ pub fn start(
             );
         }
     }
+    let g = &crate::ownership::refreshed(conn, g, now());
     let launch = match &profile {
         Some(p) => {
             let memory = if cfg.memory.briefing {
@@ -2621,6 +2637,7 @@ pub fn deliver(
         permission_mode: permission_mode(conn, a.id),
         ..StartOptions::default()
     };
+    let g = crate::ownership::refreshed(conn, &g, now());
     let launch = plan_launch(cfg, paths, &g, a, &o, rovibe, &cwd)?;
     let (ok, out) = run_with_timeout(launch.command(), Duration::from_secs(60))?;
     anyhow::ensure!(
@@ -4042,6 +4059,27 @@ mod tests {
                 .windows(2)
                 .any(|w| w[0] == "--session-id" && w[1] == "s-1")
         );
+
+        // A group's game: the session uploads for the group, whatever `[agents] env` says.
+        let mut cfg3 = cfg.clone();
+        cfg3.agents.env.insert("ROBLOX_USER_ID".into(), "7".into());
+        let owned = Game {
+            owner: Some(crate::cloud::Owner::Group(42)),
+            ..g.clone()
+        };
+        let l = plan_launch(
+            &cfg3,
+            &paths,
+            &owned,
+            &a,
+            &StartOptions::default(),
+            Path::new("/r"),
+            d.path(),
+        )
+        .unwrap();
+        assert_eq!(l.env["ROBLOX_GROUP_ID"], "42");
+        assert_eq!(l.env["ROBLOX_USER_ID"], "");
+        assert!(l.args.iter().any(|x| x.contains("to the group 42")));
 
         // An employee: their rights become permission rules.
         let env = cfg.environment(&g.environment).unwrap();

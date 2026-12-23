@@ -847,6 +847,47 @@ pub(crate) fn file_part(field: &str, path: &std::path::Path) -> anyhow::Result<F
     })
 }
 
+/// A new asset belongs to the game's owner (ownership.rs): written when the request does not say, refused
+/// when it names someone else.
+fn own_asset(fields: &mut Map<String, Value>, owner: Owner) -> anyhow::Result<()> {
+    let mut request = match fields.remove("request") {
+        Some(Value::String(s)) => {
+            serde_json::from_str(&s).context("`request` is an object, or its JSON")?
+        }
+        Some(v) => v,
+        None => json!({}),
+    };
+    let asset = request
+        .as_object_mut()
+        .context("`request` is an object: assetType, displayName, description…")?;
+    let context = asset
+        .entry("creationContext")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .context("`creationContext` is an object")?;
+    let said = |k: &str| {
+        context
+            .get("creator")
+            .and_then(|c| plain(&c[k]))
+            .filter(|s| !s.trim().is_empty())
+    };
+    let (user, group) = (said("userId"), said("groupId"));
+    let own = owner.id().to_string();
+    let (right, wrong) = match owner {
+        Owner::User(_) => (user, group),
+        Owner::Group(_) => (group, user),
+    };
+    anyhow::ensure!(
+        wrong.is_none() && right.is_none_or(|r| r.trim() == own),
+        "this game belongs to {}: its assets are uploaded in that name, creationContext.creator = {}",
+        owner.label(),
+        owner.creator()
+    );
+    context.insert("creator".into(), owner.creator());
+    fields.insert("request".into(), request);
+    Ok(())
+}
+
 struct Request {
     path: String,
     body: Option<Body>,
@@ -992,6 +1033,9 @@ fn build(
     // Roblox charges what `expectedCost` accepts: a badge without it is asked for free.
     if spec.fields.get("expectedCost").is_some() && !fields.contains_key("expectedCost") {
         fields.insert("expectedCost".into(), json!(0));
+    }
+    if op.method == "POST" && op.path == "/assets/v1/assets" {
+        own_asset(&mut fields, owner()?)?;
     }
     let mut files = vec![];
     for (field, f) in &i.files {
@@ -1243,6 +1287,28 @@ mod tests {
         let mut elsewhere = get(&ops, "ListBadges").unwrap().clone();
         elsewhere.host = Some("evil.example/x.roblox.com".into());
         assert_eq!(level(&elsewhere).0, Level::Refused);
+    }
+
+    #[test]
+    fn a_new_asset_belongs_to_the_games_owner() {
+        let creator = |request: Value| -> anyhow::Result<Value> {
+            let mut f = params(json!({ "request": request }));
+            own_asset(&mut f, Owner::Group(42))?;
+            Ok(f["request"]["creationContext"]["creator"].clone())
+        };
+        let own = json!({ "groupId": "42" });
+        assert_eq!(creator(json!({ "assetType": "Image" })).unwrap(), own);
+        assert_eq!(creator(json!(r#"{"assetType":"Image"}"#)).unwrap(), own);
+        let with = |c: Value| creator(json!({ "creationContext": { "creator": c } }));
+        assert_eq!(with(json!({ "groupId": 42 })).unwrap(), own);
+        for wrong in [
+            json!({ "userId": "7" }),
+            json!({ "groupId": "43" }),
+            json!({ "groupId": "42", "userId": "7" }),
+        ] {
+            let e = with(wrong).unwrap_err().to_string();
+            assert!(e.contains("the group 42"), "{e}");
+        }
     }
 
     #[test]

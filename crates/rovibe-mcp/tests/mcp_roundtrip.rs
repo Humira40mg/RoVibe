@@ -15,6 +15,8 @@ fn text_of(r: &rmcp::model::CallToolResult) -> String {
 
 #[tokio::test(flavor = "current_thread")]
 async fn lists_tools_and_games() -> anyhow::Result<()> {
+    // game_show asks Roblox who owns the game: never the real one here.
+    unsafe { std::env::set_var("ROVIBE_ROBLOX_API", "http://127.0.0.1:9") };
     let dir = tempfile::tempdir()?;
     let mut ctx = Ctx::open_with(Paths::under(dir.path()))?;
     ctx.config.add_environment(Environment::new(

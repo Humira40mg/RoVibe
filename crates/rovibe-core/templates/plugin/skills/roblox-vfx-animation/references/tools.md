@@ -57,7 +57,7 @@ absolute path in commands.
 | the `blender` tool (a job with `fx.*` helpers) | `blender -b --factory-startup --python SKILL_DIR/scripts/blender_job.py -- job.py OUT_DIR [--export]`, or a Blender MCP with the loader below. |
 | what "the toolkit checks" in a flipbook sheet | `node SKILL_DIR/scripts/texture-tool.mjs check OUT_DIR` |
 | `preview_in_studio: true` (`rbxasset://textures/vfx-preview/...`) | `node SKILL_DIR/scripts/texture-tool.mjs preview OUT_DIR` (Windows Studio installs). |
-| `upload_asset` / `upload_assets` (Decal) | The MCP's `upload_image` if it gives you an asset id you can use, else `node SKILL_DIR/scripts/upload.mjs Decal file.png` |
+| `upload_asset` / `upload_assets` (Decal) | A user's own game: the MCP's `upload_image` if it gives you an asset id you can use. A group's game, or else: `node SKILL_DIR/scripts/upload.mjs Decal file.png` |
 | `upload_asset` (Model, a Blender mesh) | `node SKILL_DIR/scripts/upload.mjs Model shape.glb`, then `insert_asset` with the id. Without an API key: ask the user to import the .glb with Studio's 3D Importer. |
 | `get_runtime_logs` | `get_console_output` |
 | `eval_client_runtime` (code on the playtest client) | `execute_luau` if your MCP can target the client during a playtest; otherwise a temporary LocalScript in `StarterPlayerScripts`, removed afterwards. |
@@ -261,7 +261,13 @@ with the uploaded `rbxassetid://<imageId>` before calling the work done.
 Every upload is moderated and permanent. Upload only settled files, and say
 how many uploads you are about to make before making them.
 
-- **Textures:** try the Studio MCP's `upload_image` first. Otherwise
+Every upload goes in the name of **the owner of the game's place**, a group for
+a group's game (`game_show`: `owner`), never of the account you work from: an
+animation of another owner does not play in the live game. RoVibe refuses the
+Studio calls that would do otherwise.
+
+- **Textures:** for a user's own game, try the Studio MCP's `upload_image`
+  first. It cannot name a group: for a group's game, and otherwise,
   `node SKILL_DIR/scripts/upload.mjs Decal file.png` and use the printed
   `imageId` as `rbxassetid://<imageId>` (never the decal id).
 - **Meshes:** `node SKILL_DIR/scripts/upload.mjs Model shape.glb`, then
@@ -270,8 +276,8 @@ how many uploads you are about to make before making them.
 
 `upload.mjs` needs `ROBLOX_API_KEY` (an Open Cloud key with Assets read and
 write) and `ROBLOX_USER_ID` or `ROBLOX_GROUP_ID` (the place's owner) in the
-environment. If they are not set, tell the user what is needed rather than
-asking them to paste a key into the chat; they can set it in their shell or
+environment. RoVibe sets the owner in your session: do not change it. If the
+key is not set, tell the user what is needed rather than asking them to paste a key into the chat; they can set it in their shell or
 upload the files themselves.
 
 ## Leftovers to check before calling an effect done

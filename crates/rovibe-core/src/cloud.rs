@@ -636,7 +636,8 @@ pub fn icon_set(api: &Api, place: i64, asset: &str) -> anyhow::Result<()> {
 }
 
 /// Who owns the experience, for uploads made on its behalf.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(tag = "type", content = "id", rename_all = "lowercase")]
 pub enum Owner {
     User(i64),
     Group(i64),
@@ -653,7 +654,11 @@ impl Owner {
 
 /// The experience's owner, from Roblox's public developer API.
 pub fn owner(universe: i64) -> anyhow::Result<Owner> {
-    let v = crate::places::universe_info(universe)?;
+    owner_in(&crate::places::universe_info(universe)?)
+}
+
+/// The owner in what Roblox says of an experience ([`crate::places::universe_info`]).
+pub(crate) fn owner_in(v: &Value) -> anyhow::Result<Owner> {
     let id = v["creatorTargetId"]
         .as_i64()
         .context("Roblox did not say who owns this experience")?;
@@ -692,15 +697,11 @@ pub fn image_upload(api: &Api, file: &Path, name: &str, owner: Owner) -> anyhow:
         "{}: use a .png or .jpg image",
         file.display()
     );
-    let creator = match owner {
-        Owner::User(id) => json!({ "userId": id.to_string() }),
-        Owner::Group(id) => json!({ "groupId": id.to_string() }),
-    };
     let request = json!({
         "assetType": "Image",
         "displayName": name.chars().take(50).collect::<String>(),
         "description": "Uploaded from RoVibe",
-        "creationContext": { "creator": creator, "assetPrivacy": "OpenUse" },
+        "creationContext": { "creator": owner.creator(), "assetPrivacy": "OpenUse" },
     });
     let v = api.send(
         "POST",

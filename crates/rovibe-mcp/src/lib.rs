@@ -49,7 +49,8 @@ is erased; RoVibe refuses uploads while such work exists (cloud_check shows it).
 upload assets (Studio grants Open Cloud permissions there) or to test, then switch to the world and insert the \
 assets there. When RoVibe opens the world, it puts the code folder's scripts into it first. Before making any sound, music, voice, texture or model, search the asset library (assets_search, by words \
 and meaning): take what fits (assets_use); what your tools make is added for you, then describe it (assets_describe, \
-with one of the game's styles from assets_styles); record Roblox ids after uploads (assets_mark_uploaded). Each game has a memory (Markdown notes on its systems, modules, decisions and lessons): \
+with one of the game's styles from assets_styles); upload in the name of the owner of the game's place (game_show: `owner`, often a group), never of \
+the account you work from; record Roblox ids after uploads (assets_mark_uploaded). Each game has a memory (Markdown notes on its systems, modules, decisions and lessons): \
 search it (memory_search) before building a system, since another game may already have one to reuse, and when you \
 finish something worth knowing, record what you built, where and why (memory_write; pass `replaces` when a fact \
 changed). Past sessions can be searched word for word (memory_recall). An employee of the user's team keeps a \
@@ -1212,6 +1213,7 @@ shots it renders montage.json again (change one shot there instead of sending al
             .lock()
             .map_err(|_| "internal lock poisoned".to_string())?;
         let g = games::get(&ctx.db, &args.game).map_err(|e| e.to_string())?;
+        let g = rovibe_core::ownership::refreshed(&ctx.db, &g, now());
         let folders = games::folders(&ctx.config, &g);
         let docs = rovibe_core::docs::list(&ctx.config, &g).unwrap_or_default();
         to_text(&serde_json::json!({ "game": g, "folders": folders, "docs": docs }))
@@ -2671,7 +2673,16 @@ each call."
         );
         let api = c.api;
         let script = a.script.clone();
-        let r = blocking(move || rovibe_core::cloud::luau_run(&api, u, p, v, &script, t)).await?;
+        let r = blocking(move || {
+            if script.contains("AssetService") {
+                let owner = rovibe_core::cloud::owner(u)?;
+                if let Some(why) = rovibe_core::ownership::luau_denial(&script, owner) {
+                    anyhow::bail!("{why}");
+                }
+            }
+            rovibe_core::cloud::luau_run(&api, u, p, v, &script, t)
+        })
+        .await?;
         self.journal_cloud(
             Some(c.game.id),
             "cloud.luau",
