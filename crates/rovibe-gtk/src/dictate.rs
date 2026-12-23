@@ -67,6 +67,20 @@ thread_local! {
 /// Gives the buttons the window's settings (read when a button is pressed, so a change applies at once).
 pub fn init(ctx: Shared) {
     CTX.with(|c| *c.borrow_mut() = Some(ctx));
+    // Voxtral's server, when RoVibe started it, stops after `[voice.voxtral] idle_minutes` unused.
+    glib::timeout_add_seconds_local(60, || {
+        if let Some((v, _)) = settings() {
+            gio::spawn_blocking(move || rovibe_core::voxtral::stop_idle(&v.voxtral, false));
+        }
+        glib::ControlFlow::Continue
+    });
+}
+
+/// Stops the Voxtral server RoVibe started, if any (the window closes); never another program's.
+pub fn stop_own_server() {
+    if let Some((v, _)) = settings() {
+        rovibe_core::voxtral::stop_idle(&v.voxtral, true);
+    }
 }
 
 /// The settings to dictate with and the folder for the recording.

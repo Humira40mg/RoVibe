@@ -167,9 +167,15 @@ pub fn model(v: &VoiceSettings) -> Option<PathBuf> {
 #[derive(Debug, Clone, Serialize)]
 pub struct Check {
     pub enabled: bool,
+    /// `whisper` or `voxtral` ([`uses_voxtral`]).
+    pub engine: String,
     pub recorder: Option<String>,
+    /// whisper.cpp, or llama.cpp's server for Voxtral.
     pub whisper: Option<String>,
     pub model: Option<String>,
+    /// Voxtral only: where its server listens, and whether one answers there now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
     pub language: String,
     pub key: String,
     /// What is missing, in plain words; empty when everything is ready.
@@ -191,6 +197,34 @@ pub fn check(v: &VoiceSettings) -> Check {
             format!("recorder « {} » not found", v.recorder.trim())
         });
     }
+    if uses_voxtral(v) {
+        let s = &v.voxtral;
+        // Asks the server only when the files to start one are missing (no wait in the window).
+        let vm = crate::voxtral::missing(s);
+        if !vm.is_empty() {
+            // Not on this computer: dictation stays with whisper.cpp, which is what must be ready.
+            let mut w = v.clone();
+            w.engine = "whisper".into();
+            let mut c = check(&w);
+            c.engine = "whisper (Voxtral not found)".into();
+            if c.whisper.is_none() || c.model.is_none() {
+                c.missing
+                    .extend(vm.into_iter().map(|m| format!("or Voxtral: {m}")));
+            }
+            return c;
+        }
+        return Check {
+            enabled: v.push_to_talk,
+            engine: "voxtral".into(),
+            recorder: r.map(|p| p.display().to_string()),
+            whisper: crate::voxtral::server_program(s).map(|p| p.display().to_string()),
+            model: crate::voxtral::model(s).map(|p| p.display().to_string()),
+            server: Some(s.url.trim().to_string()),
+            language: v.language.clone(),
+            key: v.key.clone(),
+            missing,
+        };
+    }
     if w.is_none() {
         missing.push(
             "whisper.cpp not found: build it and set [voice] whisper to its whisper-cli".into(),
@@ -206,16 +240,31 @@ pub fn check(v: &VoiceSettings) -> Check {
     }
     Check {
         enabled: v.push_to_talk,
+        engine: "whisper".into(),
         recorder: r.map(|p| p.display().to_string()),
         whisper: w.map(|p| p.display().to_string()),
         model: m.map(|p| p.display().to_string()),
+        server: None,
         language: v.language.clone(),
         key: v.key.clone(),
         missing,
     }
 }
 
-/// What dictation into a form field needs (a recorder, whisper.cpp, a model) and is missing; unlike
+/// Voxtral is asked for (`[voice] engine = "voxtral"`); it is used only when it can run ([`voxtral_ready`]),
+/// else dictation stays with whisper.cpp.
+pub fn uses_voxtral(v: &VoiceSettings) -> bool {
+    v.engine.trim().eq_ignore_ascii_case("voxtral")
+}
+
+/// Voxtral is asked for and can run here: its server answers, or its program and both model files are
+/// found.
+pub fn voxtral_ready(v: &VoiceSettings) -> bool {
+    uses_voxtral(v) && crate::voxtral::missing(&v.voxtral).is_empty()
+}
+
+/// What dictation into a form field needs (a recorder, then whisper.cpp and a model, or Voxtral) and is
+/// missing; unlike
 /// [`check`], push-to-talk itself may be off (a field's microphone button does not need the key).
 pub fn dictation_missing(v: &VoiceSettings) -> Vec<String> {
     let mut v = v.clone();
@@ -247,6 +296,11 @@ pub fn start(v: &VoiceSettings, out: &Path) -> anyhow::Result<Child> {
     })?;
     if let Some(d) = out.parent() {
         std::fs::create_dir_all(d)?;
+    }
+    if uses_voxtral(v) {
+        // The model loads while you speak (a few seconds), not after; nothing happens when Voxtral is
+        // not on this computer.
+        crate::voxtral::warm(&v.voxtral);
     }
     Command::new(&program)
         .args(&args)
@@ -377,7 +431,7 @@ pub fn peak(wav: &Path) -> Option<u16> {
     None
 }
 
-/// Transcribes a WAV file with whisper.cpp; returns the text on one line. A silent recording is an
+/// Transcribes a WAV file with whisper.cpp or Voxtral ([`uses_voxtral`]); returns the text on one line. A silent recording is an
 /// error ([`Silent`]) rather than what whisper makes up from silence.
 pub fn transcribe(v: &VoiceSettings, wav: &Path) -> anyhow::Result<String> {
     if peak(wav).is_some_and(|p| p < SILENT_PEAK) {
@@ -386,13 +440,24 @@ pub fn transcribe(v: &VoiceSettings, wav: &Path) -> anyhow::Result<String> {
         }
         .into());
     }
-    let w = whisper(v).context("whisper.cpp (whisper-cli) not found")?;
-    let m = model(v).context("no whisper model ([voice] model in config.toml)")?;
     let lang = if v.language.trim().is_empty() {
         "auto"
     } else {
         v.language.trim()
     };
+    if voxtral_ready(v) {
+        match crate::voxtral::transcribe(&v.voxtral, lang, wav) {
+            Ok(t) => return Ok(clean(&t)),
+            // Voxtral could not run (a full graphics card…): whisper.cpp, when it is set up, rather
+            // than nothing.
+            Err(e) if whisper(v).is_some() && model(v).is_some() => {
+                eprintln!("rovibe: Voxtral failed, dictating with whisper.cpp: {e:#}");
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let w = whisper(v).context("whisper.cpp (whisper-cli) not found")?;
+    let m = model(v).context("no whisper model ([voice] model in config.toml)")?;
     let threads = std::thread::available_parallelism()
         .map(|n| n.get().min(8))
         .unwrap_or(4)
@@ -633,5 +698,122 @@ mod tests {
         );
         let c = check(&v);
         assert!(c.missing.iter().any(|m| m.contains("push-to-talk is off")));
+    }
+
+    /// A llama.cpp server stand-in: answers /health, /props and /completion, keeps the last prompt.
+    fn fake_voxtral() -> (String, std::sync::Arc<std::sync::Mutex<String>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let seen2 = seen.clone();
+        std::thread::spawn(move || {
+            for c in l.incoming().flatten() {
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let mut first = String::new();
+                r.read_line(&mut first).unwrap();
+                let mut len = 0;
+                loop {
+                    let mut h = String::new();
+                    r.read_line(&mut h).unwrap();
+                    if h.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; len];
+                r.read_exact(&mut body).unwrap();
+                let reply = if first.contains("/health") {
+                    r#"{"status":"ok"}"#.to_string()
+                } else if first.contains("/props") {
+                    r#"{"media_marker":"<__media_abc__>"}"#.to_string()
+                } else {
+                    let b: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    *seen2.lock().unwrap() = b["prompt"]["prompt_string"].as_str().unwrap().into();
+                    r#"{"content":" Ajoute un leaderboard dans le lobby. "}"#.to_string()
+                };
+                let mut c = c;
+                let _ = write!(
+                    c,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+            }
+        });
+        (url, seen)
+    }
+
+    #[test]
+    fn dictates_with_a_voxtral_server_already_running() {
+        let d = tempfile::tempdir().unwrap();
+        let wav = d.path().join("a.wav");
+        std::fs::write(&wav, b"RIFF").unwrap();
+        let (url, seen) = fake_voxtral();
+        let v = VoiceSettings {
+            engine: "voxtral".into(),
+            language: "fr".into(),
+            voxtral: crate::config::VoxtralSettings {
+                url,
+                // Not on this computer: the server already answering is enough.
+                server: "/nonexistent/llama-server".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(voxtral_ready(&v));
+        assert_eq!(
+            transcribe(&v, &wav).unwrap(),
+            "Ajoute un leaderboard dans le lobby."
+        );
+        assert_eq!(
+            *seen.lock().unwrap(),
+            "[INST]<__media_abc__>[/INST]lang:fr[TRANSCRIBE]"
+        );
+        assert_eq!(check(&v).engine, "voxtral");
+    }
+
+    #[test]
+    fn without_voxtral_dictation_stays_with_whisper() {
+        let d = tempfile::tempdir().unwrap();
+        let w = d.path().join("whisper-cli");
+        std::fs::write(&w, "#!/bin/sh\necho \" Bonjour.\"\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let m = d.path().join("ggml-base.bin");
+        std::fs::write(&m, b"x").unwrap();
+        let v = VoiceSettings {
+            engine: "voxtral".into(),
+            whisper: w.display().to_string(),
+            model: m.display().to_string(),
+            voxtral: crate::config::VoxtralSettings {
+                // Nothing listens on the discard port, and no files.
+                url: "http://127.0.0.1:9".into(),
+                server: "/nonexistent/llama-server".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(!voxtral_ready(&v));
+        assert_eq!(transcribe(&v, &d.path().join("a.wav")).unwrap(), "Bonjour.");
+        let c = check(&v);
+        assert_eq!(c.engine, "whisper (Voxtral not found)");
+        assert!(
+            !c.missing.iter().any(|m| m.contains("Voxtral")),
+            "{:?}",
+            c.missing
+        );
+        // Neither engine: both are said.
+        let none = VoiceSettings {
+            whisper: "/nonexistent/whisper-cli".into(),
+            ..v
+        };
+        assert!(
+            check(&none)
+                .missing
+                .iter()
+                .any(|m| m.starts_with("or Voxtral:"))
+        );
     }
 }

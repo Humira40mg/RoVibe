@@ -72,6 +72,7 @@ pub mod util;
 pub mod vaultgit;
 pub mod video;
 pub mod voice;
+pub mod voxtral;
 pub mod worlds;
 
 pub use config::Config;
