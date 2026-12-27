@@ -303,10 +303,13 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
 
     // After "A new game": open the game design interview (its switch).
     let then_gdd: Rc<std::cell::Cell<bool>> = Rc::default();
+    // The language picked on "A new game" (none on the other pages: the code there decides).
+    let new_language: Rc<std::cell::Cell<Option<&'static str>>> = Rc::default();
     // Adds a game from fields; `place_file` → import (scripts + world) through `rovibe game import-place`.
     let finish = {
         let (ctx, done, dialog, env) = (ctx.clone(), done.clone(), dialog.clone(), env.clone());
         let (then_gdd, parent) = (then_gdd.clone(), parent.clone());
+        let new_language = new_language.clone();
         Rc::new(
             move |f: &Form,
                   name: String,
@@ -384,6 +387,21 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
                         },
                     )
                 };
+                // The game exists: its project failing to be written must not undo it.
+                let lang_err = match (&r, new_language.take()) {
+                    (Ok(g), Some(l)) => {
+                        let c = ctx.borrow();
+                        rovibe_core::langsetup::choose(&c.db, &c.config, g, l)
+                            .err()
+                            .map(|e| {
+                                tr!(
+                                    " — its code folder was not set up: {e}",
+                                    e = format!("{:#}", e)
+                                )
+                            })
+                    }
+                    _ => None,
+                };
                 // The game exists: its documents failing to copy must not undo it.
                 let docs_err = match &r {
                     Ok(g) if !docs.is_empty() => {
@@ -415,7 +433,10 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
                         } else {
                             tr!("« {name} » added", name = g.name)
                         };
-                        done(msg + docs_err.as_deref().unwrap_or(""));
+                        done(
+                            msg + lang_err.as_deref().unwrap_or("")
+                                + docs_err.as_deref().unwrap_or(""),
+                        );
                     }
                     Err(e) => f.fail(&format!("{e:#}")),
                 }
@@ -614,6 +635,16 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
         let name = adw::EntryRow::builder().title(tr!("Name")).build();
         crate::dictate::row(&name);
         f.group.add(&name);
+        // Same order as the list below.
+        const CODES: [&str; 2] = [rovibe_core::langsetup::DEFAULT_LANGUAGE, "luau"];
+        let language_row = adw::ComboRow::builder()
+            .title(tr!("Language of the code"))
+            .subtitle(tr!(
+                "What its agents write. RoVibe sets up the TypeScript project; it needs Node.js"
+            ))
+            .model(&gtk::StringList::new(&["TypeScript (roblox-ts)", "Luau"]))
+            .build();
+        f.group.add(&language_row);
         let gdd_row = adw::SwitchRow::builder()
             .title(tr!("Build its game design document with the AI"))
             .subtitle(
@@ -631,6 +662,7 @@ pub fn add_game(parent: &gtk::Widget, ctx: Shared, done: Done) {
         let then_gdd = then_gdd.clone();
         f.ok.connect_clicked(move |_| {
             then_gdd.set(gdd_row.is_active());
+            new_language.set(CODES.get(language_row.selected() as usize).copied());
             fin(
                 &ff,
                 name.text().to_string(),

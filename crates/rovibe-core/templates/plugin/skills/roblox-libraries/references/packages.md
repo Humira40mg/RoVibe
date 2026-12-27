@@ -1,5 +1,7 @@
 # Installing packages: pesde or Wally
 
+**A TypeScript game (roblox-ts) uses npm instead**: see "Packages" in its `roblox-ts` skill, and skip this sheet.
+
 Use the game's package manager. Neither? Prefer **pesde** (it also installs Wally packages).
 
 ## The packages used by these sheets

@@ -63,8 +63,8 @@ pub fn count_scripts(dom: &WeakDom) -> usize {
 }
 
 /// Size and modification time of a file, and of every file under a folder (skipping `.git`,
-/// `node_modules` and hidden folders): changes when anything changed.
-fn signature(world: &Path, code_dir: &Path) -> String {
+/// `node_modules`, hidden folders and `skip`): changes when anything changed.
+fn signature(world: &Path, code_dir: &Path, skip: Option<&Path>) -> String {
     fn stamp(p: &Path) -> String {
         std::fs::metadata(p)
             .map(|m| {
@@ -78,7 +78,7 @@ fn signature(world: &Path, code_dir: &Path) -> String {
             })
             .unwrap_or_default()
     }
-    fn walk(dir: &Path, out: &mut Vec<String>) {
+    fn walk(dir: &Path, skip: Option<&Path>, out: &mut Vec<String>) {
         let Ok(rd) = std::fs::read_dir(dir) else {
             return;
         };
@@ -88,17 +88,17 @@ fn signature(world: &Path, code_dir: &Path) -> String {
             let name = e.file_name().to_string_lossy().to_string();
             let p = e.path();
             if p.is_dir() {
-                if name.starts_with('.') || name == "node_modules" {
+                if name.starts_with('.') || name == "node_modules" || skip == Some(p.as_path()) {
                     continue;
                 }
-                walk(&p, out);
+                walk(&p, skip, out);
             } else {
                 out.push(format!("{}={}", p.display(), stamp(&p)));
             }
         }
     }
     let mut parts = vec![format!("{}={}", world.display(), stamp(world))];
-    walk(code_dir, &mut parts);
+    walk(code_dir, skip, &mut parts);
     let mut h: u64 = 0xcbf29ce484222325;
     for b in parts.join("\n").bytes() {
         h = (h ^ b as u64).wrapping_mul(0x100000001b3);
@@ -146,7 +146,9 @@ pub fn prepare(
                 .to_ascii_lowercase();
             let out = dir.join(format!("{}.{ext}", g.slug));
             let cache_file = dir.join(format!("{}.json", g.slug));
-            let sig = signature(&base, &code_dir);
+            // What roblox-ts compiles is made again by `build`: only its sources count.
+            let compiled = crate::robloxts::is_project(&code_dir).then(|| code_dir.join("out"));
+            let sig = signature(&base, &code_dir, compiled.as_deref());
             let cached: Option<Cache> = std::fs::read_to_string(&cache_file)
                 .ok()
                 .and_then(|t| serde_json::from_str(&t).ok());
@@ -281,6 +283,18 @@ fn build(cfg: &Config, world: &Path, project: &Path, out: &Path) -> anyhow::Resu
             cfg.studio.rojo
         )
     })?;
+    let dir = project.parent().unwrap_or(Path::new("."));
+    // roblox-ts: `out/` may be missing, or older than the code.
+    if crate::robloxts::is_project(dir) {
+        let errors = crate::robloxts::compile(dir)?;
+        if !errors.is_empty() {
+            bail!(
+                "the game's TypeScript does not compile ({} error(s)):{}",
+                errors.len(),
+                crate::checks::findings_text(&errors, 5)
+            );
+        }
+    }
     let built = out.with_extension("code.rbxl");
     let _ = std::fs::remove_file(&built);
     let o = Command::new(&rojo)
@@ -288,7 +302,7 @@ fn build(cfg: &Config, world: &Path, project: &Path, out: &Path) -> anyhow::Resu
         .arg(project)
         .arg("--output")
         .arg(&built)
-        .current_dir(project.parent().unwrap_or(Path::new(".")))
+        .current_dir(dir)
         .output()
         .with_context(|| format!("running {}", rojo.display()))?;
     if !o.status.success() || !built.is_file() {
@@ -298,12 +312,7 @@ fn build(cfg: &Config, world: &Path, project: &Path, out: &Path) -> anyhow::Resu
             "rojo build failed ({}): {}{}",
             o.status,
             err.trim(),
-            if project
-                .parent()
-                .is_some_and(|d| d.join("tsconfig.json").exists())
-            {
-                " (roblox-ts: compile first, `npx rbxtsc`)"
-            } else if err.trim().is_empty() {
+            if err.trim().is_empty() {
                 out_txt.trim()
             } else {
                 ""

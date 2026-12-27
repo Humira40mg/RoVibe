@@ -1861,3 +1861,7 @@
 "Studio or its RoVibe plugin does not answer" = "o Studio ou seu plugin RoVibe não responde"
 "allowed a multiplayer test" = "permitiu um teste multijogador"
 "refused a multiplayer test" = "recusou um teste multijogador"
+"Language of the code" = "Linguagem do código"
+"What its agents write. RoVibe sets up the TypeScript project; it needs Node.js" = "A que os agentes escrevem. O RoVibe prepara o projeto TypeScript, que precisa do Node.js"
+" — its code folder was not set up: {e}" = " — a pasta de código não foi preparada: {e}"
+"TypeScript games (npm)" = "Jogos em TypeScript (npm)"

@@ -275,7 +275,8 @@ enum GameCmd {
         rm: Vec<String>,
     },
     /// Choose the language of a game's code (luau or roblox-ts): installs the matching skill and
-    /// agent notes in its code folder and switches TypeScript tooling off for Luau games.
+    /// agent notes in its code folder, starts the project of a roblox-ts game that has no code yet, and
+    /// switches TypeScript tooling off for Luau games. Existing code is not converted.
     SetLanguage {
         game: String,
         language: String,
@@ -324,6 +325,10 @@ struct GameAdd {
     world: Option<PathBuf>,
     #[arg(long)]
     notes: Option<String>,
+    /// Language of its code: roblox-ts (TypeScript) or luau. A game made from nothing (no folder, repo,
+    /// world or Roblox id) is in roblox-ts unless you say otherwise.
+    #[arg(long, value_parser = games::LANGUAGES)]
+    language: Option<String>,
     /// A context document for the game's agents (game design, story, art direction…), copied into
     /// its docs folder. Repeat for several.
     #[arg(long = "doc", value_name = "FILE")]
@@ -723,7 +728,15 @@ fn game_cmd(c: GameCmd, json: bool) -> anyhow::Result<()> {
                 }
                 None => (a.place, a.universe),
             };
-            let g = games::add(
+            let from_nothing = a.folder.is_none()
+                && a.repo.is_none()
+                && a.world.is_none()
+                && place.is_none()
+                && universe.is_none();
+            let language = a.language.or_else(|| {
+                from_nothing.then(|| rovibe_core::langsetup::DEFAULT_LANGUAGE.to_string())
+            });
+            let mut g = games::add(
                 &ctx.db,
                 &ctx.config,
                 games::NewGame {
@@ -746,6 +759,9 @@ fn game_cmd(c: GameCmd, json: bool) -> anyhow::Result<()> {
                     notes: a.notes,
                 },
             )?;
+            if let Some(l) = &language {
+                g = rovibe_core::langsetup::choose(&ctx.db, &ctx.config, &g, l)?.0;
+            }
             if !a.docs.is_empty() {
                 let docs: Vec<PathBuf> = a
                     .docs
@@ -1101,12 +1117,8 @@ fn game_cmd(c: GameCmd, json: bool) -> anyhow::Result<()> {
             Ok(())
         }
         GameCmd::SetLanguage { game, language } => {
-            let g = games::set_language(&ctx.db, &game, &language)?;
-            let code = games::folders(&ctx.config, &g)
-                .get("code")
-                .cloned()
-                .context("the game has no code folder")?;
-            let changed = rovibe_core::langsetup::apply(&ctx.config, &code, &language)?;
+            let g = games::get(&ctx.db, &game)?;
+            let (g, changed) = rovibe_core::langsetup::choose(&ctx.db, &ctx.config, &g, &language)?;
             if json {
                 return print_json(&serde_json::json!({ "game": g, "changed": changed }));
             }
