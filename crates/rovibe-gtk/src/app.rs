@@ -281,7 +281,7 @@ impl App {
         );
         let team = {
             let (t, s, o) = (app_cell.clone(), app_cell.clone(), app_cell.clone());
-            let a = app_cell.clone();
+            let (a, seen) = (app_cell.clone(), app_cell.clone());
             TeamPage::new(
                 ctx.clone(),
                 TeamActions {
@@ -303,6 +303,11 @@ impl App {
                     open_assets: Rc::new(move || {
                         if let Some(app) = a.borrow().upgrade() {
                             app.stack.set_visible_child_name("assets");
+                        }
+                    }),
+                    seen: Rc::new(move || {
+                        if let Some(app) = seen.borrow().upgrade() {
+                            app.refresh_sidebar();
                         }
                     }),
                 },
@@ -726,6 +731,13 @@ impl App {
                 team.show_employee_menu(&slug)
             });
         }
+        // Screenshots: an employee's newest report (ROVIBE_REPORT=<employee>), or their pile (<employee>/).
+        if let Ok(slug) = std::env::var("ROVIBE_REPORT") {
+            let team = a.team.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+                team.show_report(&slug)
+            });
+        }
         if let Ok(slug) = std::env::var("ROVIBE_LEARNED") {
             let team = a.team.clone();
             glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
@@ -1031,6 +1043,7 @@ impl App {
 
         self.install_actions(app);
         self.schedule_auto_archive();
+        self.schedule_reports();
     }
 
     fn action(
@@ -2037,7 +2050,11 @@ impl App {
                 ("waiting", tr!("waits for you"))
             }
             Some(_) => ("working", tr!("at work")),
-            None if e.unread_reports > 0 => ("done", tr!("finished")),
+            None if rovibe_core::agents::unseen(&self.ctx.borrow().paths, agents, &p.slug)
+                .is_some() =>
+            {
+                ("done", tr!("finished"))
+            }
             None => ("stopped", tr!("on a break")),
         };
         let b = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -2260,6 +2277,43 @@ impl App {
             if n > 0 {
                 me.refresh_sidebar();
             }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    /// A minute after the start, then every 10 minutes: the reports of the days of work that ended (seance.rs),
+    /// written by `rovibe team pause-cafe --due`.
+    fn schedule_reports(self: &Rc<Self>) {
+        fn look(me: &Rc<App>) {
+            let due = {
+                let c = me.ctx.borrow();
+                let now = rovibe_core::util::now();
+                c.config
+                    .default_environment()
+                    .and_then(|env| rovibe_core::team::list(env, false).ok())
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|e| rovibe_core::seance::due(&c.db, &c.config, e, now))
+            };
+            if !due {
+                return;
+            }
+            let me = me.clone();
+            let args = vec!["team".into(), "pause-cafe".into(), "--due".into()];
+            run_rovibe(args, move |_| me.team.reload(false));
+        }
+        let me = Rc::downgrade(self);
+        glib::timeout_add_seconds_local_once(60, move || {
+            if let Some(me) = me.upgrade() {
+                look(&me);
+            }
+        });
+        let me = Rc::downgrade(self);
+        glib::timeout_add_seconds_local(600, move || {
+            let Some(me) = me.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            look(&me);
             glib::ControlFlow::Continue
         });
     }
@@ -2561,6 +2615,7 @@ impl App {
     /// Shows an agent's session in a tab (`rovibe agent attach`), or selects its tab.
     fn open_agent(self: &Rc<Self>, id: i64) {
         self.show_screens();
+        rovibe_core::agents::mark_seen(&self.ctx.borrow().paths, id, true);
         if let Some(t) = self.terminals.of_agent(id) {
             self.terminals.select_terminal(&t);
             return;

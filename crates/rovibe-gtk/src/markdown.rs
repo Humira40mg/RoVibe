@@ -1,4 +1,4 @@
-//! Markdown shown with real widgets, for the messages of the chat: tables, code blocks, nested lists, quotes,
+//! Markdown shown with real widgets, for the messages of the chat and the reports (document.rs): tables, code blocks, nested lists, quotes,
 //! headings, links. What is written is parsed into [`Block`]s (tested without a display), then each block
 //! gets its widget.
 //!
@@ -19,10 +19,13 @@ const CELL_CHARS: i32 = 48;
 /// A column never gets narrower than its longest word, up to this many characters.
 const WORD_CHARS: usize = 16;
 
-#[derive(Debug, PartialEq)]
-enum Block {
-    /// Pango markup: paragraphs and headings in a row (one label, so that they are selected together).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Block {
+    /// Pango markup. In a message, paragraphs and headings in a row (one label, so that they are selected
+    /// together); in a document, one paragraph.
     Text(String),
+    /// Level and markup, only in a document.
+    Heading(usize, String),
     Code {
         lang: String,
         text: String,
@@ -37,8 +40,8 @@ enum Block {
     Rule,
 }
 
-#[derive(Debug, PartialEq)]
-struct Item {
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
     marker: String,
     blocks: Vec<Block>,
 }
@@ -129,17 +132,9 @@ impl<'a, I: Iterator<Item = Event<'a>>> Reader<'a, I> {
                 }
                 Event::Start(Tag::Heading { level, .. }) => {
                     loose.flush(&mut out);
-                    let size = match level as usize {
-                        1 => "x-large",
-                        2 => "large",
-                        _ => "medium",
-                    };
                     let t = self.inline();
                     if !t.is_empty() {
-                        add_text(
-                            &mut out,
-                            format!("<span weight=\"bold\" size=\"{size}\">{t}</span>"),
-                        );
+                        out.push(Block::Heading(level as usize, t));
                     }
                 }
                 Event::Start(Tag::CodeBlock(kind)) => {
@@ -248,16 +243,107 @@ fn is_inline(end: &TagEnd) -> bool {
     )
 }
 
-/// Paragraphs and headings that follow each other share a label, with a small gap between them.
 fn add_text(out: &mut Vec<Block>, markup: String) {
-    if markup.is_empty() {
-        return;
-    }
-    if let Some(Block::Text(t)) = out.last_mut() {
-        t.push_str("\n<span size=\"50%\">\n</span>");
-        t.push_str(&markup);
-    } else {
+    if !markup.is_empty() {
         out.push(Block::Text(markup));
+    }
+}
+
+/// Paragraphs and headings that follow each other share a label, with a small gap between them.
+fn together(blocks: Vec<Block>) -> Vec<Block> {
+    let mut out: Vec<Block> = vec![];
+    for b in blocks {
+        let markup = match b {
+            Block::Text(t) => t,
+            Block::Heading(level, t) => {
+                let size = match level {
+                    1 => "x-large",
+                    2 => "large",
+                    _ => "medium",
+                };
+                format!("<span weight=\"bold\" size=\"{size}\">{t}</span>")
+            }
+            Block::List(items) => {
+                out.push(Block::List(
+                    items
+                        .into_iter()
+                        .map(|it| Item {
+                            marker: it.marker,
+                            blocks: together(it.blocks),
+                        })
+                        .collect(),
+                ));
+                continue;
+            }
+            Block::Quote(blocks) => {
+                out.push(Block::Quote(together(blocks)));
+                continue;
+            }
+            b => {
+                out.push(b);
+                continue;
+            }
+        };
+        if let Some(Block::Text(t)) = out.last_mut() {
+            t.push_str("\n<span size=\"50%\">\n</span>");
+            t.push_str(&markup);
+        } else {
+            out.push(Block::Text(markup));
+        }
+    }
+    out
+}
+
+/// In how many parts a block can be cut, to go on over a page.
+pub fn parts(b: &Block) -> usize {
+    match b {
+        Block::Text(_) | Block::Heading(..) | Block::Rule => 1,
+        Block::Code { text, .. } => text.lines().count().max(1),
+        Block::Table { rows, .. } => rows.len().saturating_sub(1).max(1),
+        // One item longer than a page is cut inside.
+        Block::List(items) if items.len() == 1 => items[0].blocks.len().max(1),
+        Block::List(items) => items.len().max(1),
+        Block::Quote(blocks) => blocks.len().max(1),
+    }
+}
+
+/// The first `n` parts of a block, and the rest (`n` between 1 and [`parts`] - 1).
+pub fn split(b: &Block, n: usize) -> (Block, Block) {
+    match b {
+        Block::Code { lang, text } => {
+            let lines: Vec<&str> = text.lines().collect();
+            let part = |l: &[&str]| Block::Code {
+                lang: lang.clone(),
+                text: l.join("\n"),
+            };
+            (part(&lines[..n]), part(&lines[n..]))
+        }
+        Block::Table { align, rows } => {
+            let part = |r: &[Vec<String>]| Block::Table {
+                align: align.clone(),
+                rows: rows[..1].iter().chain(r).cloned().collect(),
+            };
+            (part(&rows[1..=n]), part(&rows[n + 1..]))
+        }
+        Block::List(items) if items.len() == 1 => {
+            let (a, b) = items[0].blocks.split_at(n);
+            let part = |marker: &str, blocks: &[Block]| {
+                Block::List(vec![Item {
+                    marker: marker.into(),
+                    blocks: blocks.to_vec(),
+                }])
+            };
+            (part(&items[0].marker, a), part("", b))
+        }
+        Block::List(items) => (
+            Block::List(items[..n].to_vec()),
+            Block::List(items[n..].to_vec()),
+        ),
+        Block::Quote(blocks) => (
+            Block::Quote(blocks[..n].to_vec()),
+            Block::Quote(blocks[n..].to_vec()),
+        ),
+        b => (b.clone(), Block::Text(String::new())),
     }
 }
 
@@ -324,6 +410,11 @@ impl Inline {
 }
 
 fn parse(md: &str) -> Vec<Block> {
+    together(blocks(md))
+}
+
+/// The blocks of a text, each paragraph and heading apart.
+pub fn blocks(md: &str) -> Vec<Block> {
     // A label's text cannot hold a NUL.
     let md = md.replace('\0', "\u{fffd}");
     let options =
@@ -363,9 +454,9 @@ fn label(markup: &str, chars: i32) -> gtk::Label {
     l
 }
 
-fn widget(block: &Block) -> gtk::Widget {
+pub fn widget(block: &Block) -> gtk::Widget {
     match block {
-        Block::Text(markup) => label(markup, LINE_CHARS).upcast(),
+        Block::Text(markup) | Block::Heading(_, markup) => label(markup, LINE_CHARS).upcast(),
         Block::Code { lang, text } => code(lang, text),
         Block::Table { align, rows } => table(align, rows),
         Block::List(items) => {
@@ -695,6 +786,29 @@ mod tests {
                 )]),
             ]
         );
+    }
+
+    #[test]
+    fn a_document_keeps_blocks_apart_and_cuts_them() {
+        let b = blocks("Un\n\n## Fait\nDeux\n\n1. a\n2. b\n3. c\n\n|x|\n|-|\n|1|\n|2|");
+        assert_eq!(
+            b[..3],
+            [text("Un"), Block::Heading(2, "Fait".into()), text("Deux")]
+        );
+        assert_eq!(parts(&b[0]), 1);
+        assert_eq!(parts(&b[3]), 3);
+        let (one, rest) = split(&b[3], 1);
+        assert_eq!((parts(&one), parts(&rest)), (1, 2));
+        let Block::List(rest) = rest else { panic!() };
+        assert_eq!(rest[0].marker, "2.");
+        // Both parts of a table have its header.
+        assert_eq!(parts(&b[4]), 2);
+        let row = |c: &str| vec![c.to_string()];
+        let (Block::Table { rows: r1, .. }, Block::Table { rows: r2, .. }) = split(&b[4], 1) else {
+            panic!()
+        };
+        assert_eq!(r1, [row("x"), row("1")]);
+        assert_eq!(r2, [row("x"), row("2")]);
     }
 
     #[test]

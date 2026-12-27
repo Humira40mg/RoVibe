@@ -1,5 +1,4 @@
-//! The report of a mission (missionreport.rs): what the checks found, what the agent says, the
-//! screenshots, every file it changed with its diff, and the user's three answers: accept, send back
+//! What a mission changed (missionreport.rs): what the checks found, the screenshots, every file it changed with its diff, and the user's three answers: accept, send back
 //! with a note, or undo the changes.
 
 use std::rc::Rc;
@@ -13,9 +12,6 @@ use rovibe_core::tr;
 use super::TeamPage;
 use crate::dialogs::AgentRequest;
 use crate::studio_page::run_rovibe;
-
-/// Characters of the agent's last answer shown (the rest is in the report pile).
-const ANSWER_CHARS: usize = 2500;
 
 fn section(title: &str) -> gtk::Label {
     let l = gtk::Label::new(Some(title));
@@ -157,20 +153,6 @@ impl TeamPage {
         };
         let body = gtk::Box::new(gtk::Orientation::Vertical, 10);
         body.append(&banner(&r));
-
-        // What the agent says.
-        if let Some(a) = r.last_answer.as_ref().or(r.relay.as_ref()) {
-            body.append(&section(tr!("What the agent says")));
-            let mut t: String = a.chars().take(ANSWER_CHARS).collect();
-            if a.chars().count() > ANSWER_CHARS {
-                t.push_str(" …");
-            }
-            let l = wrapped(&t);
-            let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            card.add_css_class("rv-card-cream");
-            card.append(&l);
-            body.append(&card);
-        }
 
         // Screenshots.
         if !r.images.is_empty() {
@@ -315,22 +297,12 @@ impl TeamPage {
         bottom.append(&buttons);
 
         let dialog = adw::Dialog::builder()
-            .title(tr!("Report: {t}", t = r.mission.title))
+            .title(tr!("Mission: {t}", t = r.mission.title))
             .content_width(760)
             .content_height(640)
             .build();
         let view = adw::ToolbarView::new();
         let header = adw::HeaderBar::new();
-        // What the agent says, read aloud.
-        if let Some(a) = r.last_answer.as_ref().or(r.relay.as_ref()) {
-            let toast = self.act.toast.clone();
-            header.pack_start(&crate::speak::button(
-                &self.ctx,
-                a,
-                Rc::new(move |m: &str| toast(m)),
-            ));
-            dialog.connect_closed(|_| crate::speak::stop());
-        }
         view.add_top_bar(&header);
         view.add_bottom_bar(&bottom);
         view.set_content(Some(

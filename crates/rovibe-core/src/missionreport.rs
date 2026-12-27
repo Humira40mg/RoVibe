@@ -322,7 +322,7 @@ pub struct MissionReport {
     pub relay: Option<String>,
     pub files: Vec<Changed>,
     pub images: Vec<PathBuf>,
-    /// The agent's last answer (its newest report for this mission's sessions).
+    /// The agent's last answer on this mission (its newest session's).
     pub last_answer: Option<String>,
     pub undone_at: Option<i64>,
 }
@@ -357,7 +357,7 @@ pub fn report(
     images.truncate(12);
     let u = undo_dir(paths, employee, mission)?;
     let undone_at = load_index(&u).undone_at;
-    let last_answer = conn.and_then(|c| last_answer(env, c, employee, mission));
+    let last_answer = conn.and_then(|c| last_answer(paths, c, employee, mission));
     Ok(MissionReport {
         relay: crate::team::read_relay(env, employee, mission)
             .ok()
@@ -374,30 +374,21 @@ pub fn report(
     })
 }
 
-/// The newest report written for a session of this mission.
+/// What the newest session on this mission answered last.
 fn last_answer(
-    env: &Environment,
+    paths: &Paths,
     conn: &rusqlite::Connection,
     employee: &str,
     mission: &str,
 ) -> Option<String> {
-    let sessions: Vec<String> = crate::agents::list(conn, true, None)
+    crate::agents::list(conn, true, None)
         .ok()?
         .into_iter()
         .filter(|a| {
             a.employee.as_deref() == Some(employee) && a.mission.as_deref() == Some(mission)
         })
-        .filter_map(|a| a.session_id)
-        .collect();
-    let reports = crate::team::reports(env, employee).ok()?;
-    let r = reports.iter().find(|r| {
-        r.session
-            .as_ref()
-            .is_some_and(|s| sessions.iter().any(|x| x == s))
-    })?;
-    crate::team::read_report(env, employee, &r.file)
-        .ok()
-        .map(|t| t.trim().to_string())
+        .max_by_key(|a| a.id)
+        .and_then(|a| crate::agents::last_answer(paths, a.id))
 }
 
 /// Sends the mission back: the user's note is added to the mission and it is open again.

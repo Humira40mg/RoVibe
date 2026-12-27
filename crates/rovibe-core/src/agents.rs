@@ -331,12 +331,18 @@ pub fn resolve_waiting(
         "agent.resolve",
         &json!({ "agent": a.id, "name": a.name, "employee": slug }),
     )?;
-    let coffee = cfg.memory.coffee
-        && !crate::coffee::pending(env, &e).is_empty()
-        && !crate::coffee::running(&e.dir)
-        && crate::coffee::spawn(rovibe, slug)
-            .map_err(|err| eprintln!("rovibe: {err:#}"))
-            .is_ok();
+    let memory = cfg.memory.coffee && !crate::coffee::pending(env, &e).is_empty();
+    let what: Option<&[&str]> = match (memory, cfg.memory.reports) {
+        (true, _) => Some(&[]),
+        (false, true) => Some(&["--report"]),
+        (false, false) => None,
+    };
+    let coffee = what.is_some_and(|args| {
+        !crate::coffee::running(&e.dir)
+            && crate::coffee::spawn(rovibe, slug, args)
+                .map_err(|err| eprintln!("rovibe: {err:#}"))
+                .is_ok()
+    });
     Ok(Resolved { agent, coffee })
 }
 
@@ -2027,9 +2033,20 @@ pub fn plan_cli_launch(
 /// Runs `c` and returns (success, stdout + stderr), killing it after `limit`. What it writes is read
 /// while it runs: a pipe holds little (64 KB, 8 KB once the user has many of them open), and a command
 /// that fills it waits for a reader before it can end.
-pub(crate) fn run_with_timeout(mut c: Command, limit: Duration) -> anyhow::Result<(bool, String)> {
+pub(crate) fn run_with_timeout(c: Command, limit: Duration) -> anyhow::Result<(bool, String)> {
+    let (ok, out, err) = run_fed(c, Stdio::null(), limit)?;
+    Ok((ok, out + &err))
+}
+
+/// [`run_with_timeout`] with something to read on its standard input: whether it went well, what it wrote on
+/// its output, and on its error output.
+pub(crate) fn run_fed(
+    mut c: Command,
+    input: Stdio,
+    limit: Duration,
+) -> anyhow::Result<(bool, String, String)> {
     let mut child = c
-        .stdin(Stdio::null())
+        .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -2048,8 +2065,46 @@ pub(crate) fn run_with_timeout(mut c: Command, limit: Duration) -> anyhow::Resul
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    let text: String = [out, err].into_iter().flatten().map(|r| r.text()).collect();
-    Ok((status.success(), strip_ansi(&text)))
+    let text = |r: Option<ReadApart>| strip_ansi(&r.map(|r| r.text()).unwrap_or_default());
+    Ok((status.success(), text(out), text(err)))
+}
+
+/// RoVibe's identity never travels in the environment of a `claude` it starts (see [`Launch::command`]).
+pub(crate) fn forget_identity(c: &mut Command) {
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().starts_with("ROVIBE_") {
+            c.env_remove(&k);
+        }
+    }
+}
+
+/// The arguments of a `claude -p` that takes text and gives text: no tool, no MCP server, none of the user's
+/// hooks. Its settings are written in `dir`. The caller adds `-p` and what to ask.
+pub(crate) fn text_only_args(dir: &Path, model: &str, system: &str) -> anyhow::Result<Vec<String>> {
+    std::fs::create_dir_all(dir)?;
+    let settings = json!({
+        "autoMemoryEnabled": false,
+        "disableAllHooks": true,
+        "permissions": {
+            "deny": ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "NotebookEdit", "WebFetch",
+                     "WebSearch", "Agent", "Task"],
+        },
+    });
+    let settings_file = dir.join("settings.json");
+    crate::util::write_atomic(&settings_file, settings.to_string().as_bytes())?;
+    let mcp_file = dir.join("mcp.json");
+    crate::util::write_atomic(&mcp_file, br#"{"mcpServers":{}}"#)?;
+    Ok(vec![
+        "--model".into(),
+        model.into(),
+        "--system-prompt".into(),
+        system.into(),
+        "--settings".into(),
+        settings_file.to_string_lossy().into_owned(),
+        "--strict-mcp-config".into(),
+        "--mcp-config".into(),
+        mcp_file.to_string_lossy().into_owned(),
+    ])
 }
 
 /// What a command writes on a pipe, read by a thread of its own.
@@ -2748,6 +2803,40 @@ pub fn last_answer_file(paths: &Paths, id: i64) -> PathBuf {
         .join("agents")
         .join(id.to_string())
         .join("last_answer.md")
+}
+
+/// There while the agent's last answer to the user has not been looked at (chat or terminal).
+fn unseen_mark(paths: &Paths, id: i64) -> PathBuf {
+    paths
+        .state_dir
+        .join("agents")
+        .join(id.to_string())
+        .join("unseen")
+}
+
+/// The end of a turn (`seen`: false) or the user looking at the conversation (true). Whether they had not
+/// looked at it yet.
+pub fn mark_seen(paths: &Paths, id: i64, seen: bool) -> bool {
+    let f = unseen_mark(paths, id);
+    if seen {
+        std::fs::remove_file(&f).is_ok()
+    } else {
+        if let Some(d) = f.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(&f, "");
+        true
+    }
+}
+
+/// Employee `slug`'s finished conversation whose answer the user has not looked at yet, among `agents`: only
+/// their newest one counts.
+pub fn unseen<'a>(paths: &Paths, agents: &'a [Agent], slug: &str) -> Option<&'a Agent> {
+    agents
+        .iter()
+        .filter(|a| a.employee.as_deref() == Some(slug))
+        .max_by_key(|a| a.id)
+        .filter(|a| !a.is_active() && !a.is_archived() && unseen_mark(paths, a.id).exists())
 }
 
 /// Keeps an agent's last full answer (the `Stop` hook), at most 20 000 characters (the end).
