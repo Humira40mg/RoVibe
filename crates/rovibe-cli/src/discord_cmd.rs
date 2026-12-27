@@ -13,7 +13,7 @@ use clap::Subcommand;
 use rovibe_core::discord::{self, Event, Incoming};
 use rovibe_core::orchestrator::{self, AgentEvent, BotStatus, State, Turn};
 use rovibe_core::util::now;
-use rovibe_core::{Ctx, agents, secrets};
+use rovibe_core::{Ctx, agents, asks, secrets};
 use serde_json::json;
 
 const KEY: &str = "discord-bot";
@@ -380,6 +380,7 @@ fn run(window: Option<u32>) -> anyhow::Result<()> {
     let mut app_id = String::new();
     let mut last_tick = Instant::now() - Duration::from_secs(60);
     let mut last_sync = Instant::now();
+    let mut posted = PostedAsks::default();
 
     loop {
         // The window closed: the bot goes with it.
@@ -505,6 +506,11 @@ fn run(window: Option<u32>) -> anyhow::Result<()> {
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
+        }
+
+        // A multiplayer test waits for the owner's yes.
+        if status.connected {
+            sync_asks(&ctx, &token, state.channel_id.as_deref(), &mut posted);
         }
 
         // Every few seconds: what the agents did, and messages waiting for them.
@@ -712,6 +718,122 @@ fn post(token: &str, app_id: &str, r: &Running, text: &str) -> anyhow::Result<()
     discord::send(token, &r.channel, text, r.reply_to.as_deref())
 }
 
+// ---------------------------------------------------------------------------------------------
+// Multiplayer tests waiting for the owner's yes (core asks.rs): a message with two buttons.
+
+/// A question posted on Discord, whose message follows what becomes of it.
+struct PostedAsk {
+    ask: asks::Ask,
+    channel: String,
+    message: String,
+    shown: asks::State,
+}
+
+#[derive(Default)]
+struct PostedAsks {
+    list: Vec<PostedAsk>,
+    /// Discord refused the last one: not before this.
+    retry_at: Option<Instant>,
+}
+
+/// The question's message: who, which game, why, then where it stands.
+fn ask_message(a: &asks::Ask, s: &asks::State, lang: &str) -> String {
+    let mut t = format!("🎮 **{}**\n{}", asks::title(a, lang), a.game);
+    if !a.why.is_empty() {
+        t.push_str(&format!("\n> {}", a.why.replace('\n', " ")));
+    }
+    let end = match s {
+        // Discord writes the time in the reader's own time zone.
+        asks::State::Open => asks::details(lang, &format!("<t:{}:t>", a.until)),
+        s => asks::state_text(s, lang),
+    };
+    let icon = match s {
+        asks::State::Open => "",
+        asks::State::Allowed(_) | asks::State::Started => "✅ ",
+        asks::State::Failed(_) => "⚠️ ",
+        asks::State::Refused(asks::By::Window | asks::By::Discord) => "❌ ",
+        _ => "⌛ ",
+    };
+    t.push_str(&format!("\n\n{icon}{end}"));
+    t
+}
+
+/// The question and the answer behind a button's id.
+fn pressed(custom_id: &str) -> Option<(&str, bool)> {
+    let (id, a) = custom_id.strip_prefix("ask:")?.rsplit_once(':')?;
+    match a {
+        "yes" => Some((id, true)),
+        "no" => Some((id, false)),
+        _ => None,
+    }
+}
+
+/// Posts the new questions, and says under the posted ones what became of them.
+fn sync_asks(ctx: &Ctx, token: &str, channel: Option<&str>, posted: &mut PostedAsks) {
+    let lang = &ctx.config.ui.language;
+    posted.list.retain_mut(|p| {
+        let s = asks::state(&ctx.paths, &p.ask);
+        if s != p.shown {
+            let text = ask_message(&p.ask, &s, lang);
+            logged(
+                discord::edit_plain(token, &p.channel, &p.message, &text),
+                "updating a question",
+            );
+            p.shown = s;
+        }
+        matches!(p.shown, asks::State::Open | asks::State::Allowed(_))
+    });
+    let Some(channel) = channel else { return };
+    if posted.retry_at.is_some_and(|t| Instant::now() < t) {
+        return;
+    }
+    for a in asks::open(&ctx.paths) {
+        if posted.list.iter().any(|p| p.ask.id == a.id) {
+            continue;
+        }
+        let (yes, no) = (format!("ask:{}:yes", a.id), format!("ask:{}:no", a.id));
+        let buttons = discord::yes_no(
+            (&yes, &asks::allow_label(lang)),
+            (&no, &asks::refuse_label(lang)),
+        );
+        let text = ask_message(&a, &asks::State::Open, lang);
+        match discord::send_buttons(token, channel, &text, &buttons) {
+            Ok(message) => {
+                posted.retry_at = None;
+                posted.list.push(PostedAsk {
+                    ask: a,
+                    channel: channel.to_string(),
+                    message,
+                    shown: asks::State::Open,
+                });
+            }
+            Err(e) => {
+                eprintln!("rovibe discord: posting a question: {e:#}");
+                posted.retry_at = Some(Instant::now() + Duration::from_secs(20));
+                return;
+            }
+        }
+    }
+}
+
+/// The owner pressed a button.
+fn button(ctx: &Ctx, token: &str, i: &serde_json::Value) {
+    let Some((id, allow)) = pressed(i["data"]["custom_id"].as_str().unwrap_or_default()) else {
+        return;
+    };
+    let lang = &ctx.config.ui.language;
+    let state = asks::answer(&ctx.paths, id, allow, asks::By::Discord);
+    let text = match (state, asks::get(&ctx.paths, id)) {
+        (Ok(s), Some(a)) => ask_message(&a, &s, lang),
+        (Ok(s), None) => asks::state_text(&s, lang),
+        (Err(e), _) => format!("⚠️ {e:#}"),
+    };
+    logged(
+        discord::update_pressed(token, i, &text),
+        "answering a button",
+    );
+}
+
 /// Choices for an option being typed: games or agents whose name contains what is typed.
 fn choices(ctx: &Ctx, what: &str, typed: &str) -> Vec<(String, String)> {
     let typed = typed.to_lowercase();
@@ -774,7 +896,7 @@ fn interaction(
         logged(discord::autocomplete(token, i, &list), "autocomplete");
         return;
     }
-    if i["type"].as_u64() != Some(2) {
+    if !matches!(i["type"].as_u64(), Some(2 | 3)) {
         return;
     }
     if !mine {
@@ -783,6 +905,9 @@ fn interaction(
             "answering a command",
         );
         return;
+    }
+    if i["type"].as_u64() == Some(3) {
+        return button(ctx, token, i);
     }
     let arg = |n: &str| discord::option(i, n).unwrap_or("").trim().to_string();
     let channel = i["channel_id"]
@@ -998,6 +1123,28 @@ fn start_turn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_question_and_its_buttons() {
+        assert_eq!(pressed("ask:17-4-9:yes"), Some(("17-4-9", true)));
+        assert_eq!(pressed("ask:17-4-9:no"), Some(("17-4-9", false)));
+        assert_eq!(pressed("ask:17-4-9:maybe"), None);
+        assert_eq!(pressed("other:17-4-9:yes"), None);
+        let a = asks::Ask {
+            who: "Léa".into(),
+            game: "Boat Game".into(),
+            players: 2,
+            until: 1700000000,
+            why: "Checks that two\nboats do not spawn together".into(),
+            ..Default::default()
+        };
+        let t = ask_message(&a, &asks::State::Open, "en");
+        assert!(t.contains("Léa wants to run a test with 2 players"), "{t}");
+        assert!(t.contains("> Checks that two boats"), "{t}");
+        assert!(t.contains("<t:1700000000:t>"), "{t}");
+        let t = ask_message(&a, &asks::State::Refused(asks::By::Window), "en");
+        assert!(t.contains("❌ Refused") && !t.contains("<t:"), "{t}");
+    }
 
     #[test]
     fn commands_are_recognised_only_with_a_prefix() {

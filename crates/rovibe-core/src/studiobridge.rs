@@ -116,6 +116,22 @@ pub fn wait(paths: &Paths, id: &str, timeout: Duration) -> anyhow::Result<Value>
     }
 }
 
+/// Waits until the plugin takes a job. Not taken within `limit`: withdrawn, so it never runs later by surprise.
+pub fn wait_taken(paths: &Paths, id: &str, limit: Duration) -> anyhow::Result<()> {
+    anyhow::ensure!(safe_id(id), "bad job id");
+    let pending = dir(paths).join("jobs").join(format!("{id}.json"));
+    let start = Instant::now();
+    while pending.exists() {
+        if start.elapsed() >= limit && std::fs::remove_file(&pending).is_ok() {
+            anyhow::bail!(
+                "Studio's RoVibe plugin did not start the test in time: is Studio still open?"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
 /// Takes the oldest pending job (renamed `.taken`), if any.
 fn take_job(paths: &Paths) -> Option<Value> {
     let d = dir(paths).join("jobs");
@@ -722,6 +738,13 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join(format!("{id}.json")), r#"{"ok":true}"#).unwrap();
         assert_eq!(wait(&p, &id, Duration::from_secs(1)).unwrap()["ok"], true);
+        // Taken in time, or withdrawn.
+        let id = submit(&p, "multiplayer", json!({})).unwrap();
+        assert!(wait_taken(&p, &id, Duration::from_millis(50)).is_err());
+        assert!(take_job(&p).is_none());
+        let id = submit(&p, "multiplayer", json!({})).unwrap();
+        assert!(take_job(&p).is_some());
+        wait_taken(&p, &id, Duration::ZERO).unwrap();
         // Nobody takes it: withdrawn.
         let id = submit(&p, "diff", json!({})).unwrap();
         let e = wait(&p, &id, Duration::from_millis(300)).unwrap_err();

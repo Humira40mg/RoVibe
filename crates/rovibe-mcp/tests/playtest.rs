@@ -4,7 +4,7 @@
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 use rovibe_core::config::Environment;
-use rovibe_core::{Ctx, Paths, checks, games};
+use rovibe_core::{Ctx, Paths, asks, checks, games};
 use rovibe_mcp::RovibeServer;
 
 async fn call(
@@ -24,6 +24,27 @@ async fn call(
         .collect::<String>();
     let images = r.content.iter().filter(|c| c.as_image().is_some()).count();
     (r.is_error != Some(true), text, images)
+}
+
+/// The user: answers the next question an agent asks.
+fn answer_next(paths: &Paths, allow: bool) -> std::thread::JoinHandle<asks::Ask> {
+    let paths = paths.clone();
+    std::thread::spawn(move || {
+        loop {
+            if let Some(a) = asks::open(&paths).into_iter().next() {
+                asks::answer(&paths, &a.id, allow, asks::By::Window).unwrap();
+                return a;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    })
+}
+
+/// The jobs waiting for the plugin, or taken by it.
+fn jobs_left(paths: &Paths) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(paths.state_dir.join("bridge/jobs"))
+        .map(|d| d.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default()
 }
 
 /// A stand-in for the Studio plugin: polls the bridge and answers its jobs.
@@ -451,12 +472,49 @@ async fn play_test_errors_and_views() -> anyhow::Result<()> {
     assert!(ok, "{t}");
     assert!(t.contains("1 added, 0 removed, 1 changed"), "{t}");
     assert!(t.contains("~ Workspace.Door (position)"), "{t}");
-    let (ok, t, images) = call(
-        &client,
-        "studio_multiplayer_test",
-        serde_json::json!({ "players": 3, "scenario": "buy", "sync_code": false }),
-    )
-    .await;
+    // The user is asked before several players start, and refuses: nothing reaches Studio.
+    let multi = serde_json::json!({ "players": 3, "scenario": "buy", "sync_code": false,
+        "why": "Two boats must not share a spawn" });
+    let before = checks::load_state(&paths, agent_id).last_test;
+    let user = answer_next(&paths, false);
+    let (ok, t, _) = call(&client, "studio_multiplayer_test", multi.clone()).await;
+    assert!(!ok && t.contains("the user refused it"), "{t}");
+    let ask = user.join().unwrap();
+    assert_eq!((ask.players, ask.game.as_str()), (3, "Boat Game"));
+    assert_eq!(ask.why, "Two boats must not share a spawn");
+    assert_eq!(ask.who, "tester");
+    assert!(jobs_left(&paths).is_empty(), "no test was left for Studio");
+    assert_eq!(checks::load_state(&paths, agent_id).last_test, before);
+
+    // The agent stops waiting: the question goes away.
+    {
+        let mut p = CallToolRequestParams::new("studio_multiplayer_test");
+        if let serde_json::Value::Object(m) = multi.clone() {
+            p = p.with_arguments(m);
+        }
+        let h = client
+            .send_cancellable_request(
+                rmcp::model::ClientRequest::CallToolRequest(rmcp::model::CallToolRequest::new(p)),
+                rmcp::service::PeerRequestOptions::no_options(),
+            )
+            .await?;
+        while asks::open(&paths).is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        h.cancel(None).await?;
+        let mut left = 50;
+        while !asks::open(&paths).is_empty() && left > 0 {
+            left -= 1;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(asks::open(&paths).is_empty(), "the question stayed");
+    }
+
+    // The user allows it: it starts right away.
+    let user = answer_next(&paths, true);
+    let (ok, t, images) = call(&client, "studio_multiplayer_test", multi).await;
+    let ask = user.join().unwrap();
+    assert_eq!(asks::state(&paths, &ask), asks::State::Started);
     assert!(ok, "{t}");
     assert_eq!(images, 1, "the players' paths");
     assert!(t.contains("multiplayer-paths.png"), "{t}");

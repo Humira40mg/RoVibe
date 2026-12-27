@@ -82,6 +82,11 @@ task itself; when it is unclear, risky or costly, it asks you. To keep agents fr
 does this at most `max_auto_turns` times in a row (6) without a message from you; after that you get plain
 notices until you write again.
 
+When an agent wants to run a test with several players, the bot sends you the question with two buttons,
+**Allow the test** and **Refuse**. RoVibe asks on your screen at the same time; the first answer counts, and the
+message then says what became of it. The orchestrator cannot answer for you.
+See [`STUDIO_PLUGIN.md`](STUDIO_PLUGIN.md#you-allow-each-test).
+
 ## How it works
 
 - **The orchestrator** is a Claude Code conversation run one turn at a time (`claude -p --resume`) in

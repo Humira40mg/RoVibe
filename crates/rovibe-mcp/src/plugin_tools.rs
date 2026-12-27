@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use rovibe_core::util::now;
-use rovibe_core::{Ctx, checks, journal, sheet, studiobridge};
+use rovibe_core::{Ctx, asks, checks, journal, locks, sheet, studiobridge};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -145,6 +145,119 @@ pub struct MultiArgs {
     pub code: Option<String>,
     pub timeout: Option<u64>,
     pub sync_code: Option<bool>,
+    /// Shown to the user, who allows the test or not.
+    pub why: String,
+}
+
+/// Who asks, for the user: the employee's name, else the agent's.
+fn who(c: &Ctx) -> String {
+    std::env::var("ROVIBE_EMPLOYEE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .and_then(|slug| rovibe_core::team::get(c.config.default_environment()?, &slug).ok())
+        .map(|e| e.profile.name)
+        .or_else(|| {
+            let id = std::env::var("ROVIBE_AGENT_ID").ok()?;
+            Some(rovibe_core::agents::resolve(&c.db, &id).ok()?.name)
+        })
+        .unwrap_or_else(crate::agent_label)
+}
+
+/// Keeps the studio lock while the user thinks: renewed when less than this is left (seconds).
+const LOCK_MARGIN_S: i64 = 120;
+
+fn keep_lock(ctx: &Mutex<Ctx>) {
+    let me = rovibe_core::procs::ProcId::current();
+    let ends = playtest::lock_ctx(ctx).ok().and_then(|c| {
+        locks::held(&c.db, locks::Resource::Studio, me)
+            .ok()?
+            .map(|l| l.deadline())
+    });
+    if ends.is_some_and(|t| t - now() < LOCK_MARGIN_S) {
+        let _ = crate::ops::renew(ctx, locks::Resource::Studio, me, None);
+    }
+}
+
+/// Asks the user whether the test may run, and waits for the answer. An error says why it may not.
+async fn ask_user(
+    ctx: &Mutex<Ctx>,
+    game: &str,
+    game_id: i64,
+    a: &MultiArgs,
+    cancelled: impl Future<Output = ()>,
+) -> anyhow::Result<asks::Ask> {
+    let (paths, ask, lang) = {
+        let c = playtest::lock_ctx(ctx)?;
+        let ask = asks::create(
+            &c.paths,
+            asks::Ask {
+                who: who(&c),
+                game: game.to_string(),
+                players: a.players,
+                why: a.why.trim().chars().take(300).collect(),
+                ..asks::Ask::default()
+            },
+            // Claude Code gives up on a silent call after 30 minutes.
+            Duration::from_secs(c.config.studio.ask_wait_min.clamp(1, 25) * 60),
+        )?;
+        (c.paths.clone(), ask, c.config.ui.language.clone())
+    };
+    let waiting = async {
+        let mut called = false;
+        let mut ticks = 0u32;
+        loop {
+            if let Some(ans) = asks::answer_of(&paths, &ask.id) {
+                return Ok(ans);
+            }
+            if now() >= ask.until {
+                return asks::give_up(&paths, &ask.id, asks::By::Timeout);
+            }
+            // RoVibe's window is closed: nothing on screen yet, so call the user.
+            if !called && ticks == 15 && !asks::shown(&paths, &ask.id) {
+                called = true;
+                rovibe_core::agents::desktop_notify(
+                    &asks::title(&ask, &lang),
+                    &asks::call_text(&lang),
+                );
+            }
+            if ticks % 50 == 0 {
+                keep_lock(ctx);
+            }
+            ticks = ticks.wrapping_add(1);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    let answer = tokio::select! {
+        r = waiting => r?,
+        _ = cancelled => asks::give_up(&paths, &ask.id, asks::By::Cancelled)?,
+    };
+    if matches!(answer.by, asks::By::Window | asks::By::Discord) {
+        let c = playtest::lock_ctx(ctx)?;
+        let _ = journal::log(
+            &c.db,
+            "user",
+            Some(game_id),
+            if answer.allow {
+                "studio.multiplayer_allowed"
+            } else {
+                "studio.multiplayer_refused"
+            },
+            &json!({ "who": ask.who, "players": ask.players, "by": answer.by }),
+        );
+    }
+    if answer.allow {
+        return Ok(ask);
+    }
+    const GO_ON: &str = "Do not ask again in this mission: go on without it, check what one player can show with \
+                         studio_test, and say in your report that the multiplayer test was not run.";
+    match answer.by {
+        asks::By::Timeout => anyhow::bail!(
+            "the test did not run: the user did not answer within {} minutes. {GO_ON}",
+            (ask.until - ask.at) / 60
+        ),
+        asks::By::Cancelled => anyhow::bail!("the test did not run: the call was cancelled"),
+        _ => anyhow::bail!("the test did not run: the user refused it. {GO_ON}"),
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -203,6 +316,7 @@ pub fn parse_trails(v: &Value) -> Vec<sheet::Trail> {
 pub async fn studio_multiplayer_test(
     ctx: &Mutex<Ctx>,
     a: MultiArgs,
+    cancelled: impl Future<Output = ()>,
 ) -> anyhow::Result<(String, Vec<(Vec<u8>, String)>)> {
     let s = own_session(ctx)?;
     anyhow::ensure!(
@@ -248,16 +362,43 @@ pub async fn studio_multiplayer_test(
         .replace("__TIMEOUT", &timeout.to_string())
         .replace("__PLAYERS", &a.players.to_string())
         .replace("__CODE", &code);
-    let paths = ctx
-        .lock()
-        .map_err(|_| anyhow::anyhow!("internal lock poisoned"))?
-        .paths
-        .clone();
-    let id = studiobridge::submit(
-        &paths,
-        "multiplayer",
-        json!({ "players": a.players, "source": source, "token": token }),
-    )?;
+    let paths = playtest::lock_ctx(ctx)?.paths.clone();
+    // Everything slow is done: after the user's yes, only the test itself is left to start.
+    let ask = ask_user(ctx, &s.game.name, s.game.id, &a, cancelled).await?;
+    let started = {
+        let deadline = std::time::Instant::now() + asks::START_WITHIN;
+        let submitted = match own_session(ctx) {
+            Err(e) => Err((asks::LOST_LOCK, e)),
+            Ok(_) => plugin_ready(&*playtest::lock_ctx(ctx)?)
+                .and_then(|_| {
+                    studiobridge::submit(
+                        &paths,
+                        "multiplayer",
+                        json!({ "players": a.players, "source": source, "token": token }),
+                    )
+                })
+                .map_err(|e| (asks::NO_STUDIO, e)),
+        };
+        match submitted {
+            Ok(id) => {
+                let (p, i) = (paths.clone(), id.clone());
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                tokio::task::spawn_blocking(move || studiobridge::wait_taken(&p, &i, left))
+                    .await?
+                    .map(|_| id)
+                    .map_err(|e| (asks::NO_STUDIO, e))
+            }
+            Err(e) => Err(e),
+        }
+    };
+    let outcome = match &started {
+        Ok(_) => asks::Outcome::Started,
+        Err((why, _)) => asks::Outcome::Failed((*why).into()),
+    };
+    let _ = asks::set_outcome(&paths, &ask.id, &outcome);
+    let id = started.map_err(|(_, e)| {
+        e.context("the user allowed the test, but it could not start; it will not start by itself")
+    })?;
     let p2 = paths.clone();
     let answer = tokio::task::spawn_blocking(move || {
         studiobridge::wait(&p2, &id, Duration::from_secs(timeout + 180))

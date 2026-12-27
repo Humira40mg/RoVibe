@@ -454,6 +454,8 @@ pub struct StudioSettings {
     pub world_max_mb: u64,
     /// Port on localhost where RoVibe's Studio plugin reaches RoVibe (studiobridge.rs); 0: off.
     pub bridge_port: u16,
+    /// Minutes an agent waits for your answer before a multiplayer test (asks.rs); no answer: no test.
+    pub ask_wait_min: u64,
     /// Studio's local plugins folder, when `rovibe studio plugin install` cannot find it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plugins_dir: Option<String>,
@@ -482,6 +484,7 @@ impl Default for StudioSettings {
             world_warn_mb: 80,
             world_max_mb: 100,
             bridge_port: 34879,
+            ask_wait_min: 15,
             plugins_dir: None,
         }
     }

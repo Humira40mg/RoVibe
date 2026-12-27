@@ -270,6 +270,9 @@ pub struct StudioMultiplayerArgs {
     pub timeout: Option<u64>,
     /// Put the code folder's scripts into the open place first (default true; never in the cloud place).
     pub sync_code: Option<bool>,
+    /// What the test checks and why it needs several players: one short sentence shown to the user, who
+    /// allows or refuses the test, in the user's language.
+    pub why: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1656,12 +1659,16 @@ before and after a change that adds parts, effects, loops or UI. Needs the studi
         description = "A play test with several players (2 to 8 Studio clients), through RoVibe's Studio plugin: runs \
 your scenario on the server once every player has a character, and returns passed or failed with the server's errors \
 (file:line) and a picture of where each player went (seen from above, deaths marked). Use it for what one player cannot show: spawns, teams, matchmaking, shared state, replication, \
-leaderboards. Counts as the play test proof. Needs the studio lock, your place open (studio_switch) and the plugin \
+leaderboards. Counts as the play test proof. The user is asked first, on their screen and on Discord, and only they \
+can allow it: the call waits for their answer (up to 15 minutes by default) and the test starts right after a yes. While \
+it waits, even in the background, keep the studio lock and leave Studio alone. Refused or no answer: do not ask again in \
+this mission, go on without it (studio_test covers one player) and say so in your report. Needs the studio lock, your place open (studio_switch) and the plugin \
 connected (the user installs it with `rovibe studio plugin install`)."
     )]
     async fn studio_multiplayer_test(
         &self,
         Parameters(a): Parameters<StudioMultiplayerArgs>,
+        cx: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResult, String> {
         let (text, images) = plugin_tools::studio_multiplayer_test(
             &self.ctx,
@@ -1671,7 +1678,9 @@ connected (the user installs it with `rovibe studio plugin install`)."
                 code: a.code,
                 timeout: a.timeout,
                 sync_code: a.sync_code,
+                why: a.why,
             },
+            cx.ct.cancelled(),
         )
         .await
         .map_err(err)?;

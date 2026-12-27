@@ -182,7 +182,9 @@ answers, and the ones that held. Kept in `captures/fuzz/`. Needs the studio lock
 
 ### `studio_multiplayer_test`
 
-`{ players?, scenario? | code?, timeout?, sync_code? }`. Through RoVibe's Studio plugin
+`{ why, players?, scenario? | code?, timeout?, sync_code? }`. Asks the user first, with `why`, and waits for their
+answer ([how](STUDIO_PLUGIN.md#you-allow-each-test)): refused or unanswered, it returns an error and nothing runs.
+Through RoVibe's Studio plugin
 ([`STUDIO_PLUGIN.md`](STUDIO_PLUGIN.md)): a test with `players` Studio clients (2 by default, 1 to 8), the
 scenario running on the server once every player has a character. Returns passed or failed, how many joined, and
 the server's errors with `file:line`, and a picture of each player's path seen from above (start circle, end

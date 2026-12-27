@@ -36,7 +36,7 @@ const SYNC_BATCH: usize = 150_000;
 /// How long a play test may take to start.
 const PLAY_START: Duration = Duration::from_secs(45);
 
-fn lock_ctx(ctx: &Mutex<Ctx>) -> anyhow::Result<std::sync::MutexGuard<'_, Ctx>> {
+pub(crate) fn lock_ctx(ctx: &Mutex<Ctx>) -> anyhow::Result<std::sync::MutexGuard<'_, Ctx>> {
     ctx.lock()
         .map_err(|_| anyhow::anyhow!("internal lock poisoned"))
 }

@@ -100,6 +100,8 @@ pub struct App {
     syncing_agents: Cell<bool>,
     agent_tick: Cell<bool>,
     _db_monitors: Vec<gio::FileMonitor>,
+    /// The question before a multiplayer test, over the user's windows.
+    ask_popup: std::cell::OnceCell<Rc<crate::ask_popup::AskPopup>>,
 }
 
 const PAGES: [(&str, &str, &str); 10] = [
@@ -665,6 +667,7 @@ impl App {
             syncing_agents: Cell::new(false),
             agent_tick: Cell::new(false),
             _db_monitors: db_monitors,
+            ask_popup: Default::default(),
         });
         *app_cell.borrow_mut() = Rc::downgrade(&a);
         a.assets.set_window(&a.window);
@@ -812,6 +815,7 @@ impl App {
                 }
             });
         }
+        let _ = a.ask_popup.set(crate::ask_popup::install(&a.ctx));
         // The Discord bot runs while the window is open (docs/DISCORD.md).
         crate::discord::start_if_enabled(&a.ctx);
         if let Ok(f) = std::env::var("ROVIBE_BLENDER_VIEW") {
@@ -842,6 +846,13 @@ impl App {
             a.stats.key_dialog();
         }
         Ok(a)
+    }
+
+    /// The window closes: the question on screen goes with it.
+    pub fn close_question(&self) {
+        if let Some(p) = self.ask_popup.get() {
+            p.close();
+        }
     }
 
     fn wire(self: &Rc<Self>, app: &adw::Application) {

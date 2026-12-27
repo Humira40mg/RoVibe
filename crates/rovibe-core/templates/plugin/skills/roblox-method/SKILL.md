@@ -54,7 +54,7 @@ server during a play test by `studio_test` (`scenario: "<name>"`). It fails by r
 3. Clean up, run it again.
 
 What needs several players (spawns, teams, trading, shared state) is a scenario too, run by
-`studio_multiplayer_test` with 2 to 4 players. Every remote must also survive `studio_fuzz_remotes`: a cheater
+`studio_multiplayer_test` with 2 to 4 players (the user allows each run: refused, go on without it and say so). Every remote must also survive `studio_fuzz_remotes`: a cheater
 sends anything.
 
 For a **bug**, first write a scenario that reproduces it (it fails), then fix, then it passes: the bug cannot
