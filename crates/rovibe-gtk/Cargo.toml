@@ -21,6 +21,8 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
 vte = { package = "vte4", version = "0.10" }
+# The multiplayer test question stays above every window without taking the keyboard (ask_popup.rs).
+gdkx11 = { package = "gdk4-x11", version = "0.11", features = ["xlib"] }
 # The library's bookcase is drawn (cairo); the names on the spines need Pango on cairo.
 pangocairo = "0.22"
 # Reads the Markdown of the chat (markdown.rs).

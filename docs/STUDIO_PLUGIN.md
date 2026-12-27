@@ -76,6 +76,26 @@ removes it when the test ends; it only runs in a test the plugin started. The an
 with the file and line, and a picture of where each player went, seen from above (north up, one panel per player
 on the same scale, deaths marked). A passed multiplayer test counts as the mission's `playtest` proof.
 
+### You allow each test
+
+A multiplayer test opens one more Studio window per player over what you are doing, so the agent asks first and
+waits. The question shows in two places at once, and the first answer counts:
+
+- **On screen**, a small window in the top right corner of the screen the pointer is on. It stays above
+  everything, on every desktop, and never takes the keyboard: keep typing, close what you want, drag it out of
+  the way. (That needs X11. On Wayland it is an ordinary window.) With RoVibe closed you get a desktop
+  notification instead, and the question shows when you open RoVibe.
+- **On Discord**, if your bot is set up ([`DISCORD.md`](DISCORD.md)): a message with two buttons.
+
+It says who asks, for which game, how many players and what the test checks. **Allow the test**: it starts within
+30 seconds, or not at all (Studio closed meanwhile, for example), and then both places say so. The code is
+already in Studio at that point, so only the test itself is left to start. **Refuse**, or no answer within 15
+minutes (`[studio] ask_wait_min`, 1 to 25): the test does not run, and the agent goes on without it and says so in
+its report. A yes is for one test.
+
+While it waits the agent keeps the studio lock, so other agents that need Studio wait too. No tool and no command
+answers for you.
+
 Each Studio client takes memory: 2 to 4 players is plenty on most computers.
 
 ## Limits

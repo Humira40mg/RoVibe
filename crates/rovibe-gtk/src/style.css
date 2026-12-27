@@ -268,3 +268,9 @@ levelbar block.empty { background: alpha(#3a2416, 0.18); }
 .rv-chip label { color: #f3e3c3; }
 button.rv-attached { padding: 2px; border-radius: 10px; }
 button.rv-attached picture { border-radius: 8px; }
+
+/* The question before a multiplayer test, over other applications (ask_popup.rs). */
+.rv-ask { background: #f3e3c3; color: #3a2416; padding: 18px 20px 16px; }
+.rv-ask .title-3 { font-weight: 900; color: #3a2416; }
+.rv-ask .rv-ask-game { font-weight: 800; color: #b3431a; }
+.rv-ask .rv-ask-text { font-size: smaller; font-weight: 600; opacity: 0.85; }

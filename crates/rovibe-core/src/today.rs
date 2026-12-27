@@ -35,6 +35,8 @@ fn phrase(action: &str, d: &Value) -> Option<(&'static str, Option<&'static str>
             tr_noop!("ran a multiplayer test: failed"),
             Some(tr_noop!("Play tests")),
         ),
+        "studio.multiplayer_allowed" => (tr_noop!("allowed a multiplayer test"), None),
+        "studio.multiplayer_refused" => (tr_noop!("refused a multiplayer test"), None),
         "studio.perf" => (tr_noop!("measured the game's performance"), None),
         "studio.fuzz" => (tr_noop!("attacked the game's remotes"), None),
         "studio.ask" => (tr_noop!("asked the team from Studio"), None),

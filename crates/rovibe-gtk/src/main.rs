@@ -10,6 +10,7 @@ extern crate rovibe_core;
 mod account_button;
 mod add_game;
 mod app;
+mod ask_popup;
 mod assets_page;
 mod blender_page;
 mod chat;
@@ -70,6 +71,7 @@ fn main() -> gtk::glib::ExitCode {
                 let a2 = a.clone();
                 a.window.connect_close_request(move |_| {
                     a2.release_own_locks();
+                    a2.close_question();
                     discord::stop();
                     dictate::stop_own_server();
                     gtk::glib::Propagation::Proceed

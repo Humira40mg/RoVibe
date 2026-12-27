@@ -281,6 +281,59 @@ pub fn send(
     Ok(())
 }
 
+/// Two buttons under a message: yes (green) and no (red), with the ids Discord sends back.
+pub fn yes_no(yes: (&str, &str), no: (&str, &str)) -> Value {
+    let button = |style: u64, (id, label): (&str, &str)| json!({ "type": 2, "style": style, "label": label.chars().take(80).collect::<String>(), "custom_id": id });
+    json!([{ "type": 1, "components": [button(3, yes), button(4, no)] }])
+}
+
+/// Sends one message with buttons; returns its id.
+pub fn send_buttons(
+    token: &str,
+    channel_id: &str,
+    text: &str,
+    buttons: &Value,
+) -> anyhow::Result<String> {
+    let v = api(
+        token,
+        "POST",
+        &format!("/channels/{channel_id}/messages"),
+        Some(&json!({
+            "content": text.chars().take(MAX_LEN).collect::<String>(),
+            "allowed_mentions": { "parse": [] },
+            "components": buttons,
+        })),
+    )?;
+    v["id"]
+        .as_str()
+        .map(String::from)
+        .context("Discord gave no message id")
+}
+
+/// Changes a message of the bot and takes its buttons away.
+pub fn edit_plain(
+    token: &str,
+    channel_id: &str,
+    message_id: &str,
+    text: &str,
+) -> anyhow::Result<()> {
+    api(
+        token,
+        "PATCH",
+        &format!("/channels/{channel_id}/messages/{message_id}"),
+        Some(&plain(text)),
+    )?;
+    Ok(())
+}
+
+fn plain(text: &str) -> Value {
+    json!({
+        "content": text.chars().take(MAX_LEN).collect::<String>(),
+        "allowed_mentions": { "parse": [] },
+        "components": [],
+    })
+}
+
 /// "Bot is typing…" for about ten seconds.
 pub fn typing(token: &str, channel_id: &str) {
     let _ = api(
@@ -800,6 +853,11 @@ fn callback(token: &str, i: &Value, body: Value) -> anyhow::Result<()> {
         Some(&body),
     )?;
     Ok(())
+}
+
+/// A press on a button: the new text of its message, whose buttons go away.
+pub fn update_pressed(token: &str, i: &Value, text: &str) -> anyhow::Result<()> {
+    callback(token, i, json!({ "type": 7, "data": plain(text) }))
 }
 
 /// Answers an interaction at once. `private`: only the user sees it.
