@@ -123,6 +123,8 @@ pub struct ChatArgs {
     pub toast: Rc<dyn Fn(&str)>,
     /// Resolves the conversation when they wait for you (they go on their coffee break).
     pub resolve: Rc<dyn Fn()>,
+    /// Their last answer has just been seen here for the first time.
+    pub seen: Rc<dyn Fn()>,
 }
 
 /// The session the chat talks to: the newest of the employee's, unless it cannot be reached any more.
@@ -518,6 +520,12 @@ pub fn open(parent: &gtk::Widget, ctx: Shared, a: ChatArgs) {
                     && let Err(e) = crate::speak::queue(&ctx, &r, fail.clone())
                 {
                     fail(&e);
+                }
+            }
+            if let Some(s) = s.as_ref().filter(|s| !s.is_active()) {
+                let new = agents::mark_seen(&ctx.borrow().paths, s.id, true);
+                if new {
+                    (a.seen)();
                 }
             }
             let waits = s.as_ref().is_some_and(|s| s.state == "waiting");

@@ -166,8 +166,9 @@ each other. Needs the studio lock and an open session.
 ### `studio_ui_check`
 
 `{ wait?, sync_code? }`. Starts a play test, waits `wait` seconds (default 2) after the player spawns, reads every
-visible element of the player's screen and reports, with each element's path: text that doesn't fit, elements
-partly off the screen, buttons smaller than 44 px (too small for a finger), buttons under Roblox's top bar when the
+visible element of the player's screen and reports, with each element's path: text that doesn't fit, texts written over
+each other (unless a panel in front hides one of them), text too small to read (under 12 px, or 1/60 of the screen's short
+side: 18 px at 1080p), elements partly off the screen, buttons smaller than 44 px (too small for a finger), buttons under Roblox's top bar when the
 screen ignores the inset, and buttons that cover each other. Returns a screenshot; everything is kept in
 `captures/ui/<date>-<game>/`. Needs the studio lock and an open session.
 

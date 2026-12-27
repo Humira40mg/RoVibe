@@ -13,7 +13,6 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use crate::config::{Config, Environment};
 use crate::memory::{self, OUTDATED};
@@ -236,36 +235,6 @@ pub fn parse(answer: &str, batch: &[Waiting]) -> anyhow::Result<Vec<(String, Str
         .collect())
 }
 
-/// The arguments of `claude` for one call: no tool, no MCP server, none of the user's hooks.
-fn call(cfg: &Config, dir: &Path, prompt: String) -> anyhow::Result<Vec<String>> {
-    std::fs::create_dir_all(dir)?;
-    let settings = json!({
-        "autoMemoryEnabled": false,
-        "disableAllHooks": true,
-        "permissions": {
-            "deny": ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "NotebookEdit", "WebFetch",
-                     "WebSearch", "Agent", "Task"],
-        },
-    });
-    let settings_file = dir.join("settings.json");
-    crate::util::write_atomic(&settings_file, settings.to_string().as_bytes())?;
-    let mcp_file = dir.join("mcp.json");
-    crate::util::write_atomic(&mcp_file, br#"{"mcpServers":{}}"#)?;
-    Ok(vec![
-        "-p".into(),
-        prompt,
-        "--model".into(),
-        cfg.memory.icons_model.clone(),
-        "--system-prompt".into(),
-        SYSTEM.into(),
-        "--settings".into(),
-        settings_file.to_string_lossy().into_owned(),
-        "--strict-mcp-config".into(),
-        "--mcp-config".into(),
-        mcp_file.to_string_lossy().into_owned(),
-    ])
-}
-
 struct Lock(PathBuf);
 
 impl Drop for Lock {
@@ -319,13 +288,15 @@ pub fn run(
     let _lock = lock(&dir)?;
     for batch in todo.chunks(BATCH) {
         let mut c = Command::new(crate::agents::claude_bin());
-        c.args(call(cfg, &dir, prompt(batch))?).current_dir(&dir);
-        // RoVibe's identity never travels in the process environment (agents.rs, Launch::command).
-        for (k, _) in std::env::vars_os() {
-            if k.to_string_lossy().starts_with("ROVIBE_") {
-                c.env_remove(&k);
-            }
-        }
+        c.arg("-p")
+            .arg(prompt(batch))
+            .args(crate::agents::text_only_args(
+                &dir,
+                &cfg.memory.icons_model,
+                SYSTEM,
+            )?)
+            .current_dir(&dir);
+        crate::agents::forget_identity(&mut c);
         let (ok, out) = crate::agents::run_with_timeout(c, LIMIT)?;
         if !ok {
             bail!("picking the emojis failed: {}", out.trim());

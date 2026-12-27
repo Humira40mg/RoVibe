@@ -25,6 +25,14 @@ case "$1" in
   stop) echo "stopped $2" ;;
   rm) echo "removed $2" ;;
   attach) echo "attached $2" ;;
+  -p)
+    # The report of a day is asked for on the standard input; a coffee break reads files.
+    cat > "$FAKE_DIR/stdin.txt"
+    if [ -s "$FAKE_DIR/stdin.txt" ]; then
+      cp "$FAKE_DIR/stdin.txt" "$FAKE_DIR/day.txt"
+      cat "$FAKE_DIR/report.md" || exit 1
+    fi
+    ;;
 esac
 "#;
 
@@ -787,4 +795,109 @@ fn a_waiting_conversation_is_resolved() {
     // Nothing waits any more.
     let (ok, _, err) = e.run(&["team", "resolve", "lea"]);
     assert!(!ok && err.contains("not waiting"), "{err}");
+}
+
+/// The report of a day of work: written once per day by the small model from the conversations, never by
+/// copying an answer; the office shows who finished until the answer is seen.
+#[test]
+fn the_day_gets_one_report() {
+    let e = Env::new();
+    e.json(&["team", "hire", "Léa", "--expect", "Sois propre."]);
+    let a = e.json(&[
+        "agent",
+        "start",
+        "--game",
+        "boat-race",
+        "--employee",
+        "lea",
+        "--task",
+        "Ajoute une boutique",
+    ]);
+    let id = a["id"].as_i64().unwrap();
+    let t = e.fake.path().join("s-lea.jsonl");
+    // An hour ago, as Claude Code writes it.
+    let ago = |min: u64| {
+        let out = Command::new("date")
+            .args([
+                "-u",
+                "-d",
+                &format!("{min} minutes ago"),
+                "+%Y-%m-%dT%H:%M:%SZ",
+            ])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let say = |role: &str, min: u64, text: &str| {
+        let l =
+            serde_json::json!({"type": role, "timestamp": ago(min), "message": {"content": text}});
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&t)
+            .unwrap();
+        writeln!(f, "{l}").unwrap();
+    };
+    say("user", 3, "Ajoute une boutique à 50 Robux");
+    say("assistant", 2, "La boutique est faite.");
+    for h in [
+        serde_json::json!({"hook_event_name": "SessionStart", "session_id": "s-lea", "transcript_path": t, "source": "startup"}),
+        serde_json::json!({"hook_event_name": "UserPromptSubmit", "session_id": "s-lea", "transcript_path": t, "prompt": "ok"}),
+    ] {
+        e.hook(Some(id), h);
+    }
+    let unseen = e.home.path().join(format!("state/agents/{id}/unseen"));
+    assert!(!unseen.exists());
+    e.hook(
+        Some(id),
+        serde_json::json!({"hook_event_name": "Stop", "session_id": "s-lea", "transcript_path": t, "last_assistant_message": "La boutique est faite."}),
+    );
+    assert!(unseen.exists());
+    let reports = || e.json(&["team", "reports", "lea"]);
+    assert_eq!(
+        reports(),
+        serde_json::json!([]),
+        "the answer is in the chat"
+    );
+    // Quiet for less than half an hour: nothing is due.
+    assert_eq!(
+        e.json(&["team", "pause-cafe", "--due"]),
+        serde_json::json!([])
+    );
+
+    // The model fails: no report, and nothing is lost for the next try.
+    let (ok, _, err) = e.run(&["team", "pause-cafe", "lea", "--report"]);
+    assert!(!ok && err.contains("could not be written"), "{err}");
+    assert_eq!(reports(), serde_json::json!([]));
+
+    let md = e.fake.path().join("report.md");
+    std::fs::write(
+        &md,
+        "# La boutique\n\nElle est en place.\n\n## Fait\n- 50 Robux\n",
+    )
+    .unwrap();
+    let r = e.json(&["team", "pause-cafe", "lea", "--report"]);
+    assert_eq!(r[0]["reports"].as_array().unwrap().len(), 1, "{r}");
+    let asked = std::fs::read_to_string(e.fake.path().join("day.txt")).unwrap();
+    assert!(
+        asked.contains("USER:\nAjoute une boutique à 50 Robux") && asked.contains("LÉA:"),
+        "{asked}"
+    );
+    let calls = e.calls();
+    assert!(calls.contains("--model haiku") && calls.contains("You write the report"));
+    let l = reports();
+    assert_eq!(l.as_array().unwrap().len(), 1, "{l}");
+    assert_eq!(l[0]["title"], "La boutique");
+    assert_eq!(l[0]["about"][0], "Boat Race");
+    assert_eq!(l[0]["read"], false);
+    let file = l[0]["file"].as_str().unwrap().to_string();
+    let text = e.json(&["team", "reports", "lea", &file]);
+    assert!(text["text"].as_str().unwrap().contains("## Fait"), "{text}");
+    assert_eq!(reports()[0]["read"], true);
+
+    // Nothing new: the model is not asked again.
+    std::fs::remove_file(e.fake.path().join("day.txt")).unwrap();
+    let r = e.json(&["team", "pause-cafe", "lea", "--report"]);
+    assert_eq!(r[0]["reports"], serde_json::json!([]));
+    assert!(!e.fake.path().join("day.txt").exists());
 }

@@ -20,7 +20,7 @@ _memory/
     modules/
       Rewards.md               one note per script module, with its require/import links
   _equipe/                     the team: one folder per employee (see "Employees" below)
-  _commun/                     what agents without an employee write (reports, archives, Claude's own memory)
+  _commun/                     what agents without an employee write (archives, Claude's own memory)
   _toi/PREFERENCES.md          how you like things done, for every agent (yours to edit)
   .rovibe-history/             previous versions of replaced or removed notes
   .git/                        every change, with its author (`[memory] git`)
@@ -110,7 +110,7 @@ _equipe/lea/
   CARNET.md          their playbook: short rules learned from you, one bullet each
   MEMORY.md          their own index, which Claude Code loads at start (its auto memory is pointed here)
   notes/             their notes
-  rapports/          what they did, one report per task (read / unread)
+  rapports/          one report per day of work, <day>-seance.md (read / unread; see TEAM.md)
   missions/<date>-<slug>/MISSION.md, RELAIS.md
   archives/          their sessions, word for word (not in git)
 _equipe/.anciens/    employees you let go (their folder is kept; `rehire` brings it back)
@@ -136,8 +136,8 @@ _equipe/.anciens/    employees you let go (their folder is kept; `rehire` brings
 | Start (`SessionStart`, also after `/clear` or a compaction) | Briefing: who they are, what you expect, their playbook, your preferences, then the game's index, decisions and lessons (`briefing_chars`) | No |
 | Each message (`UserPromptSubmit`) | Recall: the 3 to 5 notes that best match the message (`recall_max`), same game first, as a short list of paths; outdated notes, profiles and playbooks are left out | No |
 | Before a compaction (`PreCompact`) | The session so far is archived, and Claude is told what to keep in its summary (goal, decisions, files, your corrections). A session on a mission also writes its handover note (`RELAIS.md`), which the briefing after the compaction brings back ([TEAM.md](TEAM.md)) | No |
-| End of a turn (`Stop`) | A report from the agent's last message goes to `rapports/` (unread); the session is archived (at most every 10 minutes) | No |
-| End of the session (`SessionEnd`) | Archived, and the mission's handover note updated; a coffee break starts if one is due | No |
+| End of a turn (`Stop`) | The session is archived (at most every 10 minutes) | No |
+| End of the session (`SessionEnd`) | Archived, and the mission's handover note updated; a coffee break starts if one is due, or the report of the day | No |
 
 Codex and OpenCode have no hooks: they get the employee's briefing in their first message.
 
@@ -149,15 +149,18 @@ indexed for search. They keep what summaries lose. `rovibe memory recall shop pr
 
 After `coffee_after_sessions` sessions and at least `coffee_min_hours` since the last one, the employee's last
 `SessionEnd` starts a background run of `claude -p` (`coffee_model`, Haiku by default) that reads its new
-archives and reports and:
+archives and:
 
 1. adds to its playbook the rules you taught it (with the `carnet_*` tools);
 2. writes the game facts it learned as notes (with `replaces` when a fact changed);
 3. keeps its `MEMORY.md` index short and up to date.
 
 Once a week it also tidies: merges duplicate bullets, removes ones voted harmful, flags notes that contradict
-each other. It can only read and write the vault: no shell, no web, no Studio. It stops after 20 minutes, leaves a
-report ("Coffee break"), and commits. `rovibe team pause-cafe lea --dry-run` shows what it would run.
+each other. It can only read and write the vault: no shell, no web, no Studio. It stops after 20 minutes
+and commits (its summary is the commit's text). `rovibe team pause-cafe lea --dry-run` shows what it would run.
+
+The break is also when the **report of the day** is written, for you, by the same model but in a call of its own that
+only reads the conversations and has no tool. It has its own rhythm: see [TEAM.md](TEAM.md#reports).
 
 ## Search by meaning
 
@@ -209,7 +212,7 @@ rovibe team carnet lea                            # --add "…", --edit c3 --tex
 rovibe team reports lea --unread                  # or a report file to read (marks it read)
 rovibe team missions lea --new --title "Shop v2" --game boat-race --done-when "Prices tested in Studio"
 rovibe team fire lea; rovibe team rehire lea
-rovibe team pause-cafe lea --dry-run
+rovibe team pause-cafe lea --dry-run              # --report: only the report of the day; --due: what is due
 rovibe team preferences                           # opens _toi/PREFERENCES.md
 rovibe agent start --employee lea --game boat-race --task "…"
 ```
@@ -252,6 +255,8 @@ coffee = true            # background consolidation per employee
 coffee_model = "haiku"
 coffee_after_sessions = 3
 coffee_min_hours = 12
+reports = true           # one report per employee and day of work
+report_after_min = 30    # written once they have been quiet this long, or when the session ends
 carnet_max = 60          # playbook bullets before the agent is asked to merge some
 semantic = true          # search by meaning too, when the embedding server answers
 embed_url = "http://127.0.0.1:11434"

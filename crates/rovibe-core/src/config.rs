@@ -833,6 +833,11 @@ pub struct MemorySettings {
     pub coffee_after_sessions: usize,
     /// …and at least this many hours after the last one.
     pub coffee_min_hours: u64,
+    /// One report per employee and day of work, written from the conversations by the coffee break's model
+    /// (seance.rs).
+    pub reports: bool,
+    /// It is written once they have been quiet for this many minutes (or as soon as their session ends).
+    pub report_after_min: u64,
     /// Bullets a playbook should hold at most; the weekly tidy condenses it below.
     pub carnet_max: usize,
     /// Search by meaning too (embeddings from a local server), mixed with the word search. Searches
@@ -868,6 +873,8 @@ impl Default for MemorySettings {
             coffee_model: "haiku".into(),
             coffee_after_sessions: 3,
             coffee_min_hours: 12,
+            reports: true,
+            report_after_min: 30,
             carnet_max: 60,
             semantic: true,
             embed_url: "http://127.0.0.1:11434".into(),

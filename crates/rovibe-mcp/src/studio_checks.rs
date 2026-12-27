@@ -4,7 +4,8 @@
 //!   the client (frame time, render CPU and GPU, draw calls, triangles, memory) for a few seconds, compares
 //!   with the game's last measurement and says what got worse.
 //! - `studio_ui_check`: looks at every visible element of the player's screen: off the screen, text that
-//!   does not fit, buttons too small to touch, buttons under Roblox's top bar, buttons covering each other.
+//!   does not fit, texts over each other, text too small to read, buttons too small to touch, buttons under
+//!   Roblox's top bar, buttons covering each other.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -423,6 +424,54 @@ local function shown(g)
 	end
 	return true
 end
+-- Product of the UIScales that act on an element.
+local function uiScale(d)
+	local k, p = 1, d
+	while p and p ~= pg do
+		local s = p:FindFirstChildOfClass("UIScale")
+		if s then
+			k *= s.Scale
+		end
+		p = p.Parent
+	end
+	return k
+end
+-- Where the letters are (not the label's box), cut by the frames that clip them: x, y, width, height.
+local function lettersOf(d, k)
+	local b = d.TextBounds
+	if d.TextTransparency >= 1 or b.X <= 0 or b.Y <= 0 then
+		return nil
+	end
+	local size = d.AbsoluteSize
+	local x0, y0 = d.AbsolutePosition.X, d.AbsolutePosition.Y
+	local x1, y1 = x0 + size.X, y0 + size.Y
+	local pad = d:FindFirstChildOfClass("UIPadding")
+	if pad then
+		x0 += pad.PaddingLeft.Scale * size.X + pad.PaddingLeft.Offset * k
+		x1 -= pad.PaddingRight.Scale * size.X + pad.PaddingRight.Offset * k
+		y0 += pad.PaddingTop.Scale * size.Y + pad.PaddingTop.Offset * k
+		y1 -= pad.PaddingBottom.Scale * size.Y + pad.PaddingBottom.Offset * k
+	end
+	local ax = if d.TextXAlignment == Enum.TextXAlignment.Left then 0 elseif d.TextXAlignment == Enum.TextXAlignment.Right then 1 else 0.5
+	local ay = if d.TextYAlignment == Enum.TextYAlignment.Top then 0 elseif d.TextYAlignment == Enum.TextYAlignment.Bottom then 1 else 0.5
+	local left = x0 + (x1 - x0 - b.X) * ax
+	local top = y0 + (y1 - y0 - b.Y) * ay
+	local right, bottom = left + b.X, top + b.Y
+	local p = d.Parent
+	while p and p ~= pg do
+		if p:IsA("ScrollingFrame") or (p:IsA("GuiObject") and p.ClipsDescendants) then
+			local pos, sz = p.AbsolutePosition, p.AbsoluteSize
+			left, top = math.max(left, pos.X), math.max(top, pos.Y)
+			right, bottom = math.min(right, pos.X + sz.X), math.min(bottom, pos.Y + sz.Y)
+		end
+		p = p.Parent
+	end
+	if right <= left or bottom <= top then
+		return nil
+	end
+	return { left, top, right - left, bottom - top }
+end
+local index = {}
 for _, d in pg:GetDescendants() do
 	if #out.items >= 1500 then
 		break
@@ -446,13 +495,22 @@ for _, d in pg:GetDescendants() do
 				w = d.AbsoluteSize.X, h = d.AbsoluteSize.Y,
 				top = sg.IgnoreGuiInset, clipped = clipped,
 				button = d:IsA("GuiButton") and d.Active,
+				up = index[d.Parent],
+				solid = d.BackgroundTransparency <= 0.1
+					or ((d:IsA("ImageLabel") or d:IsA("ImageButton")) and d.Image ~= "" and d.ImageTransparency <= 0.1),
 			}
 			if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
 				item.text = string.sub(d.Text, 1, 40)
 				item.fits = d.TextFits
 				item.scaled = d.TextScaled
+				if string.match(d.Text, "%S") then
+					local k = uiScale(d)
+					item.letters = lettersOf(d, k)
+					item.size = if d.TextScaled then d.TextBounds.Y else d.TextSize * k
+				end
 			end
 			table.insert(out.items, item)
+			index[d] = #out.items -- 1 for the first
 		end
 	end
 end
@@ -475,10 +533,23 @@ struct UiItem {
     text: Option<String>,
     fits: Option<bool>,
     scaled: Option<bool>,
+    /// Position of the parent in the list, from 1.
+    up: Option<usize>,
+    /// Nothing shows through it.
+    #[serde(default)]
+    solid: bool,
+    /// Where the letters are: x, y, width, height.
+    letters: Option<[f64; 4]>,
+    /// Height of the text, in pixels.
+    size: Option<f64>,
 }
 
 /// Smallest comfortable touch target, in pixels (Apple and Google guidance, Roblox's too).
 const TOUCH_MIN: f64 = 44.0;
+/// Smallest readable text: 12 px on a phone, and 1/60 of the screen's short side (18 px at 1080p, 36 px in
+/// 4K: Xbox Accessibility Guideline 101 for a computer).
+const TEXT_MIN: f64 = 12.0;
+const TEXT_MIN_SHARE: f64 = 1.0 / 60.0;
 /// Width of the corners of Roblox's top bar that hold its own buttons.
 const TOPBAR_LEFT: f64 = 250.0;
 const TOPBAR_RIGHT: f64 = 120.0;
@@ -495,6 +566,61 @@ fn list(title: &str, items: &[String]) -> Option<String> {
         s.push_str("\n  - …");
     }
     Some(s)
+}
+
+/// Texts written over each other. A text hidden by a panel in front of it (an open menu over the HUD) is fine, and
+/// so is the same text twice (a shadow made with a second label).
+fn text_overlaps(items: &[UiItem]) -> Vec<String> {
+    // An element and what contains it, from the inside out.
+    let chain = |i: usize| {
+        std::iter::successors(Some(i), |&n| {
+            items[n]
+                .up
+                .and_then(|u| u.checked_sub(1))
+                .filter(|&u| u < n)
+        })
+    };
+    let texts: Vec<(usize, [f64; 4])> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(n, i)| Some((n, i.letters?)))
+        .collect();
+    let mut out = vec![];
+    for (k, &(a, ra)) in texts.iter().enumerate() {
+        for &(b, rb) in &texts[k + 1..] {
+            // Both in the coordinates of ScreenGuis with the same inset.
+            if items[a].top != items[b].top || items[a].text == items[b].text {
+                continue;
+            }
+            let (x0, y0) = (ra[0].max(rb[0]), ra[1].max(rb[1]));
+            let x1 = (ra[0] + ra[2]).min(rb[0] + rb[2]);
+            let y1 = (ra[1] + ra[3]).min(rb[1] + rb[3]);
+            // Lines set tight touch by a few pixels without the letters meeting.
+            if x1 - x0 < 4.0 || y1 - y0 < 4.0 || (y1 - y0) / ra[3].min(rb[3]) < 0.15 {
+                continue;
+            }
+            let hidden = |front: usize, back: usize| {
+                chain(front)
+                    .take_while(|&n| !chain(back).any(|m| m == n))
+                    .map(|n| &items[n])
+                    .any(|p| {
+                        p.solid && p.x <= x0 && p.y <= y0 && p.x + p.w >= x1 && p.y + p.h >= y1
+                    })
+            };
+            if hidden(a, b) || hidden(b, a) {
+                continue;
+            }
+            let name = |n: usize| {
+                let i = &items[n];
+                format!("{} « {} »", i.p, i.text.as_deref().unwrap_or_default())
+            };
+            out.push(format!("{} and {}", name(a), name(b)));
+            if out.len() >= 20 {
+                return out;
+            }
+        }
+    }
+    out
 }
 
 /// What is wrong with a screen, as sentences (empty: nothing found).
@@ -521,7 +647,9 @@ pub fn ui_findings(v: &Value) -> (String, Vec<String>) {
     };
     let mut off = vec![];
     let mut cut = vec![];
+    let mut tiny = vec![];
     let mut small = vec![];
+    let text_min = TEXT_MIN.max(vw.min(vh) * TEXT_MIN_SHARE);
     let mut topbar = vec![];
     for i in &items {
         if i.w <= 0.0 || i.h <= 0.0 {
@@ -549,6 +677,16 @@ pub fn ui_findings(v: &Value) -> (String, Vec<String>) {
                 "{} « {} »",
                 i.p,
                 i.text.as_deref().unwrap_or_default()
+            ));
+        }
+        if i.letters.is_some()
+            && let Some(size) = i.size.filter(|s| *s < text_min - 0.5)
+        {
+            tiny.push(format!(
+                "{} « {} » ({} px)",
+                i.p,
+                i.text.as_deref().unwrap_or_default(),
+                size.round()
             ));
         }
         if i.button && (i.w < TOUCH_MIN || i.h < TOUCH_MIN) {
@@ -585,6 +723,14 @@ pub fn ui_findings(v: &Value) -> (String, Vec<String>) {
     let out: Vec<String> = [
         list("Off the screen", &off),
         list("Text that does not fit (TextFits false)", &cut),
+        list("Texts over each other", &text_overlaps(&items)),
+        list(
+            &format!(
+                "Text too small to read (under {} px on this screen)",
+                text_min.round()
+            ),
+            &tiny,
+        ),
         list(
             "Buttons smaller than 44 px (hard to touch on a phone)",
             &small,
@@ -738,5 +884,68 @@ mod tests {
         );
         assert!(all.contains("Hud.A and Hud.B"), "{all}");
         assert!(!all.contains("Hud.Ok"), "{all}");
+        assert!(!all.contains("Texts over each other"), "{all}");
+    }
+
+    #[test]
+    fn finds_texts_over_each_other_and_too_small() {
+        let label = |p: &str, text: &str, letters: [i32; 4], up: Option<usize>| {
+            json!({"p": p, "c": "TextLabel", "x": letters[0], "y": letters[1], "w": letters[2], "h": letters[3],
+                "text": text, "fits": true, "letters": letters, "size": 20, "up": up})
+        };
+        let screen =
+            |items: Vec<Value>| json!({"viewport": [1920, 1080], "inset": 58, "items": items});
+        let found = |items: Vec<Value>| ui_findings(&screen(items)).1.join("\n");
+
+        // The name runs into the price: same row, no background of their own.
+        let row = json!({"p": "Shop.Row", "c": "Frame", "x": 0, "y": 200, "w": 400, "h": 40, "solid": true});
+        let all = found(vec![
+            row.clone(),
+            label(
+                "Shop.Row.Name",
+                "Very long sword name",
+                [10, 210, 300, 20],
+                Some(1),
+            ),
+            label("Shop.Row.Price", "1200", [280, 210, 60, 20], Some(1)),
+            label("Shop.Row.Note", "New", [350, 210, 40, 20], Some(1)),
+        ]);
+        assert_eq!(
+            all,
+            "Texts over each other (1):\n  - Shop.Row.Name « Very long sword name » and Shop.Row.Price « 1200 »"
+        );
+
+        // An open menu hides the HUD behind it; a see-through one does not.
+        let menu = |solid: bool| {
+            vec![
+                label("Hud.Coins", "500", [100, 100, 80, 20], None),
+                json!({"p": "Menu.Panel", "c": "Frame", "x": 50, "y": 50, "w": 600, "h": 400, "solid": solid}),
+                label("Menu.Panel.Title", "Settings", [120, 105, 100, 20], Some(2)),
+            ]
+        };
+        assert_eq!(found(menu(true)), "");
+        assert!(found(menu(false)).contains("Hud.Coins « 500 » and Menu.Panel.Title « Settings »"));
+
+        // A shadow made with a second label, and two lines set tight.
+        assert_eq!(
+            found(vec![
+                label("Hud.Shadow", "Wave 3", [102, 102, 80, 30], None),
+                label("Hud.Wave", "Wave 3", [100, 100, 80, 30], None),
+                label("Hud.Sub", "Get ready", [100, 129, 90, 20], None),
+            ]),
+            ""
+        );
+
+        // 18 px at least at 1080p, 12 px on a phone.
+        let mut note = label("Hud.Note", "Tap to start", [300, 300, 90, 14], None);
+        note["size"] = json!(14);
+        let all = found(vec![note.clone()]);
+        assert!(
+            all.contains("under 18 px on this screen) (1):\n  - Hud.Note « Tap to start » (14 px)"),
+            "{all}"
+        );
+        let mut phone = screen(vec![note]);
+        phone["viewport"] = json!([844, 390]);
+        assert!(ui_findings(&phone).1.is_empty());
     }
 }

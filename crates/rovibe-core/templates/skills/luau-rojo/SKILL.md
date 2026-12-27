@@ -61,7 +61,7 @@ You are not done until you have checked your work. Fix every problem you added; 
 - For anything that moves (doors, effects, spawns, animations): `studio_film`, one sheet of numbered, timed frames.
   For a model you built or changed: `studio_angles`, front, side, top and three-quarter in one image.
 - After a change that adds parts, effects, loops or UI: `studio_perf` (what got heavier since the last measure).
-  After any UI change: `studio_ui_check` (text that doesn't fit, buttons too small or off the screen).
+  After any UI change: `studio_ui_check` (texts that don't fit, overlap or are too small, buttons too small or off the screen).
 - After adding or changing a remote: `studio_fuzz_remotes` (bad input from a cheater; every handler must hold).
 - What needs several players (spawns, teams, shared state): `studio_multiplayer_test`. The
   user allows each one, so write the scenario well first and say in `why` what it checks. Before changing the world

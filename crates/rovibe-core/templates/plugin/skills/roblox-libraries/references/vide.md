@@ -60,4 +60,5 @@ end, Players.LocalPlayer.PlayerGui)
 
 Rules: read sources inside functions (`Text = function() return coins() end`), not once (`Text = coins()` never
 updates); keep data in sources fed by the server (a remote updates `coins`), never read the UI to know the state;
-check every screen with `studio_ui_check` (phone, tablet, computer).
+check every screen with `studio_ui_check` (phone, computer, TV). Sizes, text roles, layouts and style: the `roblox-ui-ux` book. The
+example above only shows Vide's syntax.
