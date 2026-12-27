@@ -113,6 +113,7 @@ mod tests {
             "roblox-method",
             "roblox-retention",
             "roblox-video",
+            "roblox-ui-ux",
             "roblox-libraries",
             "roblox-cloud",
             "blender-core",
@@ -140,6 +141,10 @@ mod tests {
         assert!(has("skills/roblox-retention/references/what-to-believe.md"));
         assert!(has("skills/roblox-retention/SOURCES.md"));
         assert!(has("skills/roblox-cloud/references/page.md"));
+        assert!(has("skills/roblox-ui-ux/references/scaling.md"));
+        assert!(has("skills/roblox-ui-ux/references/style.md"));
+        assert!(has("skills/roblox-ui-ux/references/ux.md"));
+        assert!(has("skills/roblox-ui-ux/assets/ScreenScale.luau"));
         // Skills name the Studio MCP tool agents really have.
         for (p, c) in FILES {
             let text = String::from_utf8_lossy(c);

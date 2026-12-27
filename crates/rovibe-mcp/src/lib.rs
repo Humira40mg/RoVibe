@@ -1718,9 +1718,9 @@ Needs the studio lock and your place open (studio_switch)."
 
     #[tool(
         description = "Check the player's screen: starts a play test, reads every visible UI element and finds text \
-that doesn't fit, elements off the screen, buttons too small for a phone (under 44 px), buttons under Roblox's top bar, \
-and buttons that cover each other. Returns the problems with each element's path, plus screenshots. Run it after any \
-UI change. Needs the studio lock and your place open (studio_switch)."
+that doesn't fit, texts over each other, text too small to read, elements off the screen, buttons too small for a \
+phone (under 44 px), buttons under Roblox's top bar, and buttons that cover each other. Returns the problems with each \
+element's path, plus screenshots. Run it after any UI change, on several screen sizes (the roblox-ui-ux book says how). Needs the studio lock and your place open (studio_switch)."
     )]
     async fn studio_ui_check(
         &self,

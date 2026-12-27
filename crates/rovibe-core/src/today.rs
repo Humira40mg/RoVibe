@@ -168,7 +168,7 @@ pub fn digest(
         };
         // agent.start is logged by whoever started it: the session's own name says more.
         let who = if e.action == "agent.start" {
-            e.detail["name"].as_str().map(&name_of).or(who)
+            e.detail["name"].as_str().map(name_of).or(who)
         } else {
             who
         };

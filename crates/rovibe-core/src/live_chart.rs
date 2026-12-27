@@ -397,7 +397,7 @@ pub fn chart(
 }
 
 fn ratio(num: f64, den: f64) -> Option<f64> {
-    (den > 0.0).then(|| num / den)
+    (den > 0.0).then_some(num / den)
 }
 
 /// The buckets of `grid` and the whole grid's value.
