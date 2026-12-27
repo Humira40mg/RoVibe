@@ -102,14 +102,33 @@ environment that has games (`rovibe team video-editor`; once, and not when someo
 choose. A mission for them opens the **New video** dialog; what you say about a video goes to their lessons; and
 their conversations stay with the game they are about. See [`VIDEO.md`](VIDEO.md).
 
-## The mission report
+## Reports
 
-Before you close a mission, open its **report** (the document icon on the mission, or a finished mission under
+An employee's answers are read in the chat, once: they are not copied anywhere else. The pile on their desk holds one
+**report per day of work**, which puts in order everything you did together that day: what is done, what you decided,
+the problems, what is left, and what only you can do. A section with nothing in it is left out.
+
+- A small model writes it from the day's conversations (`[memory] coffee_model`, Haiku by default; one call, no tool),
+  in the window's language, as short as it can without losing a name, a price or a file.
+- It comes when you **Resolve** a conversation, when a session ends, or once the employee has been quiet for 30
+  minutes (`report_after_min`). The window looks a minute after it opens and every 10 minutes, so the last session is
+  caught up. **Write the report now**, under the pile, does not wait.
+- Working again the same day writes that day's report again, whole. A day ends at 5 in the morning.
+- It opens as a document: white A4 pages with a title and page numbers, real Markdown (tables, code, links), text you
+  can select. The buttons at the top read it aloud or copy its Markdown.
+- On the command line: `rovibe team pause-cafe lea --report`, `rovibe team reports lea`. `[memory] reports = false`
+  turns them off. Employees on another CLI than Claude Code have none: RoVibe cannot read their conversations.
+
+The files are `rapports/<day>-seance.md`. What older versions of RoVibe left in that folder (a copy of each last
+answer) stays there but no longer shows.
+
+## Checking a mission
+
+Before you close a mission, open **what it changed** (the document icon on the mission, or a finished mission under
 "Recently finished"; `rovibe team report lea <id>` on the command line). It shows:
 
 - whether RoVibe's checks passed when the employee stopped (`VERIFICATION.md`, `proofs.json` next to the mission),
   or that nothing was checked;
-- what the employee says: their last answer, or their handover note;
 - the screenshots of their last play test and camera views;
 - every file of the game's code folder they changed, created or deleted, with its diff.
 
@@ -126,7 +145,7 @@ Then answer:
 RoVibe keeps a file's original the first time an employee on a mission is about to change it with Claude Code's
 edit tools (the `PreToolUse` check hook, so `[checks] enabled` must stay on), in
 `<state>/missions/<employee>/<mission>/before/`, outside the memory vault. Files changed another way (a shell
-command, Studio, another CLI) are not in the report and are not undone; files over 10 MB are listed but not kept.
+command, Studio, another CLI) are not listed and are not undone; files over 10 MB are listed but not kept.
 
 ## Handover notes (RELAIS.md)
 
@@ -151,7 +170,7 @@ mission sit (three on the sofa, then "+N"). In an office:
 | --- | --- |
 | The employee | The messaging window: their conversation as bubbles, and a box to write to them |
 | The screen | Their CLI, live, in a tab (or a new talk session when none runs) |
-| The report pile (red badge = unread) | Their reports |
+| The report pile (red badge = unread) | The reports of their days of work |
 | The mission board | Their missions, and "New mission…" |
 | The name plate | Their profile: CLI, specialty, character, hiring sentence, playbook, "Let go…" |
 
@@ -166,8 +185,9 @@ their coffee break alike; same words, case and final punctuation aside). The for
 others with a button to put one back; teaching it yourself also takes it off the list. On the command line:
 `rovibe team carnet lea --forget c3`, `--forgotten`, `--unforget "<text>"`.
 
-A "?" bubble means the employee waits for you, a "!" bubble means they finished. Below the office, **Waiting for
-you** lists the questions and the unread reports. The **List** switch shows the previous list view.
+A "?" bubble means the employee waits for you, a "!" bubble means they finished and you have not looked at their
+answer yet (in the chat or on their screen). Below the office, **Waiting for you** lists the questions, who finished,
+and the unread reports. The **List** switch shows the previous list view.
 
 When an employee waits for an answer you do not need to give, **Resolve** it: the button on their line under
 **Waiting for you**, in their messaging window or in their right-click menu (`rovibe team resolve <employee>`).
@@ -198,8 +218,7 @@ pictures and the files of each message (a click opens them).
 
 When a Claude Code employee starts a sub-agent (the `Agent` tool), an intern appears at the side table of their
 office, wearing their colour, with the sub-agent's task as a tooltip, and leaves when it ends (hooks `PreToolUse`,
-`SubagentStart`, `SubagentStop`; a session end sends every intern home). Its result goes to its boss, so it writes no
-report. Other CLIs give no such signal: their sub-agents stay invisible.
+`SubagentStart`, `SubagentStop`; a session end sends every intern home). Its result goes to its boss. Other CLIs give no such signal: their sub-agents stay invisible.
 
 The four interns come with their own model: the 3D artist (models in Blender) works with Opus at high effort; the
 checker, the playtester and the audio intern with Sonnet at high effort. A sub-agent has its own conversation, so
@@ -240,7 +259,7 @@ Good to know:
 
 - Colleagues' messages say they are not from you and approve nothing in your name. Archives mark them
   `## colleague (not the user)`, so a coffee break does not take them for your wishes.
-- A turn started by a colleague leaves no report and no "finished" notification.
+- A turn started by a colleague gives no "finished" sign or notification.
 - You see it all: the messaging window of either one shows the exchange (teal bubbles), the office shows a bubble with the
   other's name, and `rovibe team messages [employee]` lists everything.
 - `[agents] team_messages_per_hour` (20) is the most each employee may write in an hour; `0` turns it off.

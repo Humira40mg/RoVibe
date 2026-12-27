@@ -215,6 +215,22 @@ paned.rv-tile-split > separator:hover { background: alpha(currentColor, 0.18); }
 .rv-md-cell.rv-md-last { border-bottom: none; }
 .rv-md-cell.rv-md-head { background: alpha(currentColor, 0.1); border-bottom-color: alpha(currentColor, 0.28); }
 .rv-md-rule { background: alpha(currentColor, 0.25); margin: 4px 0; }
+/* A report as pages (document.rs): paper on the desk, held by its shadow alone. */
+.rv-paper { background: #ffffff; color: #26211d; font-family: Nunito, sans-serif; font-size: 14.5px;
+  box-shadow: 0 1px 3px alpha(black, 0.35), 0 8px 26px alpha(black, 0.32); }
+.rv-paper-head { padding-bottom: 14px; }
+.rv-paper-title { font-family: Fraunces, serif; font-weight: 900; font-size: 29px; color: #1c1613; }
+.rv-paper-about { font-size: 13.5px; color: #75685c; }
+.rv-paper-h1, .rv-paper-h2 { font-family: Fraunces, serif; font-weight: 800; font-size: 20px; color: #b5431a;
+  margin-top: 12px; }
+.rv-paper-h3 { font-weight: 800; font-size: 15.5px; margin-top: 6px; }
+.rv-paper-foot { font-size: 12px; color: #8a7d71; }
+.rv-paper link { color: #a83a0e; }
+.rv-paper .rv-quote { border-left: none; padding: 0 28px; font-style: italic; }
+.rv-paper .rv-md-table { border: none; border-radius: 0; }
+.rv-paper .rv-md-cell { padding: 6px 10px; }
+.rv-paper .rv-md-cell.rv-md-head { background: none; border-bottom: 2px solid #26211d; }
+.rv-paper .rv-md-code { background: #f4f0ea; }
 .rv-sidebar .rv-archived .rv-game { font-size: 14px; opacity: 0.65; }
 headerbar .title, windowtitle .title { font-family: Fraunces, serif; font-weight: 900; font-size: 16px; }
 

@@ -11,7 +11,7 @@
 //!     CARNET.md                the playbook: one bullet per lesson, `<!-- c3 · date · source · +2 -0 -->`
 //!     OUBLIS.md                lessons the user removed: carnet_add refuses them, the coffee break skips them
 //!     MEMORY.md                short index (Claude Code's auto memory points here) + notes/
-//!     rapports/                one report per session (the pile of folders on the desk)
+//!     rapports/                one report per day of work (the pile on the desk, seance.rs)
 //!     missions/<date>-<slug>/  MISSION.md, RELAIS.md (handover written before the context is compacted)
 //!     archives/                each session word for word (.txt, indexed for memory_recall, not in git)
 //!   _equipe/_commun/           auto memory, reports and archives of agents started without an employee
@@ -1395,31 +1395,41 @@ pub fn playbook_unforget(
 }
 
 // ---------------------------------------------------------------------------------------------
-// Reports (rapports/): one per session, written by RoVibe from the agent's last answer, so nothing
-// depends on the agent remembering to write one.
+// Reports (rapports/): one per day of work, `<day>-seance.md`, written by a small model from the
+// conversations (seance.rs). Older RoVibe versions also copied each last answer here, and the summaries of the
+// coffee breaks: those files stay, but they are not reports any more.
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct ReportRef {
     /// File name in `rapports/`.
     pub file: String,
     pub title: String,
-    pub date: Option<String>,
-    pub game: Option<String>,
-    pub session: Option<String>,
+    /// The day it is about (`2026-12-27`), and when the work started and ended (`14:05`).
+    pub day: String,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    /// The games' names.
+    pub about: Vec<String>,
     pub read: bool,
 }
 
 /// What a report says.
 #[derive(Debug, Clone, Default)]
 pub struct Report {
-    /// Session id, mission id or any key: the same key updates the same report.
-    pub key: String,
+    /// The day it is about: writing it again replaces that day's report.
+    pub day: String,
     pub title: String,
+    /// The game's slug, when it is about one.
     pub game: Option<String>,
-    pub agent: Option<String>,
-    pub task: Option<String>,
+    /// The names of the games it is about.
+    pub about: Vec<String>,
+    /// When the work started and ended (`14:05`).
+    pub from: String,
+    pub to: String,
     pub body: String,
 }
+
+const REPORT_SUFFIX: &str = "-seance.md";
 
 fn short(key: &str) -> String {
     let k: String = key
@@ -1441,27 +1451,23 @@ fn find_by_suffix(dir: &Path, suffix: &str) -> Option<PathBuf> {
         })
 }
 
-/// Writes (or updates) the report `r.key` in `owner`'s pile. Updating marks it unread again.
+/// Writes (or replaces) the report of the day `r.day` in `owner`'s pile, unread.
 pub fn write_report(owner: &Path, r: &Report) -> anyhow::Result<PathBuf> {
     let d = owner.join("rapports");
     std::fs::create_dir_all(&d)?;
-    let suffix = format!("-{}.md", short(&r.key));
-    let file =
-        find_by_suffix(&d, &suffix).unwrap_or_else(|| d.join(format!("{}{suffix}", today())));
+    let file = d.join(format!("{}{REPORT_SUFFIX}", r.day));
     let mut fm = FrontMatter::default();
     fm.set("kind", FmValue::Scalar("report".into()));
     fm.set("title", FmValue::Scalar(one_line(&r.title)));
     set_opt(&mut fm, "game", &r.game);
-    set_opt(&mut fm, "agent", &r.agent);
-    fm.set("session", FmValue::Scalar(r.key.clone()));
+    if !r.about.is_empty() {
+        fm.set("about", FmValue::List(r.about.clone()));
+    }
+    fm.set("from", FmValue::Scalar(r.from.clone()));
+    fm.set("to", FmValue::Scalar(r.to.clone()));
     fm.set("updated", FmValue::Scalar(today()));
     fm.set("read", FmValue::Scalar("false".into()));
-    let mut body = String::new();
-    if let Some(t) = r.task.as_deref().filter(|t| !t.trim().is_empty()) {
-        body.push_str(&format!("**Demande :** {}\n\n", one_line(t)));
-    }
-    body.push_str(r.body.trim());
-    body.push('\n');
+    let body = format!("{}\n", r.body.trim());
     crate::util::write_atomic(&file, join_note(&fm, &body).as_bytes())?;
     Ok(file)
 }
@@ -1473,18 +1479,17 @@ fn reports_at(owner: &Path) -> anyhow::Result<Vec<ReportRef>> {
     };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if !name.ends_with(".md") {
+        let Some(day) = name.strip_suffix(REPORT_SUFFIX) else {
             continue;
-        }
+        };
         let text = std::fs::read_to_string(e.path()).unwrap_or_default();
         let (fm, _) = split_note(&text);
         out.push(ReportRef {
-            title: fm
-                .scalar("title")
-                .unwrap_or_else(|| name.trim_end_matches(".md").to_string()),
-            date: fm.scalar("updated"),
-            game: fm.scalar("game"),
-            session: fm.scalar("session"),
+            title: fm.scalar("title").unwrap_or_else(|| day.to_string()),
+            day: day.to_string(),
+            from: fm.scalar("from"),
+            to: fm.scalar("to"),
+            about: fm.list("about"),
             read: fm.scalar("read").as_deref() == Some("true"),
             file: name,
         });
@@ -1493,7 +1498,7 @@ fn reports_at(owner: &Path) -> anyhow::Result<Vec<ReportRef>> {
     Ok(out)
 }
 
-/// Reports of an employee (`_commun` for agents without one), newest first.
+/// Reports of an employee, newest first.
 pub fn reports(env: &Environment, slug: &str) -> anyhow::Result<Vec<ReportRef>> {
     let d = if slug == COMMON {
         dir(env, COMMON)
@@ -2030,7 +2035,8 @@ pub fn archive_session(
     Ok(Some(file))
 }
 
-fn archive_head(text: &str) -> (Option<String>, Option<String>) {
+/// The session and the game an archive is about.
+pub(crate) fn archive_head(text: &str) -> (Option<String>, Option<String>) {
     let (mut session, mut game) = (None, None);
     for l in text.lines().take(4) {
         if let Some(v) = l.strip_prefix("session: ") {
@@ -2405,8 +2411,8 @@ fn tester_text(env: &Environment, me: &str, games: &[String]) -> String {
         "\n\n## Your role: tester\n\nYou do not write features. You check the work the others say is done: \
          read their mission and VERIFICATION.md, run `code_check`, play it with `studio_test` (write a scenario in \
          the code folder's tests/ when none covers it), look with `studio_views`, and try what a player would do \
-         wrong (twice in a row, with no money, leaving in the middle). Fix nothing yourself beyond a typo: report \
-         each problem in your report with the steps to see it, the file and line, and who should fix it. Say \
+         wrong (twice in a row, with no money, leaving in the middle). Fix nothing yourself beyond a typo: list \
+         each problem in your last answer with the steps to see it, the file and line, and who should fix it. Say \
          plainly when the work is good.\n",
     );
     let mut done: Vec<(String, String, Mission)> = vec![];
@@ -3041,13 +3047,16 @@ mod tests {
         let e = env(d.path());
         let l = lea(&e);
         let r = Report {
-            key: "abcdef12-3456".into(),
+            day: "2026-12-27".into(),
             title: "Boutique".into(),
             game: Some("boat".into()),
-            task: Some("Fais la boutique".into()),
+            about: vec!["Boat: Race, v2".into()],
+            from: "14:05".into(),
+            to: "18:30".into(),
             body: "C'est fait.".into(),
-            ..Report::default()
         };
+        // What older versions left there is no report.
+        std::fs::write(l.dir.join("rapports/2026-12-26-abcdef12.md"), "x").unwrap();
         let f = write_report(&l.dir, &r).unwrap();
         let again = write_report(
             &l.dir,
@@ -3061,6 +3070,9 @@ mod tests {
         let rs = reports(&e, "lea").unwrap();
         assert_eq!(rs.len(), 1);
         assert!(!rs[0].read);
+        assert_eq!(rs[0].day, "2026-12-27");
+        assert_eq!(rs[0].about, ["Boat: Race, v2"]);
+        assert_eq!(rs[0].from.as_deref(), Some("14:05"));
         mark_report_read(&e, "lea", &rs[0].file, true).unwrap();
         assert!(reports(&e, "lea").unwrap()[0].read);
         assert_eq!(get(&e, "lea").unwrap().unread_reports, 0);

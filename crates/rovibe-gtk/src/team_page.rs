@@ -32,6 +32,8 @@ pub struct TeamActions {
     pub open_agent: Rc<dyn Fn(i64)>,
     /// The reserve's shelf: the Assets page.
     pub open_assets: Rc<dyn Fn()>,
+    /// An answer was looked at: the sidebar no longer says that they finished.
+    pub seen: Rc<dyn Fn()>,
 }
 
 /// What the page read last, for the office's clicks.
@@ -305,6 +307,19 @@ fn latest_capture(
 pub const RESOLVE_TIP: &str = tr_noop!(
     "Nothing more to say: their conversation is archived (a mission stays open), their session ends and they go on their coffee break. Writing to them later goes on with it."
 );
+
+/// When a report's day of work was, and on what: « 27 décembre 2026, de 14:05 à 18:30, Boat Race ».
+fn about(r: &team::ReportRef) -> String {
+    let mut s = vec![rovibe_core::seance::day_label(
+        &r.day,
+        rovibe_core::i18n::language(),
+    )];
+    if let (Some(from), Some(to)) = (&r.from, &r.to) {
+        s.push(tr!("from {from} to {to}", from, to));
+    }
+    s.extend(r.about.iter().cloned());
+    s.join(", ")
+}
 
 fn live_session<'a>(agents: &'a [Agent], slug: &str) -> Option<&'a Agent> {
     agents
@@ -706,6 +721,14 @@ impl TeamPage {
                     .unwrap_or_default()
             })
             .collect();
+        // Who finished something the user has not looked at.
+        let finished: Vec<bool> = {
+            let c = self.ctx.borrow();
+            people
+                .iter()
+                .map(|e| rovibe_core::agents::unseen(&c.paths, &agents, &e.profile.slug).is_some())
+                .collect()
+        };
         let interns: Vec<usize> = agents
             .iter()
             .filter(|a| a.employee.is_some() && a.is_active())
@@ -747,7 +770,7 @@ impl TeamPage {
                 .collect()
         };
         let sig = format!(
-            "{game:?}|{talks:?}|{captures:?}|{:?}|{interns:?}|{:?}|{:?}|{:?}|{:?}",
+            "{game:?}|{talks:?}|{captures:?}|{finished:?}|{:?}|{interns:?}|{:?}|{:?}|{:?}|{:?}",
             env.as_ref().map(|e| &e.name),
             people,
             missions,
@@ -792,13 +815,14 @@ impl TeamPage {
                 .zip(&missions)
                 .zip(captures)
                 .zip(talks)
-                .map(|(((e, ms), capture), talk)| {
+                .zip(finished)
+                .map(|((((e, ms), capture), talk), finished)| {
                     let p = &e.profile;
                     let live = live_session(&agents, &p.slug);
                     let doing = match live {
                         Some(a) if a.state == "waiting" => Doing::Waiting,
                         Some(_) => Doing::Working,
-                        None if e.unread_reports > 0 => Doing::Done,
+                        None if finished => Doing::Done,
                         None => Doing::Free,
                     };
                     let mission = live
@@ -1037,9 +1061,7 @@ impl TeamPage {
             let report = gtk::Button::from_icon_name("document-properties-symbolic");
             report.set_valign(gtk::Align::Center);
             report.add_css_class("flat");
-            report.set_tooltip_text(Some(tr!(
-                "Report: what changed, the checks, the screenshots"
-            )));
+            report.set_tooltip_text(Some(tr!("What changed, the checks, the screenshots")));
             {
                 let (me, env, slug, id) = (self.clone(), env.clone(), p.slug.clone(), m.id.clone());
                 let game = m
@@ -1116,10 +1138,6 @@ impl TeamPage {
 
         // The pile of reports.
         for rp in reports.iter().take(REPORTS_SHOWN) {
-            let s: Vec<String> = [rp.date.clone(), rp.game.clone()]
-                .into_iter()
-                .flatten()
-                .collect();
             let title = if rp.read {
                 glib::markup_escape_text(&rp.title).to_string()
             } else {
@@ -1127,7 +1145,7 @@ impl TeamPage {
             };
             let r = adw::ActionRow::builder()
                 .title(tr!("Report: {t}", t = title))
-                .subtitle(glib::markup_escape_text(&s.join(" · ")).as_str())
+                .subtitle(glib::markup_escape_text(&about(rp)).as_str())
                 .activatable(true)
                 .build();
             r.add_prefix(&gtk::Image::from_icon_name(if rp.read {
@@ -1137,8 +1155,7 @@ impl TeamPage {
             }));
             let me = self.clone();
             let (slug, file, env) = (p.slug.clone(), rp.file.clone(), env.clone());
-            let dir = e.dir.clone();
-            r.connect_activated(move |_| me.read_report(&env, &slug, &dir, &file));
+            r.connect_activated(move |_| me.read_report(&env, &slug, &file));
             row.add_row(&r);
         }
 
@@ -1188,7 +1205,7 @@ impl TeamPage {
         row
     }
 
-    /// Who waits for an answer, and the reports not read yet, newest first.
+    /// Who waits for an answer, who finished, and the reports not read yet.
     fn fill_inbox(self: &Rc<Self>) {
         for r in self.inbox_rows.take() {
             self.inbox.remove(&r);
@@ -1218,6 +1235,27 @@ impl TeamPage {
                 r.connect_activated(move |_| (me.act.open_agent)(id));
                 rows.push(r);
             }
+            let done = rovibe_core::agents::unseen(&self.ctx.borrow().paths, &d.agents, &p.slug);
+            if let Some(a) = done {
+                let r = adw::ActionRow::builder()
+                    .title(
+                        glib::markup_escape_text(&tr!(
+                            "{name} has finished",
+                            name = p.name.as_str()
+                        ))
+                        .as_str(),
+                    )
+                    .subtitle(
+                        glib::markup_escape_text(a.last_message.as_deref().unwrap_or_default())
+                            .as_str(),
+                    )
+                    .activatable(true)
+                    .build();
+                r.add_prefix(&gtk::Image::from_icon_name("object-select-symbolic"));
+                let (me, slug) = (self.clone(), p.slug.clone());
+                r.connect_activated(move |_| me.on_hit(Hit::Person(slug.clone())));
+                rows.push(r);
+            }
             for rp in d.reports[i].iter().filter(|r| !r.read).take(3) {
                 let r = adw::ActionRow::builder()
                     .title(
@@ -1228,29 +1266,15 @@ impl TeamPage {
                         ))
                         .as_str(),
                     )
-                    .subtitle(
-                        glib::markup_escape_text(
-                            &[rp.date.clone(), rp.game.clone()]
-                                .into_iter()
-                                .flatten()
-                                .collect::<Vec<_>>()
-                                .join(" · "),
-                        )
-                        .as_str(),
-                    )
+                    .subtitle(glib::markup_escape_text(&about(rp)).as_str())
                     .activatable(true)
                     .build();
                 r.add_prefix(&gtk::Image::from_icon_name("mail-unread-symbolic"));
                 let me = self.clone();
-                let (env, slug, dir, file) = (
-                    d.env.clone(),
-                    p.slug.clone(),
-                    e.dir.clone(),
-                    rp.file.clone(),
-                );
+                let (env, slug, file) = (d.env.clone(), p.slug.clone(), rp.file.clone());
                 r.connect_activated(move |_| {
                     if let Some(env) = &env {
-                        me.read_report(env, &slug, &dir, &file);
+                        me.read_report(env, &slug, &file);
                     }
                 });
                 rows.push(r);
@@ -1330,6 +1354,13 @@ impl TeamPage {
                             let (me, slug, name) =
                                 (self.clone(), e.profile.slug.clone(), e.profile.name.clone());
                             Rc::new(move || me.resolve(&slug, &name))
+                        },
+                        seen: {
+                            let me = self.clone();
+                            Rc::new(move || {
+                                (me.act.seen)();
+                                me.reload(false);
+                            })
                         },
                     },
                 );
@@ -1764,10 +1795,6 @@ impl TeamPage {
             .iter()
             .take(40)
             .map(|rp| {
-                let s: Vec<String> = [rp.date.clone(), rp.game.clone()]
-                    .into_iter()
-                    .flatten()
-                    .collect();
                 let title = if rp.read {
                     glib::markup_escape_text(&rp.title).to_string()
                 } else {
@@ -1775,7 +1802,7 @@ impl TeamPage {
                 };
                 let r = adw::ActionRow::builder()
                     .title(title)
-                    .subtitle(glib::markup_escape_text(&s.join(" · ")).as_str())
+                    .subtitle(glib::markup_escape_text(&about(rp)).as_str())
                     .activatable(true)
                     .build();
                 r.add_prefix(&gtk::Image::from_icon_name(if rp.read {
@@ -1784,29 +1811,102 @@ impl TeamPage {
                     "mail-unread-symbolic"
                 }));
                 let me = self.clone();
-                let (slug, file, env, dir) = (
-                    e.profile.slug.clone(),
-                    rp.file.clone(),
-                    env.clone(),
-                    e.dir.clone(),
-                );
+                let (slug, file, env) = (e.profile.slug.clone(), rp.file.clone(), env.clone());
                 let holder = holder.clone();
                 r.connect_activated(move |_| {
                     if let Some(d) = holder.borrow().as_ref() {
                         d.close();
                     }
-                    me.read_report(&env, &slug, &dir, &file);
+                    me.read_report(&env, &slug, &file);
                 });
                 r.upcast()
             })
             .collect();
+        // Only Claude Code's conversations can be read back.
+        let write = (e.profile.cli == "claude").then(|| {
+            let b = gtk::Button::with_label(tr!("Write the report now"));
+            b.add_css_class("pill");
+            b.set_halign(gtk::Align::Center);
+            b.set_tooltip_text(Some(tr!(
+                "A small model puts in order what you did together since the last report"
+            )));
+            let (me, env, e, holder) = (self.clone(), env.clone(), e.clone(), holder.clone());
+            b.connect_clicked(move |b| {
+                b.set_sensitive(false);
+                b.set_label(tr!("Writing the report…"));
+                me.write_report(&env, &e, &holder, b);
+            });
+            b
+        });
         let d = self.list_dialog(
             &tr!("{name}'s reports", name = e.profile.name.as_str()),
             rows,
-            tr!("No report yet: one comes at the end of each session."),
-            None,
+            tr!(
+                "No report yet. One is written after each day of work, when they have been quiet for a while."
+            ),
+            write.map(|b| b.upcast()),
         );
         *holder.borrow_mut() = Some(d);
+    }
+
+    /// Has the report of the day written now, then opens it.
+    fn write_report(
+        self: &Rc<Self>,
+        env: &Environment,
+        e: &Employee,
+        pile: &Rc<RefCell<Option<adw::Dialog>>>,
+        button: &gtk::Button,
+    ) {
+        let args = vec![
+            "team".into(),
+            "pause-cafe".into(),
+            e.profile.slug.clone(),
+            "--report".into(),
+            "--env".into(),
+            env.name.clone(),
+        ];
+        let (me, env, e) = (self.clone(), env.clone(), e.clone());
+        let (pile, button) = (pile.clone(), button.downgrade());
+        run_rovibe(args, move |r| {
+            if let Some(b) = button.upgrade() {
+                b.set_label(tr!("Write the report now"));
+                b.set_sensitive(true);
+            }
+            let v = match r {
+                Ok(v) => v,
+                Err(err) => return (me.act.toast)(&err),
+            };
+            let file = v[0]["reports"]
+                .as_array()
+                .and_then(|l| l.last())
+                .and_then(|f| f.as_str())
+                .and_then(|f| std::path::Path::new(f).file_name())
+                .map(|f| f.to_string_lossy().into_owned());
+            let Some(file) = file else {
+                return (me.act.toast)(tr!("Nothing new since the last report."));
+            };
+            me.reload(false);
+            // The pile was closed meanwhile: the report waits on it, unread.
+            let open = pile.borrow().clone().filter(|d| d.is_mapped());
+            if let Some(d) = open {
+                d.close();
+                me.read_report(&env, &e.profile.slug, &file);
+            }
+        });
+    }
+
+    /// An employee's newest report, or their pile with a `/` at the end (for screenshots: ROVIBE_REPORT).
+    pub fn show_report(self: &Rc<Self>, slug: &str) {
+        if let Some(slug) = slug.strip_suffix('/') {
+            return self.on_hit(Hit::Reports(slug.to_string()));
+        }
+        let d = self.data.borrow();
+        let Some(i) = d.index(slug) else { return };
+        let (Some(env), Some(r)) = (d.env.clone(), d.reports[i].first().cloned()) else {
+            return;
+        };
+        drop(d);
+        self.read_report(&env, slug, &r.file);
     }
 
     /// The chat window of an employee, as a click on them opens it (for screenshots: ROVIBE_CHAT).
@@ -1967,9 +2067,7 @@ impl TeamPage {
         let report = gtk::Button::from_icon_name("document-properties-symbolic");
         report.set_valign(gtk::Align::Center);
         report.add_css_class("flat");
-        report.set_tooltip_text(Some(tr!(
-            "Report: what changed, the checks, the screenshots"
-        )));
+        report.set_tooltip_text(Some(tr!("What changed, the checks, the screenshots")));
         {
             let (me, env, slug, id, close) = (
                 self.clone(),
@@ -2593,27 +2691,24 @@ impl TeamPage {
         (self.act.start)(req, Rc::new(move |_| me.reload(true)));
     }
 
-    fn read_report(
-        self: &Rc<Self>,
-        env: &Environment,
-        slug: &str,
-        dir: &std::path::Path,
-        file: &str,
-    ) {
-        let text = match std::fs::read_to_string(dir.join("rapports").join(file)) {
-            Ok(t) => t,
-            Err(e) => return (self.act.toast)(&e.to_string()),
+    /// A report, as a document.
+    fn read_report(self: &Rc<Self>, env: &Environment, slug: &str, file: &str) {
+        let found = team::reports(env, slug)
+            .ok()
+            .and_then(|l| l.into_iter().find(|r| r.file == file));
+        let (r, body) = match (found, team::read_report(env, slug, file)) {
+            (Some(r), Ok(t)) => (r, t),
+            (_, Err(e)) => return (self.act.toast)(&format!("{e:#}")),
+            (None, _) => return,
         };
-        let body = rovibe_core::memory::split_note(&text).1;
-        let label = gtk::Label::new(None);
-        label.set_markup(&crate::memory_page::md_to_pango(body.trim()));
-        label.set_wrap(true);
-        label.set_xalign(0.0);
-        label.set_selectable(true);
+        let name = team::get(env, slug)
+            .map(|e| e.profile.name)
+            .unwrap_or_else(|_| slug.to_string());
+        let day = rovibe_core::seance::day_label(&r.day, rovibe_core::i18n::language());
         let dialog = adw::Dialog::builder()
             .title(tr!("Report"))
-            .content_width(640)
-            .content_height(560)
+            .content_width(840)
+            .content_height(1000)
             .build();
         let view = adw::ToolbarView::new();
         let header = adw::HeaderBar::new();
@@ -2623,21 +2718,21 @@ impl TeamPage {
             body.trim(),
             Rc::new(move |m: &str| toast(m)),
         ));
+        header.pack_start(&crate::markdown::copy_button(&format!(
+            "# {}\n\n{}",
+            r.title,
+            body.trim()
+        )));
         dialog.connect_closed(|_| crate::speak::stop());
         view.add_top_bar(&header);
-        let clamp = adw::Clamp::builder()
-            .child(&label)
-            .margin_top(12)
-            .margin_bottom(18)
-            .margin_start(18)
-            .margin_end(18)
-            .build();
-        view.set_content(Some(
-            &gtk::ScrolledWindow::builder()
-                .hscrollbar_policy(gtk::PolicyType::Never)
-                .child(&clamp)
-                .build(),
-        ));
+        view.set_content(Some(&crate::document::view(
+            &crate::document::Head {
+                title: &r.title,
+                about: &format!("{name}, {}", about(&r)),
+                foot: &format!("{name}, {day}"),
+            },
+            body.trim(),
+        )));
         dialog.set_child(Some(&view));
         dialog.present(Some(&self.root));
         if let Err(e) = team::mark_report_read(env, slug, file, true) {

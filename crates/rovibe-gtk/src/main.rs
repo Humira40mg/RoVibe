@@ -17,6 +17,7 @@ mod dialogs;
 mod dictate;
 mod discord;
 mod docs_group;
+mod document;
 mod game_edit;
 mod gdd_window;
 mod health_page;

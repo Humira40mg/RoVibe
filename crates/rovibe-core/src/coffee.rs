@@ -7,6 +7,8 @@
 //! - records facts about the games in the game memory (memory_write, `replaces` for a changed fact);
 //! - keeps their own index (MEMORY.md) short, details in notes/.
 //!
+//! The break also writes the report of the employee's day for the user (seance.rs), first and apart.
+//!
 //! Once a week it also condenses the playbook below `[memory] carnet_max` and merges duplicate notes.
 //! It is due after `coffee_after_sessions` new sessions and `coffee_min_hours` since the last one; the
 //! end of an employee's session starts it when due, `rovibe team pause-cafe` at any time. It may only
@@ -18,6 +20,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -41,6 +44,11 @@ pub struct State {
     /// Unix time of the last break that ended well, and of the last weekly tidy.
     pub last_run: i64,
     pub last_tidy: i64,
+    /// Of the last report of a day of work (seance.rs), and of the last try that failed.
+    #[serde(default)]
+    pub last_report: i64,
+    #[serde(default)]
+    pub report_failed: i64,
 }
 
 pub fn state(dir: &Path) -> State {
@@ -142,7 +150,7 @@ pub fn prompt(
     }
     s.push_str(&format!(
         "\nWrite rules, notes and your summary in {lang}. End with a summary of at most 5 lines: what {name} \
-         learned and what you changed. It goes to {name}'s report pile, for the user.",
+         learned and what you changed. It goes to the memory's history.",
         lang = language_name(&cfg.ui.language)
     ));
     s
@@ -245,14 +253,25 @@ pub fn plan(
     })
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct Outcome {
     pub employee: String,
     pub sessions: usize,
     pub tidy: bool,
     pub summary: String,
-    /// The report it left in the pile.
-    pub report: PathBuf,
+    /// The reports of days of work it wrote (seance.rs).
+    pub reports: Vec<PathBuf>,
+}
+
+/// What a break does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum What {
+    /// The report of the day and the memory, now.
+    Everything,
+    /// Only the report of the day, now.
+    Report,
+    /// What is due.
+    Due,
 }
 
 struct Lock(PathBuf);
@@ -284,43 +303,105 @@ pub fn running(dir: &Path) -> bool {
 }
 
 /// Runs a break for `slug` now (and waits for it).
+#[allow(clippy::too_many_arguments)]
 pub fn run(
+    conn: &Connection,
     cfg: &Config,
     paths: &Paths,
     env: &Environment,
     slug: &str,
     rovibe: &Path,
+    what: What,
 ) -> anyhow::Result<Outcome> {
     let e = team::current(env, slug)?;
     let _lock = lock(&e.dir)?;
-    let at = now();
-    let p = plan(cfg, paths, env, &e, rovibe, at)?;
-    let mut c = Command::new(&p.program);
-    c.args(&p.args).current_dir(&p.cwd);
-    // RoVibe's identity never travels in the process environment (agents.rs, Launch::command).
-    for (k, _) in std::env::vars_os() {
-        if k.to_string_lossy().starts_with("ROVIBE_") {
-            c.env_remove(&k);
+    let mut out = Outcome {
+        employee: slug.to_string(),
+        ..Outcome::default()
+    };
+    let report = match what {
+        What::Everything => cfg.memory.reports,
+        What::Report => true,
+        What::Due => crate::seance::due(conn, cfg, &e, now()),
+    };
+    // The report first: it is short, and the user may be waiting for it. Without it (no network…), the
+    // memory's part still has its chance.
+    let mut failed = None;
+    if report {
+        match write_reports(conn, cfg, paths, env, &e) {
+            Ok(files) => out.reports = files,
+            Err(err) if what == What::Report => return Err(err),
+            Err(err) => failed = Some(err),
         }
     }
-    let (ok, out) = crate::agents::run_with_timeout(c, LIMIT)?;
-    if !ok {
-        bail!("the coffee break failed: {}", out.trim());
+    let memory = match what {
+        What::Everything => true,
+        What::Report => false,
+        What::Due => due(cfg, env, &e, now()),
+    };
+    if memory {
+        keep_memory(cfg, paths, env, &e, rovibe, &mut out)?;
     }
-    let summary = out.trim().to_string();
-    let report = team::write_report(
-        &e.dir,
-        &team::Report {
-            key: format!("pause-cafe-{}", crate::memory::today()),
-            title: if p.tidy {
-                "Coffee break and weekly tidy".into()
-            } else {
-                "Coffee break".into()
-            },
-            body: summary.clone(),
-            ..team::Report::default()
+    match failed {
+        Some(err) => Err(err),
+        None => Ok(out),
+    }
+}
+
+fn write_reports(
+    conn: &Connection,
+    cfg: &Config,
+    paths: &Paths,
+    env: &Environment,
+    e: &Employee,
+) -> anyhow::Result<Vec<PathBuf>> {
+    let at = now();
+    let before = state(&e.dir);
+    let r = crate::seance::write(conn, cfg, paths, env, e, before.last_report, at);
+    let s = match &r {
+        Ok(_) => State {
+            last_report: at,
+            report_failed: 0,
+            ..before
         },
-    )?;
+        Err(_) => State {
+            report_failed: at,
+            ..before
+        },
+    };
+    save_state(&e.dir, &s)?;
+    let files = r?;
+    if !files.is_empty() {
+        crate::vaultgit::commit_if(
+            cfg.memory.git,
+            &crate::memory::vault(env),
+            &format!("Report of {}'s day", e.profile.name),
+        );
+    }
+    Ok(files)
+}
+
+/// The memory's part of a break.
+fn keep_memory(
+    cfg: &Config,
+    paths: &Paths,
+    env: &Environment,
+    e: &Employee,
+    rovibe: &Path,
+    out: &mut Outcome,
+) -> anyhow::Result<()> {
+    let at = now();
+    let p = plan(cfg, paths, env, e, rovibe, at)?;
+    let mut c = Command::new(&p.program);
+    c.args(&p.args).current_dir(&p.cwd);
+    crate::agents::forget_identity(&mut c);
+    let (ok, text) = crate::agents::run_with_timeout(c, LIMIT)?;
+    if !ok {
+        bail!("the coffee break failed: {}", text.trim());
+    }
+    out.sessions = p.sessions.len();
+    out.tidy = p.tidy;
+    out.summary = text.trim().to_string();
     let mut s = state(&e.dir);
     s.last_run = at;
     if p.tidy {
@@ -330,22 +411,17 @@ pub fn run(
     crate::vaultgit::commit_if(
         cfg.memory.git,
         &crate::memory::vault(env),
-        &format!("Coffee break of {}", e.profile.name),
+        &format!("Coffee break of {}\n\n{}", e.profile.name, out.summary),
     );
-    Ok(Outcome {
-        employee: slug.to_string(),
-        sessions: p.sessions.len(),
-        tidy: p.tidy,
-        summary,
-        report,
-    })
+    Ok(())
 }
 
-/// Starts `rovibe team pause-cafe <slug>` detached (the end of a session must not wait for it).
-pub fn spawn(rovibe: &Path, slug: &str) -> anyhow::Result<()> {
+/// Starts `rovibe team pause-cafe <slug> <args>` detached (the end of a session must not wait for it).
+pub fn spawn(rovibe: &Path, slug: &str, args: &[&str]) -> anyhow::Result<()> {
     use std::os::unix::process::CommandExt;
     let mut c = Command::new(rovibe);
     c.args(["team", "pause-cafe", slug, "--quiet"])
+        .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -422,6 +498,7 @@ mod tests {
             &State {
                 last_run: now() + 5,
                 last_tidy: now(),
+                ..State::default()
             },
         )
         .unwrap();

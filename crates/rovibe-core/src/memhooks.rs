@@ -2,12 +2,12 @@
 //! the agent remembering to write things down:
 //!
 //! - `UserPromptSubmit`: the notes that match the message come with it (memory::recall);
-//! - `Stop`: the agent's last answer becomes its session report (the pile on the desk), and the
-//!   session goes into the word-for-word archive (at most every few minutes);
+//! - `Stop`: the session goes into the word-for-word archive (at most every few minutes);
 //! - `PreCompact`: the session is archived before Claude shortens it, the summary is told what to
 //!   keep, and a session on a mission leaves its handover note (RELAIS.md, read again with the
 //!   briefing once the conversation is shortened);
-//! - `SessionEnd`: last archive and handover note, and an employee's coffee break starts when it is due.
+//! - `SessionEnd`: last archive and handover note, and an employee's coffee break starts when it or the
+//!   report of their day (seance.rs) is due.
 //!
 //! A failure here never stops the agent: errors are printed to stderr (Claude Code logs them).
 
@@ -130,42 +130,6 @@ pub fn hand_over(
     relay(cfg, env, a, &input, why);
 }
 
-/// The report of the session: the task and the agent's last answer.
-fn report(env: &Environment, a: &Agent, input: &Value) {
-    let Some(text) = input["last_assistant_message"]
-        .as_str()
-        .filter(|t| !t.trim().is_empty())
-    else {
-        return;
-    };
-    let Some(sid) = input["session_id"].as_str().or(a.session_id.as_deref()) else {
-        return;
-    };
-    let owner = match employee(env, a) {
-        Some(e) => team::dir(env, e),
-        None => match team::ensure_common(env) {
-            Ok(d) => d,
-            Err(_) => return,
-        },
-    };
-    let title = a
-        .task
-        .as_deref()
-        .and_then(crate::agents::summary)
-        .unwrap_or_else(|| format!("Session of {}", a.name));
-    let r = team::Report {
-        key: sid.to_string(),
-        title: title.chars().take(90).collect(),
-        game: a.game.clone(),
-        agent: Some(a.name.clone()),
-        task: a.task.clone(),
-        body: text.to_string(),
-    };
-    if let Err(e) = team::write_report(&owner, &r) {
-        eprintln!("rovibe: report not written: {e:#}");
-    }
-}
-
 /// Handles one hook event for the memory. Returns what the hook prints, if anything.
 pub fn on_hook(
     conn: &rusqlite::Connection,
@@ -216,10 +180,6 @@ pub fn on_hook(
             Some(COMPACT_KEEP.to_string())
         }
         "Stop" => {
-            // An answer to a colleague goes to them, not on the user's pile (nor over a mission's report).
-            if !crate::teamtalk::colleague_turn(conn, a.id) {
-                report(env, a, input);
-            }
             archive(conn, cfg, env, a, input, ARCHIVE_EVERY_S);
             crate::semantic::spawn_if_due(cfg, env, rovibe);
             None
@@ -230,8 +190,10 @@ pub fn on_hook(
             crate::semantic::spawn_if_due(cfg, env, rovibe);
             if let Some(slug) = employee(env, a) {
                 if let Ok(e) = team::current(env, slug) {
-                    if crate::coffee::due(cfg, env, &e, now()) {
-                        if let Err(err) = crate::coffee::spawn(rovibe, slug) {
+                    if crate::coffee::due(cfg, env, &e, now())
+                        || crate::seance::due(conn, cfg, &e, now())
+                    {
+                        if let Err(err) = crate::coffee::spawn(rovibe, slug, &["--due"]) {
                             eprintln!("rovibe: {err:#}");
                         }
                     }
@@ -249,9 +211,10 @@ mod tests {
     use crate::memory::{self, WriteNote};
 
     #[test]
-    fn recall_report_and_archive() {
+    fn recall_and_archive() {
         let (conn, mut cfg, d) = memory::tests::setup();
         cfg.memory.coffee = false;
+        cfg.memory.reports = false;
         cfg.memory.semantic = false;
         let env = cfg.environments[0].clone();
         team::hire(
@@ -346,9 +309,8 @@ mod tests {
         std::fs::write(&t, r#"{"type":"user","message":{"content":"Ajoute des skins dorés"},"timestamp":"2026-12-16T10:00:00Z"}"#).unwrap();
         let stop = json!({"hook_event_name": "Stop", "session_id": "abc-123", "transcript_path": t, "last_assistant_message": "Fait : 3 skins dorés."});
         assert!(on_hook(&conn, &cfg, &a, &stop, rv).is_none());
-        let rs = team::reports(&env, "lea").unwrap();
-        assert_eq!(rs.len(), 1);
-        assert_eq!(rs[0].title, "Ajoute des skins à la boutique");
+        // The answer is in the chat: no copy of it on the desk.
+        assert!(team::reports(&env, "lea").unwrap().is_empty());
         assert_eq!(team::archives_since(&env, "lea", 0).len(), 1);
         let keep = on_hook(&conn, &cfg, &a, &json!({"hook_event_name": "PreCompact", "session_id": "abc-123", "transcript_path": t}), rv).unwrap();
         assert!(keep.contains("correction"));
@@ -367,7 +329,7 @@ mod tests {
             &json!({"hook_event_name": "Stop", "session_id": "zz-9", "transcript_path": t, "last_assistant_message": "ok"}),
             rv,
         );
-        assert_eq!(team::reports(&env, team::COMMON).unwrap().len(), 1);
+        assert_eq!(team::archives_since(&env, team::COMMON, 0).len(), 1);
         on_hook(
             &conn,
             &cfg,

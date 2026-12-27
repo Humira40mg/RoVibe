@@ -42,83 +42,6 @@ fn esc(s: &str) -> String {
     glib::markup_escape_text(s).to_string()
 }
 
-/// Inline Markdown: `code`, **bold**, [[target|label]] links.
-fn inline_md(s: &str) -> String {
-    let mut out = String::new();
-    let mut rest = s;
-    while let Some(c) = rest.chars().next() {
-        if let Some(r) = rest.strip_prefix('`') {
-            if let Some(j) = r.find('`') {
-                out.push_str(&format!("<tt>{}</tt>", esc(&r[..j])));
-                rest = &r[j + 1..];
-                continue;
-            }
-        }
-        if let Some(r) = rest.strip_prefix("**") {
-            if let Some(j) = r.find("**") {
-                out.push_str(&format!("<b>{}</b>", inline_md(&r[..j])));
-                rest = &r[j + 2..];
-                continue;
-            }
-        }
-        if let Some(r) = rest.strip_prefix("[[") {
-            if let Some(j) = r.find("]]") {
-                let inner = &r[..j];
-                let (target, label) = match inner.split_once('|') {
-                    Some((t, l)) => (t, l),
-                    None => (inner, inner.rsplit('/').next().unwrap_or(inner)),
-                };
-                let target = target.split('#').next().unwrap_or(target).trim();
-                out.push_str(&tr!(
-                    "<a href=\"note:{v1}\">{v2}</a>",
-                    v1 = esc(target),
-                    v2 = esc(label.trim())
-                ));
-                rest = &r[j + 2..];
-                continue;
-            }
-        }
-        out.push_str(&esc(&c.to_string()));
-        rest = &rest[c.len_utf8()..];
-    }
-    out
-}
-
-/// A Markdown subset to Pango markup: headings, lists, code blocks, inline code, bold, wikilinks.
-pub(crate) fn md_to_pango(md: &str) -> String {
-    let mut lines = vec![];
-    let mut code = false;
-    for l in md.lines() {
-        let t = l.trim_start();
-        if t.starts_with("```") {
-            code = !code;
-            continue;
-        }
-        if code {
-            lines.push(format!("<tt>{}</tt>", esc(l)));
-            continue;
-        }
-        let level = t.chars().take_while(|c| *c == '#').count();
-        if (1..=6).contains(&level) && t[level..].starts_with(' ') {
-            let size = match level {
-                1 => "x-large",
-                2 => "large",
-                _ => "medium",
-            };
-            lines.push(format!(
-                "<span weight=\"bold\" size=\"{size}\">{}</span>",
-                inline_md(t[level..].trim())
-            ));
-        } else if let Some(item) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
-            let indent = "  ".repeat((l.len() - t.len()) / 2 + 1);
-            lines.push(format!("{indent}• {}", inline_md(item)));
-        } else {
-            lines.push(inline_md(l));
-        }
-    }
-    lines.join("\n")
-}
-
 /// Kinds of notes in the order the legend shows them; the team's kinds share one entry.
 const LEGEND: [&str; 7] = [
     "system",
@@ -1658,19 +1581,6 @@ impl MemoryPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn markdown_to_markup() {
-        let m = md_to_pango(
-            "### `src/a.luau`\n**Requires:** [[g/modules/Data|Data]], [[Economy]] & <x>\n- one\n```\nlocal a = b < c\n```",
-        );
-        assert_eq!(
-            m,
-            "<span weight=\"bold\" size=\"medium\"><tt>src/a.luau</tt></span>\n\
-             <b>Requires:</b> <a href=\"note:g/modules/Data\">Data</a>, <a href=\"note:Economy\">Economy</a> &amp; &lt;x&gt;\n\
-             \x20\x20• one\n<tt>local a = b &lt; c</tt>"
-        );
-    }
 
     #[test]
     fn wikilinks_become_links() {

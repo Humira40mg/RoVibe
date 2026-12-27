@@ -589,8 +589,22 @@ fn hook(agent: Option<i64>) -> anyhow::Result<()> {
         // A refused call is no use of Studio: it must not keep a released lock alive.
         return Ok(());
     }
-    let effect = agents::apply_hook(&ctx.db, &v, agent, now())?;
     let event = v["hook_event_name"].as_str().unwrap_or_default();
+    // The office shows who finished until the user looks at the answer (one to a colleague is not theirs).
+    // Before the state changes: the window reads both together.
+    if let ("Stop" | "UserPromptSubmit", Ok(Some(a))) =
+        (event, agents::hook_agent(&ctx.db, &v, agent))
+    {
+        let prompt = v["prompt"].as_str().unwrap_or_default();
+        if event == "Stop" {
+            if !teamtalk::colleague_turn(&ctx.db, a.id) {
+                agents::mark_seen(&ctx.paths, a.id, false);
+            }
+        } else if teamtalk::parse(prompt).is_empty() {
+            agents::mark_seen(&ctx.paths, a.id, true);
+        }
+    }
+    let effect = agents::apply_hook(&ctx.db, &v, agent, now())?;
     // Who started this turn, the user or a colleague (teamtalk.rs), before anything looks at it.
     if event == "UserPromptSubmit" {
         if let Ok(Some(a)) = agents::hook_agent(&ctx.db, &v, agent) {
@@ -608,7 +622,7 @@ fn hook(agent: Option<i64>) -> anyhow::Result<()> {
             let _ = rovibe_core::library::record_read(&places, skill, &who);
         }
     }
-    // The memory's part (memhooks.rs): notes for the message, reports, archives, coffee breaks.
+    // The memory's part (memhooks.rs): notes for the message, archives, coffee breaks.
     let who = match &effect {
         Some(e) => Some(e.agent.clone()),
         None => agents::hook_agent(&ctx.db, &v, agent).ok().flatten(),

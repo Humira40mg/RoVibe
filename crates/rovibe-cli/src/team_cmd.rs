@@ -4,7 +4,7 @@ use clap::Subcommand;
 use rovibe_core::config::Environment;
 use rovibe_core::team::{self, Hire, NewMission, ProfileUpdate};
 use rovibe_core::util::display_path;
-use rovibe_core::{Ctx, coffee, journal, memory, teamtalk};
+use rovibe_core::{Ctx, coffee, journal, memory, seance, teamtalk};
 use serde_json::json;
 
 use crate::print_json;
@@ -169,8 +169,7 @@ pub enum TeamCmd {
         #[arg(long)]
         env: Option<String>,
     },
-    /// Session reports, newest first (`_commun`: agents without an employee). With a file, print it and
-    /// mark it read.
+    /// Reports of their days of work, newest first. With a file, print it and mark it read.
     Reports {
         employee: String,
         file: Option<String>,
@@ -223,13 +222,16 @@ pub enum TeamCmd {
         #[arg(long)]
         env: Option<String>,
     },
-    /// Coffee break: a small model reads the employee's latest sessions and updates their playbook and
-    /// the game memory. Without an employee: everyone (with --due, only those it is due for).
+    /// Coffee break: a small model reads the employee's latest sessions, writes the report of the day and
+    /// updates their playbook and the game memory. Without an employee: everyone.
     PauseCafe {
         employee: Option<String>,
-        /// Only when due ([memory] coffee_after_sessions, coffee_min_hours).
+        /// Only what is due ([memory] report_after_min, coffee_after_sessions, coffee_min_hours).
         #[arg(long)]
         due: bool,
+        /// Only the report of the day.
+        #[arg(long, conflicts_with = "due")]
+        report: bool,
         /// Show the command and the instructions, run nothing.
         #[arg(long)]
         dry_run: bool,
@@ -1044,6 +1046,7 @@ pub fn team_cmd(c: TeamCmd, json: bool) -> anyhow::Result<()> {
         TeamCmd::PauseCafe {
             employee,
             due,
+            report,
             dry_run,
             quiet,
             env,
@@ -1056,7 +1059,10 @@ pub fn team_cmd(c: TeamCmd, json: bool) -> anyhow::Result<()> {
             let now = rovibe_core::util::now();
             let mut done = vec![];
             for emp in who {
-                if due && !coffee::due(&ctx.config, &e, &emp, now) {
+                if due
+                    && !coffee::due(&ctx.config, &e, &emp, now)
+                    && !seance::due(&ctx.db, &ctx.config, &emp, now)
+                {
                     continue;
                 }
                 if dry_run {
@@ -1076,14 +1082,32 @@ pub fn team_cmd(c: TeamCmd, json: bool) -> anyhow::Result<()> {
                     continue;
                 }
                 match coffee::run(
+                    &ctx.db,
                     &ctx.config,
                     &ctx.paths,
                     &e,
                     &emp.profile.slug,
                     &rovibe_exe(),
+                    match (due, report) {
+                        (true, _) => coffee::What::Due,
+                        (_, true) => coffee::What::Report,
+                        _ => coffee::What::Everything,
+                    },
                 ) {
                     Ok(o) => {
-                        if !quiet && !json {
+                        for f in &o.reports {
+                            journal::log(
+                                &ctx.db,
+                                &format!("agent:{}", emp.profile.slug),
+                                None,
+                                "team.report",
+                                &json!({ "employee": emp.profile.slug, "file": f }),
+                            )?;
+                            if !quiet && !json {
+                                println!("{}: {}", emp.profile.name, display_path(f));
+                            }
+                        }
+                        if !quiet && !json && !o.summary.is_empty() {
                             println!("{}: {}\n", emp.profile.name, o.summary);
                         }
                         done.push(json!(o));
