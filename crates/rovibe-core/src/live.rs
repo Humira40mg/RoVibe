@@ -1021,7 +1021,7 @@ fn retention(
     Ok(Retention {
         cohort,
         returned,
-        rate: (cohort > 0).then(|| returned as f64 / cohort as f64),
+        rate: (cohort > 0).then_some(returned as f64 / cohort as f64),
     })
 }
 
@@ -1044,11 +1044,11 @@ pub struct Window {
 
 impl Window {
     pub fn playtime_per_player_s(&self) -> Option<f64> {
-        (self.players > 0).then(|| self.playtime_s / self.players as f64)
+        (self.players > 0).then_some(self.playtime_s / self.players as f64)
     }
 
     pub fn bounce(&self) -> Option<f64> {
-        (self.bounce_base > 0).then(|| self.bounced as f64 / self.bounce_base as f64)
+        (self.bounce_base > 0).then_some(self.bounced as f64 / self.bounce_base as f64)
     }
 }
 
@@ -1213,7 +1213,7 @@ pub struct Period {
 impl Period {
     /// Time played per player and day (Roblox's « playtime per user »).
     pub fn playtime_per_player_day_s(&self) -> Option<f64> {
-        (self.player_days > 0).then(|| self.total.playtime_s / self.player_days as f64)
+        (self.player_days > 0).then_some(self.total.playtime_s / self.player_days as f64)
     }
 
     /// The period as a [`Snapshot`] of its per-player numbers, for [`grades`].
@@ -1243,7 +1243,7 @@ fn add(a: &Retention, b: &Retention) -> Retention {
     Retention {
         cohort,
         returned,
-        rate: (cohort > 0).then(|| returned as f64 / cohort as f64),
+        rate: (cohort > 0).then_some(returned as f64 / cohort as f64),
     }
 }
 
@@ -2130,7 +2130,7 @@ mod tests {
         let ret = |returned, cohort| Retention {
             cohort,
             returned,
-            rate: (cohort > 0).then(|| returned as f64 / cohort as f64),
+            rate: (cohort > 0).then_some(returned as f64 / cohort as f64),
         };
         let s = Snapshot {
             sessions_today: 40,
