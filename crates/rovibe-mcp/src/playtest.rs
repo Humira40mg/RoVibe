@@ -22,6 +22,7 @@ use rovibe_core::checks;
 use rovibe_core::games::{self, Game};
 use rovibe_core::locks::{self, Resource};
 use rovibe_core::procs::ProcId;
+use rovibe_core::robloxts;
 use rovibe_core::util::{now, stamp};
 use rovibe_core::{Ctx, journal};
 use serde::{Deserialize, Serialize};
@@ -606,6 +607,17 @@ pub async fn studio_test(
     let scenario = scenario_code(&s, &a)?;
     let seconds = a.seconds.unwrap_or(10).clamp(1, 120);
     let call_timeout = Duration::from_secs(seconds + 90);
+    if let Some(r) = s.root.clone().filter(|r| robloxts::is_project(r)) {
+        // What Studio gets is `out/`: a test on an older build would prove nothing.
+        let errors = tokio::task::spawn_blocking(move || robloxts::compile(&r)).await??;
+        if !errors.is_empty() {
+            bail!(
+                "no play test: the TypeScript does not compile ({} error(s)):{}",
+                errors.len(),
+                checks::findings_text(&errors, 15)
+            );
+        }
+    }
     let items = match &s.root {
         Some(r) => project_scripts(ctx, r).unwrap_or_default(),
         None => vec![],

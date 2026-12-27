@@ -56,7 +56,7 @@ A game whose code is a Rojo project (`<code>/default.project.json`, as `rovibe g
 scripts in `code/src/` and a world file without them: Rojo puts them back while you work in Studio. So the world
 file alone is never sent. Every upload, saved or published, first assembles the place:
 
-1. `rojo build` of the code project (`[studio] rojo`, default `rojo` on the PATH; for roblox-ts, compile first);
+1. `rojo build` of the code project (`[studio] rojo`, default `rojo` on the PATH; for roblox-ts, RoVibe compiles first with the project's `rbxtsc`);
 2. merged onto the world file the way `rojo serve` syncs: an instance of the code replaces the one at the same
    place (same name; any script class for a script), everything Rojo does not know stays as it is in the world;
 3. checked: a place **without any script is refused**, with nothing sent (this check also applies to `--file`).

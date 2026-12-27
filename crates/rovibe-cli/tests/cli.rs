@@ -339,3 +339,40 @@ fn import_a_studio_place_as_a_luau_game() {
     assert_eq!(r["game"]["language"], "roblox-ts");
     assert!(code.join(".claude/skills/roblox-ts/SKILL.md").exists());
 }
+
+/// A game made from nothing is in TypeScript unless the user picks Luau; one that comes with files keeps
+/// the language of its code.
+#[test]
+fn new_games_start_in_typescript() {
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let h = home.path();
+    json(h, &["env", "add", "roblox", root.path().to_str().unwrap()]);
+
+    json(h, &["game", "add", "Boat Race"]);
+    let shown = json(h, &["game", "show", "boat-race"]);
+    assert_eq!(shown["game"]["language"], "roblox-ts", "{shown}");
+    let code = root.path().join("Boat Race/code");
+    assert!(code.join("src/server/main.server.ts").is_file());
+    let md = std::fs::read_to_string(code.join("CLAUDE.md")).unwrap();
+    assert!(md.contains("written in TypeScript"));
+
+    json(h, &["game", "add", "Obby", "--language", "luau"]);
+    let shown = json(h, &["game", "show", "obby"]);
+    assert_eq!(shown["game"]["language"], "luau");
+    assert!(!root.path().join("Obby/code/package.json").exists());
+
+    let old = root.path().join("Old Game");
+    std::fs::create_dir_all(old.join("code/src")).unwrap();
+    std::fs::write(old.join("code/src/Main.server.luau"), "print(1)\n").unwrap();
+    json(
+        h,
+        &["game", "add", "Old Game", "--folder", old.to_str().unwrap()],
+    );
+    let shown = json(h, &["game", "show", "old-game"]);
+    assert!(shown["game"]["language"].is_null(), "{shown}");
+    assert!(!old.join("code/package.json").exists());
+
+    let (ok, _, _) = rovibe(h, &["game", "add", "X", "--language", "kotlin"]);
+    assert!(!ok);
+}

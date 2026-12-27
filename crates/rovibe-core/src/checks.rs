@@ -291,6 +291,7 @@ pub fn install_hint(tool: &str) -> &'static str {
         "luauperf" => "luauperf: `cargo install luauperf`",
         "lune" => "lune: `rokit add lune-org/lune`, or `cargo install lune --locked`",
         "blink" => "blink: `rokit add 1Axen/blink`",
+        "npm" => "Node.js with npm (package `npm` of your system, or https://nodejs.org)",
         _ => "",
     }
 }
@@ -463,7 +464,7 @@ fn ignored(rel: &str) -> bool {
 }
 
 /// Runs a program with a time limit: (success, stdout, stderr).
-fn run_tool(mut cmd: Command) -> anyhow::Result<(bool, String, String)> {
+pub(crate) fn run_tool(mut cmd: Command) -> anyhow::Result<(bool, String, String)> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -534,7 +535,7 @@ pub fn sourcemap(tools: &Tools, paths: &Paths, root: &Path) -> anyhow::Result<Pa
     Ok(out)
 }
 
-fn first_lines(s: &str, n: usize) -> String {
+pub(crate) fn first_lines(s: &str, n: usize) -> String {
     s.lines()
         .filter(|l| !l.trim().is_empty())
         .take(n)
@@ -839,8 +840,48 @@ pub fn run(
         })
     };
     let no_targets = files.is_some() && targets.is_empty();
+    // roblox-ts: its compiler checks the types and writes `out/`, which Rojo builds; the Luau tools have
+    // nothing to say about generated code.
+    let ts = crate::robloxts::is_project(root);
+    let mut compiled = true;
+    if ts && (wants("types") || wants("build")) {
+        match crate::robloxts::compile(root) {
+            Ok(found) => {
+                compiled = found.is_empty();
+                if wants("types") {
+                    r.ran.push("types".into());
+                }
+                // One error anywhere leaves `out/` as it was: the game does not build.
+                if let (Some(f), true) = (found.first(), wants("build")) {
+                    r.ran.push("build".into());
+                    r.findings.push(Finding {
+                        check: "build".into(),
+                        severity: Severity::Error,
+                        file: None,
+                        line: None,
+                        col: None,
+                        code: "rbxtsc".into(),
+                        message: format!(
+                            "the TypeScript does not compile ({} error(s)), first: {}",
+                            found.len(),
+                            f.line_text()
+                        ),
+                    });
+                }
+                if wants("types") {
+                    r.findings.extend(found);
+                }
+            }
+            Err(e) => {
+                compiled = false;
+                for c in ["types", "build"].into_iter().filter(|c| wants(c)) {
+                    skip(&mut r, c, format!("{e:#}"));
+                }
+            }
+        }
+    }
 
-    if wants("types") && !no_targets {
+    if wants("types") && !no_targets && !ts {
         match (&tools.luau_lsp, sourcemap(tools, paths, root)) {
             (None, _) => skip(
                 &mut r,
@@ -874,7 +915,7 @@ pub fn run(
         }
     }
 
-    if wants("lint") && !no_targets {
+    if wants("lint") && !no_targets && !ts {
         if !has_any(root, &["selene.toml", "selene.yml"]) {
             skip(
                 &mut r,
@@ -907,7 +948,7 @@ pub fn run(
         }
     }
 
-    if wants("format") && !no_targets {
+    if wants("format") && !no_targets && !ts {
         if !has_any(root, &["stylua.toml", ".stylua.toml"]) {
             skip(&mut r, "format", "no stylua.toml in the project".into());
         } else if let Some(stylua) = &tools.stylua {
@@ -931,7 +972,7 @@ pub fn run(
         }
     }
 
-    if wants("perf") && !no_targets {
+    if wants("perf") && !no_targets && !ts {
         if let Some(lp) = &tools.luauperf {
             let mut c = Command::new(lp);
             c.current_dir(root).args(["--format", "json"]);
@@ -1002,7 +1043,7 @@ pub fn run(
         }
     }
 
-    if wants("build") {
+    if wants("build") && compiled {
         r.findings.extend(blink_problems(root));
         if let Some(rojo) = &tools.rojo {
             let out =
@@ -1435,7 +1476,7 @@ fn hook_file(input: &Value) -> Option<PathBuf> {
     } else {
         PathBuf::from(input["cwd"].as_str().unwrap_or(".")).join(p)
     };
-    is_luau(&p).then_some(p)
+    (is_luau(&p) || crate::robloxts::is_ts(&p)).then_some(p)
 }
 
 /// The project a changed file belongs to, when it is inside the agent's game code folder.
@@ -1552,7 +1593,7 @@ pub fn on_hook(
                 return Ok(None);
             };
             let r = rel(&root, &file);
-            if ignored(&r) {
+            if ignored(&r) || (!is_luau(&file) && !crate::robloxts::is_project(&root)) {
                 return Ok(None);
             }
             let mut s = load_state(paths, agent_id);
@@ -2078,6 +2119,71 @@ src/server/Main.server.luau(9,7): LocalUnused: Variable 'unused' is never used; 
             on_hook(&conn, &cfg, &paths, a.id, &other, 290).unwrap(),
             None
         );
+    }
+
+    /// A TypeScript game gets the same loop, with its compiler (a stand-in here) as the type check.
+    #[cfg(unix)]
+    #[test]
+    fn typescript_edits_are_checked_and_gated() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::under(&dir.path().join("home"));
+        let conn = crate::db::open_in_memory().unwrap();
+        let mut cfg = Config::default();
+        cfg.add_environment(crate::config::Environment::new(
+            "main",
+            &dir.path().to_string_lossy(),
+        ))
+        .unwrap();
+        cfg.studio.rojo = "/nowhere/rojo".into();
+        let g = crate::games::add(
+            &conn,
+            &cfg,
+            crate::games::NewGame {
+                name: "Boat Race".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (g, _) = crate::langsetup::choose(&conn, &cfg, &g, "roblox-ts").unwrap();
+        let code = crate::games::folders(&cfg, &g)["code"].clone();
+        let rbxtsc = code.join("node_modules/.bin/rbxtsc");
+        std::fs::create_dir_all(rbxtsc.parent().unwrap()).unwrap();
+        let compiler = |body: &str| {
+            std::fs::write(&rbxtsc, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&rbxtsc, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let a = crate::agents::create(
+            &conn,
+            &crate::agents::NewAgent {
+                name: "lea".into(),
+                game_id: Some(g.id),
+                backend: "claude-bg".into(),
+                ..Default::default()
+            },
+            100,
+        )
+        .unwrap();
+        let file = code.join("src/shared/module.ts");
+        let hook = |event: &str, now: i64| {
+            let input = json!({ "hook_event_name": event, "tool_name": "Edit",
+                "tool_input": { "file_path": file.to_string_lossy() } });
+            on_hook(&conn, &cfg, &paths, a.id, &input, now).unwrap()
+        };
+        compiler("exit 0");
+        assert_eq!(hook("PreToolUse", 200), None);
+        compiler("echo 'src/shared/module.ts:3:5 - error TS2322: boom'; exit 1");
+        let out = hook("PostToolUse", 210).unwrap();
+        assert_eq!(out["decision"], "block");
+        assert!(out["reason"].as_str().unwrap().contains("module.ts:3:5"));
+        // An error the change causes in a file the agent did not touch still stops the build.
+        compiler("echo 'src/server/main.server.ts:1:1 - error TS2305: gone'; exit 1");
+        assert_eq!(hook("PostToolUse", 220), None);
+        let out = hook("Stop", 230).unwrap();
+        assert!(out["reason"].as_str().unwrap().contains("main.server.ts"));
+        compiler("exit 0");
+        assert_eq!(hook("Stop", 240), None);
+        assert!(load_state(&paths, a.id).dirty.is_empty());
     }
 
     /// Before a mission's first edit of a file of the code folder, its original is kept for undo.

@@ -95,6 +95,7 @@ pub fn check(cfg: &Config, paths: &Paths, conn: Option<&rusqlite::Connection>) -
     // Code checks.
     let code = tr_noop!("Code checks");
     let t = crate::checks::tools(cfg, paths);
+    let npm = crate::checks::find_tool("npm", paths);
     for (name, found, tool) in [
         (tr_noop!("Types (luau-lsp)"), &t.luau_lsp, "luau-lsp"),
         (tr_noop!("Lint (selene)"), &t.selene, "selene"),
@@ -103,6 +104,7 @@ pub fn check(cfg: &Config, paths: &Paths, conn: Option<&rusqlite::Connection>) -
         (tr_noop!("Performance (luauperf)"), &t.luauperf, "luauperf"),
         (tr_noop!("Logic tests (Lune)"), &t.lune, "lune"),
         (tr_noop!("Remotes (Blink)"), &t.blink, "blink"),
+        (tr_noop!("TypeScript games (npm)"), &npm, "npm"),
     ] {
         let i = match found {
             Some(p) => item(code, name, Level::Ok, shown(p)),

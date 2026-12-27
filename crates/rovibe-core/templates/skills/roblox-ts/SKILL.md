@@ -24,7 +24,8 @@ output into Studio. Edit `.ts` files under `src/`; never edit `out/` (generated)
 
 ## Commands
 
-- `npm install` once, then `npx rbxtsc -w` (or `npm run watch`) to compile on save.
+- RoVibe wrote the starting project of a new game (`package.json`, `tsconfig.json`, `default.project.json`, `src/`).
+  `npm install` once (no `node_modules/` yet, or a fresh clone), then `npx rbxtsc -w` (or `npm run watch`) to compile on save.
 - `rojo serve` in a second terminal, then connect the Rojo plugin in Studio.
 - A change is done when `npx rbxtsc` compiles **without errors**. Fix type errors; do not silence them with `any`
   or `// @ts-ignore`.
@@ -51,6 +52,24 @@ roblox-ts is TypeScript **syntax** for Roblox, not a JavaScript runtime:
   same rule.
 - Arrays are 0-indexed in TypeScript; the compiler converts. Use `array.size()` for the length.
 
+## Packages
+
+Packages come from npm, never from Wally or pesde: `npm install @rbxts/<name>`. The ones to use first:
+
+| Need | Package |
+| --- | --- |
+| Player data | `@rbxts/profile-store` |
+| Cleanup of connections and instances | `@rbxts/trove` |
+| Screens and menus | `@rbxts/vide` |
+| Async work, retries, timeouts | `Promise`, built into roblox-ts (nothing to install) |
+
+Only the `@rbxts` folder is mapped into the game: a package of another scope (`@flamework/…`) also needs its folder
+in `default.project.json` (next to `@rbxts`) and in `typeRoots` of `tsconfig.json`.
+
+Other books (`roblox-libraries`, `roblox-method`, `roblox-ui-ux`…) show Luau: keep the method, write it in TypeScript.
+A `.luau` file they tell you to copy into the game becomes a `.ts` file with the same logic. `execute_luau`,
+play test scenarios (`tests/<name>.scenario.luau`) and other scripts that are not part of the game stay in Luau.
+
 ## Write less code
 
 Before writing anything, stop at the first rung that works: 1. does it need to exist? 2. does this game already do
@@ -61,3 +80,16 @@ it (`game_map`, grep)? 3. does a Roblox service do it? 4. the standard library? 
 
 Check the API in the type definitions (`node_modules/@rbxts/types`) or https://roblox-ts.com/docs before using it.
 Never invent an API.
+
+## Verify
+
+- `code_check` (rovibe MCP) compiles the project (`rbxtsc`), then runs `rojo build`, and answers with `file:line` in
+  your `.ts` files. Run it after a change and before you finish. (`rovibe check` does the same from a shell.) Claude
+  Code sessions are also checked after each edit and before they stop.
+- A feature is only done when it ran. With the studio lock and a session open (`studio_switch`, `scratch` for
+  risky tests): `studio_test` compiles, puts `out/` in the place, plays, runs a scenario, returns the server and client errors with a screenshot, and
+  stops. Errors point into `out/`: find the same code in `src/`, and fix it there. After installing a package, open the game again (`studio_switch`) before testing.
+- `game_map` reads Luau only: it knows the world here, not the TypeScript. For the code, use `grep` and the types.
+- For anything visible: `studio_views` (`save`, then `capture` after your change). After any UI change:
+  `studio_ui_check`. After adding or changing a remote: `studio_fuzz_remotes`.
+- Your mission lists the checks it needs; do the ones it names.

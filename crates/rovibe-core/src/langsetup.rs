@@ -11,6 +11,7 @@ use anyhow::Context;
 use serde_json::{Map, Value, json};
 
 use crate::config::Config;
+use crate::games::Game;
 
 const ROBLOX_TS_SKILL: &str = include_str!("../templates/skills/roblox-ts/SKILL.md");
 const LUAU_ROJO_SKILL: &str = include_str!("../templates/skills/luau-rojo/SKILL.md");
@@ -23,7 +24,8 @@ fn claude_block(language: &str) -> String {
     let body = match language {
         "roblox-ts" => {
             "This game is written in TypeScript with roblox-ts. Edit `src/**/*.ts` only, compile with \
-             `npx rbxtsc`, never edit `out/` or write Luau by hand. Use the `roblox-ts` skill."
+             `npx rbxtsc`, never edit `out/` or write Luau by hand. Use the `roblox-ts` skill. Examples \
+             in Luau in other skills show the method: write them in TypeScript."
         }
         _ => {
             "This game is written in Luau and managed with Rojo. Never use roblox-ts, TypeScript, npm, \
@@ -165,6 +167,29 @@ fn update_settings(
     write_if_changed(&path, &(serde_json::to_string_pretty(&root)? + "\n"), out)
 }
 
+/// The language of a game made from nothing, unless the user picks the other one.
+pub const DEFAULT_LANGUAGE: &str = "roblox-ts";
+
+/// Gives `g` its language: recorded, its skill and notes in the code folder and, for TypeScript in a
+/// folder without code, the starting project. Code already there is never changed. Returns the game and
+/// the files written.
+pub fn choose(
+    conn: &rusqlite::Connection,
+    cfg: &Config,
+    g: &Game,
+    language: &str,
+) -> anyhow::Result<(Game, Vec<PathBuf>)> {
+    let g = crate::games::set_language(conn, &g.slug, language)?;
+    let code = crate::games::folders(cfg, &g)
+        .remove("code")
+        .context("the game has no code folder")?;
+    let mut out = apply(cfg, &code, language)?;
+    if language == "roblox-ts" {
+        out.extend(crate::robloxts::scaffold(&code, &g.slug)?);
+    }
+    Ok((g, out))
+}
+
 /// Writes the skill, `CLAUDE.md` block and settings for `language` into `code`. Returns changed files.
 pub fn apply(cfg: &Config, code: &Path, language: &str) -> anyhow::Result<Vec<PathBuf>> {
     anyhow::ensure!(
@@ -259,6 +284,41 @@ mod tests {
             std::fs::read_to_string(code.join(".claude/skills/roblox-ts/SKILL.md")).unwrap(),
             "mine"
         );
+    }
+
+    #[test]
+    fn a_chosen_language_is_recorded_and_set_up() {
+        let d = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.add_environment(crate::config::Environment::new(
+            "main",
+            &d.path().to_string_lossy(),
+        ))
+        .unwrap();
+        let conn = crate::db::open_in_memory().unwrap();
+        let game = |name: &str| {
+            let new = crate::games::NewGame {
+                name: name.into(),
+                ..Default::default()
+            };
+            crate::games::add(&conn, &cfg, new).unwrap()
+        };
+        let g = game("Boat Race");
+        let code = crate::games::folders(&cfg, &g)["code"].clone();
+        let (g, files) = choose(&conn, &cfg, &g, DEFAULT_LANGUAGE).unwrap();
+        assert_eq!(g.language.as_deref(), Some("roblox-ts"));
+        assert!(files.contains(&code.join("tsconfig.json")));
+        assert!(crate::robloxts::is_project(&code));
+        assert!(code.join(".claude/skills/roblox-ts/SKILL.md").exists());
+        // Its first agent starts in the code folder.
+        assert_eq!(crate::agents::start_folder(&cfg, &g).unwrap(), code);
+
+        let l = game("Old Obby");
+        let code = crate::games::folders(&cfg, &l)["code"].clone();
+        let (l, _) = choose(&conn, &cfg, &l, "luau").unwrap();
+        assert_eq!(l.language.as_deref(), Some("luau"));
+        assert!(!code.join("package.json").exists());
+        assert!(code.join(".claude/skills/luau-rojo/SKILL.md").exists());
     }
 
     #[test]

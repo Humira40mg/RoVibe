@@ -170,10 +170,21 @@ A cloud-only place must first be saved to a file from Studio (File > Save to Fil
 
 ## Language per game
 
+A game made from nothing (Add a game › A new game, or `rovibe game add "My game"`) is written in **TypeScript**
+([roblox-ts](https://roblox-ts.com)) unless you pick Luau in the dialog (`--language luau`). RoVibe records the
+language, installs its skill and puts a starting project in the code folder (`package.json`, `tsconfig.json`,
+`default.project.json`, `src/`). Its agents run `npm install` themselves; the computer needs Node.js with npm.
+Games added from a folder or a Roblox link have no recorded language until you set one: agents keep the one their code uses.
+
+The checks, play tests and uploads of a roblox-ts game compile it first (`rbxtsc`), and stop on a compile error
+rather than use an older `out/`.
+
 ```bash
-rovibe game set-language my-new-game roblox-ts   # installs the roblox-ts skill in its code folder
+rovibe game set-language my-new-game roblox-ts   # the roblox-ts skill, and the starting project if it has no code
 rovibe game set-language old-game luau           # installs luau-rojo, switches TypeScript tooling off
 ```
+
+Changing the language never converts code that exists.
 
 Skills are installed in the project (`<code>/.claude/skills/`), never in your user folder. If you install other
 TypeScript skills or plugins later, list them in the config; Luau games switch them off for themselves only:

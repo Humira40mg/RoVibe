@@ -1457,10 +1457,29 @@ pub fn subagents_json_with(models: &BTreeMap<String, String>) -> Value {
     )
 }
 
+/// What the game's code is written in. Without a recorded language, an agent given an empty folder would
+/// pick one itself (Luau, most often).
+fn language_brief(g: &Game) -> String {
+    match g.language.as_deref() {
+        Some("roblox-ts") => {
+            "This game's code is TypeScript (roblox-ts), never Luau written by hand: follow the \
+             roblox-ts skill."
+                .into()
+        }
+        Some(_) => "This game's code is Luau (Rojo).".into(),
+        None => format!(
+            "No language is recorded for this game: write in the one its code already uses. If it has no code yet, \
+             here or on Roblox, write it in TypeScript (roblox-ts), unless the user asks for Luau: \
+             `rovibe game set-language {} roblox-ts` sets the project up.",
+            g.slug
+        ),
+    }
+}
+
 fn brief(g: &Game, name: &str) -> String {
     format!(
         "You are the RoVibe agent « {name} » working on the Roblox game « {} » (slug `{}`). Other agents \
-         may work on other games at the same time. Use the `rovibe` MCP tools: game_show for this game's \
+         may work on other games at the same time. {} Use the `rovibe` MCP tools: game_show for this game's \
          folders and ids; take the `studio` lock before any Roblox Studio call and the `gpu` lock before \
          GPU-heavy generation, and release them when done; search the asset library (assets_search) before \
          making any sound, texture or model; make every 3D model (prop, building, character, vehicle, weapon) in \
@@ -1479,6 +1498,7 @@ fn brief(g: &Game, name: &str) -> String {
          user can do. {} Never publish to players.",
         g.name,
         g.slug,
+        language_brief(g),
         crate::ownership::brief(g.owner)
     )
 }
@@ -4233,6 +4253,24 @@ mod tests {
         assert!(rules("deny").contains(&"mcp__rovibe__cloud_api_change".to_string()));
         assert!(rules("ask").contains(&"mcp__rovibe__cloud_api_change".to_string()));
         assert!(!rules("allow").contains(&"mcp__rovibe__cloud_api_change".to_string()));
+    }
+
+    #[test]
+    fn the_brief_names_the_language() {
+        let (conn, _, g, _d) = setup();
+        let with = |l: Option<&str>| {
+            let g = Game {
+                language: l.map(Into::into),
+                ..g.clone()
+            };
+            brief(&g, "lea")
+        };
+        assert!(with(Some("roblox-ts")).contains("TypeScript (roblox-ts), never Luau"));
+        assert!(with(Some("luau")).contains("code is Luau"));
+        let none = with(None);
+        assert!(none.contains("the one its code already uses"));
+        assert!(none.contains(&format!("set-language {} roblox-ts", g.slug)));
+        drop(conn);
     }
 
     #[test]
