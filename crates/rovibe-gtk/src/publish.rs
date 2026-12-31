@@ -6,10 +6,17 @@
 //! a Published version with the same `agent-save` key agents use for Saved versions (Roblox's place publishing
 //! endpoint, `versionType=Published`, needs only `universe-places:write`). This crate is the only one that can
 //! ask for a Published version; the `rovibe` binary (CLI, MCP, gateway) does not link it.
+//!
+//! `/publish` on Discord comes here too: the bot is a process this window started, and asks through the pipe
+//! between them ([`answer_bot`], discord.rs). It gets the same check, and publishes only what that check
+//! looked at, once, after the owner pressed the button.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 use adw::prelude::*;
 use anyhow::{Context, bail};
@@ -170,6 +177,262 @@ fn check_and_merge(
     Ok(st)
 }
 
+/// The check's notes, without those about a missing permission when the hint explains it.
+fn notes(c: &rovibe_core::drift::Check) -> Vec<String> {
+    let hint = c.key_hint().is_some();
+    c.notes
+        .iter()
+        .filter(|n| !hint || !(n.contains("lacks the") || n.starts_with("no key to read")))
+        .cloned()
+        .collect()
+}
+
+/// What RoVibe brought in from Roblox before checking, or why it could not.
+fn brought_in(st: &CheckState) -> Vec<String> {
+    let mut extra: Vec<String> = vec![];
+    if let Some(p) = st.pulled.as_ref().filter(|p| !p.merged.is_empty()) {
+        extra.push(tr!("Brought into the world from Roblox (v{cloud_version}): {summary} — the world before is backed up{v3}.", cloud_version = p.cloud_version, summary = p.summary, v3 = p.backup
+                .as_ref()
+                .map(|b| format!(" ({})", b.display()))
+                .unwrap_or_default()));
+    }
+    extra.extend(st.pull_error.clone());
+    extra
+}
+
+/// Whether Studio has the game's world open: what is not saved there is not in the file.
+fn studio_open(c: &rovibe_core::Ctx, g: &Game) -> bool {
+    c.db.query_row(
+        "SELECT count(*) FROM studio_session WHERE game_id = ?1 AND closed_at IS NULL AND kind = 'world'",
+        [g.id],
+        |r| r.get::<_, i64>(0),
+    )
+    .unwrap_or(0)
+        > 0
+}
+
+/// The journal's detail of a publish.
+fn journal_detail(
+    version: i64,
+    p: &Prepared,
+    backup: Option<&Path>,
+    cloud: Option<&rovibe_core::drift::Check>,
+    busy: &[String],
+) -> serde_json::Value {
+    let mut detail = serde_json::json!({
+        "version": version,
+        "key": KEY,
+        "file": p.file,
+        "scripts": p.scripts,
+        "code": p.code,
+        "world": p.world,
+        "world_modified_at": places::modified_at(&p.world),
+        "cloud": cloud,
+    });
+    if let Some(b) = backup {
+        detail["backup"] = serde_json::json!(b);
+    }
+    if cloud.is_some_and(|c| c.blocked) {
+        detail["overwrote_cloud"] = serde_json::json!(true);
+    }
+    if !busy.is_empty() {
+        detail["while_agents_work"] = serde_json::json!(busy);
+    }
+    detail
+}
+
+// ---------------------------------------------------------------------------------------------
+// From Discord (docs/PUBLISH.md)
+
+/// A check shown on Discord, waiting for the owner's button.
+struct Shown {
+    game: String,
+    at: Instant,
+    /// The file it looked at: name, size and time.
+    file: Stamp,
+}
+
+type Stamp = (PathBuf, u64, Option<SystemTime>);
+
+fn stamp(f: &Path) -> Stamp {
+    let m = std::fs::metadata(f).ok();
+    (
+        f.to_path_buf(),
+        m.as_ref().map_or(0, |m| m.len()),
+        m.and_then(|m| m.modified().ok()),
+    )
+}
+
+/// How long the button of a check works.
+const BUTTON_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// The checks shown on Discord. Only a check made here can be published, once.
+#[derive(Default)]
+pub struct Checks(Mutex<HashMap<String, Shown>>);
+
+impl Checks {
+    fn put(&self, s: Shown) -> String {
+        static N: AtomicU64 = AtomicU64::new(1);
+        let id = format!(
+            "{}-{}",
+            rovibe_core::util::now(),
+            N.fetch_add(1, Ordering::Relaxed)
+        );
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        m.retain(|_, s| s.at.elapsed() < BUTTON_FOR);
+        m.insert(id.clone(), s);
+        id
+    }
+
+    fn take(&self, id: &str) -> Option<Shown> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id)
+            .filter(|s| s.at.elapsed() < BUTTON_FOR)
+    }
+}
+
+/// Answers the bot this window started: `{"do":"check","game":slug}` gives the lines to show and, when the
+/// game can go out, the id of the check; `{"do":"publish","check":id}` publishes it.
+pub fn answer_bot(checks: &Checks, ask: &serde_json::Value) -> serde_json::Value {
+    let r = match ask["do"].as_str() {
+        Some("check") => check_for_bot(checks, ask["game"].as_str().unwrap_or_default()),
+        Some("publish") => publish_for_bot(checks, ask["check"].as_str().unwrap_or_default()),
+        _ => Err(anyhow::anyhow!("unknown request")),
+    };
+    r.unwrap_or_else(|e| serde_json::json!({ "error": format!("{e:#}") }))
+}
+
+fn check_for_bot(checks: &Checks, slug: &str) -> anyhow::Result<serde_json::Value> {
+    let c = rovibe_core::Ctx::open()?;
+    let g = games::get(&c.db, slug)?;
+    let no = |lines: Vec<String>| serde_json::json!({ "name": g.name, "lines": lines });
+    if g.place_id.is_none() {
+        return Ok(no(vec![format!(
+            "❌ {}",
+            tr!("no place id: set it in the game first")
+        )]));
+    }
+    if rovibe_core::secrets::get(&c.paths, KEY)?.is_none() {
+        return Ok(no(vec![format!(
+            "❌ {}",
+            tr!(
+                "Publishing uses the key for saved versions: menu › API keys… › Saved versions (universe-places \
+             system, write, for this experience, created from your own account)."
+            )
+        )]));
+    }
+    let st = check_and_merge(&c.paths, &c.config, &g)?;
+    let mut lines = vec![format!("📦 {}", describe(&st.prepared))];
+    let mut ok = true;
+    match (&st.cloud, &st.cloud_error) {
+        (Some(d), _) if d.blocked => {
+            ok = false;
+            lines.push(format!(
+                "❌ {}",
+                tr!("The place on Roblox has work the world does not have")
+            ));
+            lines.push(d.summary.clone());
+            lines.extend(
+                d.lost
+                    .iter()
+                    .flatten()
+                    .take(10)
+                    .map(|l| format!("- {}", rovibe_core::drift::describe(l))),
+            );
+            lines.extend(notes(d));
+            lines.extend(d.key_hint());
+            lines.push(
+                tr!("Publishing would erase it, so it cannot be done from Discord: have it redone in the world, or publish from RoVibe's window.")
+                    .into(),
+            );
+        }
+        (Some(d), _) => lines.push(format!("☁️ {}", d.summary)),
+        (None, Some(e)) => lines.push(format!("⚠️ {}", tr!("not checked: {e}", e))),
+        (None, None) => {}
+    }
+    lines.extend(brought_in(&st));
+    if studio_open(&c, &g) {
+        lines.push(format!(
+            "⚠️ {} {}",
+            tr!("Studio has this world open"),
+            tr!(
+                "Unsaved changes in Studio are not in the file: save in Studio (or release the studio lock) first."
+            )
+        ));
+    }
+    let busy = rovibe_core::drift::busy(&c.db, g.id, None, None)?;
+    if !busy.is_empty() {
+        lines.push(format!(
+            "⚠️ {}. {}",
+            tr!("At work on this game: {v1}", v1 = busy.join(", ")),
+            tr!(
+                "Publishing sends the whole world and code folder, their unfinished work included."
+            )
+        ));
+    }
+    let mut out = serde_json::json!({ "name": g.name, "lines": lines, "busy": !busy.is_empty() });
+    if ok {
+        out["check"] = serde_json::json!(checks.put(Shown {
+            game: g.slug.clone(),
+            at: Instant::now(),
+            file: stamp(&st.prepared.file),
+        }));
+    }
+    Ok(out)
+}
+
+fn publish_for_bot(checks: &Checks, id: &str) -> anyhow::Result<serde_json::Value> {
+    let shown = checks
+        .take(id)
+        .context(tr!("This check is too old: type /publish again."))?;
+    let c = rovibe_core::Ctx::open()?;
+    let g = games::get(&c.db, &shown.game)?;
+    let key = rovibe_core::secrets::get(&c.paths, KEY)?
+        .map(|(k, _)| k)
+        .context(tr!("No key yet"))?;
+    // What goes out is what the owner saw, and nobody saved on Roblox in between.
+    let p = place_build::prepare(&c.paths, &c.config, &g, None)?;
+    anyhow::ensure!(
+        stamp(&p.file) == shown.file,
+        "{}",
+        tr!("The game changed since the check: type /publish again to see what would go out.")
+    );
+    let cloud = rovibe_core::drift::run(&c.paths, &c.config, &g, &p.file)
+        .ok()
+        .flatten();
+    if let Some(d) = cloud.as_ref().filter(|d| d.blocked) {
+        bail!("{}", d.refusal());
+    }
+    let busy = rovibe_core::drift::busy(&c.db, g.id, None, None).unwrap_or_default();
+    let backup = rovibe_core::worlds::backup(&c.db, &c.config, &g, rovibe_core::util::now());
+    match publish_live(&c.paths, &c.config, &g, &key) {
+        Ok((version, p)) => {
+            let mut d = journal_detail(
+                version,
+                &p,
+                backup.as_ref().ok().map(|b| b.path.as_ref()),
+                cloud.as_ref(),
+                &busy,
+            );
+            d["from"] = serde_json::json!("discord");
+            let _ = rovibe_core::journal::log(&c.db, "user", Some(g.id), "place.published", &d);
+            Ok(serde_json::json!({ "name": g.name, "version": version }))
+        }
+        Err(e) => {
+            let _ = rovibe_core::journal::log(
+                &c.db,
+                "user",
+                Some(g.id),
+                "place.publish_failed",
+                &serde_json::json!({ "error": format!("{e:#}"), "from": "discord" }),
+            );
+            Err(e)
+        }
+    }
+}
+
 /// One line on what will be sent.
 fn describe(p: &Prepared) -> String {
     let age = std::fs::metadata(&p.world)
@@ -217,7 +480,7 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
         (c.paths.clone(), c.config.clone())
     };
     let info = adw::PreferencesGroup::builder()
-        .description(tr!("Players get this version as soon as Roblox has it: press Publish to confirm. Agents can only upload Saved versions; this is the only place in RoVibe that publishes."))
+        .description(tr!("Players get this version as soon as Roblox has it: press Publish to confirm. Agents can only upload Saved versions; only you publish, here or with /publish on Discord."))
         .build();
     // Checked before anything is sent: the world must exist; its code is merged in below.
     let file = places::place_file(&cfg, &g, None);
@@ -235,17 +498,7 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
         },
     );
     info.add(&file_row);
-    let studio_open: bool = ctx
-        .borrow()
-        .db
-        .query_row(
-            "SELECT count(*) FROM studio_session WHERE game_id = ?1 AND closed_at IS NULL AND kind = 'world'",
-            [g.id],
-            |r| r.get::<_, i64>(0),
-        )
-        .unwrap_or(0)
-        > 0;
-    if studio_open {
+    if studio_open(&ctx.borrow(), &g) {
         let w = row(
             tr!("Studio has this world open"),
             tr!(
@@ -390,31 +643,8 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
             match r {
                 Ok(st) => {
                     file_row.set_subtitle(&describe(&st.prepared));
-                    // What RoVibe brought in from Roblox before checking.
-                    let mut extra: Vec<String> = vec![];
-                    if let Some(p) = &st.pulled {
-                        if !p.merged.is_empty() {
-                            extra.push(tr!("Brought into the world from Roblox (v{cloud_version}): {summary} — the world before is backed up{v3}.", cloud_version = p.cloud_version, summary = p.summary, v3 = p.backup
-                                    .as_ref()
-                                    .map(|b| format!(" ({})", b.display()))
-                                    .unwrap_or_default()));
-                        }
-                    }
-                    if let Some(e) = &st.pull_error {
-                        extra.push(e.clone());
-                    }
+                    let extra = brought_in(&st);
                     let hint = st.cloud.as_ref().and_then(|c| c.key_hint());
-                    // Notes other than the missing permission, which the hint explains.
-                    let notes = |c: &rovibe_core::drift::Check| -> Vec<String> {
-                        c.notes
-                            .iter()
-                            .filter(|n| {
-                                hint.is_none()
-                                    || !(n.contains("lacks the") || n.starts_with("no key to read"))
-                            })
-                            .cloned()
-                            .collect()
-                    };
                     match (&st.cloud, &st.cloud_error) {
                         (Some(c), _) if c.blocked => {
                             cloud_row.set_title(tr!(
@@ -505,28 +735,14 @@ pub fn dialog(parent: &gtk::Widget, ctx: Shared, g: Game, toast: Rc<dyn Fn(&str)
             let c = ctx.borrow();
             match r {
                 Ok((version, p)) => {
-                    let mut detail = serde_json::json!({
-                        "version": version,
-                        "key": KEY,
-                        "file": p.file,
-                        "scripts": p.scripts,
-                        "code": p.code,
-                    });
-                    if let Ok(bk) = &backup {
-                        detail["backup"] = serde_json::json!(bk.path);
-                    }
-                    detail["world"] = serde_json::json!(p.world);
-                    detail["world_modified_at"] =
-                        serde_json::json!(rovibe_core::places::modified_at(&p.world));
-                    if let Some(st) = &*check2.borrow() {
-                        detail["cloud"] = serde_json::to_value(&st.cloud).unwrap_or_default();
-                        if st.cloud.as_ref().is_some_and(|c| c.blocked) {
-                            detail["overwrote_cloud"] = serde_json::json!(true);
-                        }
-                    }
-                    if !busy.is_empty() {
-                        detail["while_agents_work"] = serde_json::json!(busy);
-                    }
+                    let st = check2.borrow();
+                    let detail = journal_detail(
+                        version,
+                        &p,
+                        backup.as_ref().ok().map(|b| b.path.as_ref()),
+                        st.as_ref().and_then(|s| s.cloud.as_ref()),
+                        &busy,
+                    );
                     let _ = rovibe_core::journal::log(
                         &c.db,
                         "user",
@@ -607,6 +823,34 @@ mod tests {
             );
         });
         (base, rx)
+    }
+
+    #[test]
+    fn a_check_is_published_once() {
+        let c = super::Checks::default();
+        let shown = |at| super::Shown {
+            game: "boat".into(),
+            at,
+            file: super::stamp(std::path::Path::new("/nowhere")),
+        };
+        let id = c.put(shown(std::time::Instant::now()));
+        assert!(c.take("other").is_none());
+        assert_eq!(c.take(&id).unwrap().game, "boat");
+        assert!(c.take(&id).is_none(), "twice");
+        if let Some(old) = std::time::Instant::now().checked_sub(super::BUTTON_FOR) {
+            let id = c.put(shown(old));
+            assert!(c.take(&id).is_none(), "too late");
+        }
+        let a = super::answer_bot(&c, &serde_json::json!({ "do": "publish", "check": "5-1" }));
+        assert!(a["error"].as_str().unwrap().contains("/publish"), "{a}");
+        // The file that was checked, changed since.
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("w.rbxl");
+        std::fs::write(&f, "one").unwrap();
+        let before = super::stamp(&f);
+        assert_eq!(before, super::stamp(&f));
+        std::fs::write(&f, "three").unwrap();
+        assert_ne!(before, super::stamp(&f));
     }
 
     #[test]

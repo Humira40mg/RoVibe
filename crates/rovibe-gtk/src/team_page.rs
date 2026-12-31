@@ -260,47 +260,14 @@ fn frame(title: &str, body: &gtk::Widget, action_label: &str) -> (adw::Dialog, g
 }
 
 /// The session an employee is in, if any (the newest one still running).
-/// The newest picture in the game's captures folder (play tests, camera views, perf…) taken since the
-/// session started, three folders deep at most.
+/// The newest picture of the game taken since the session started.
 fn latest_capture(
     cfg: &rovibe_core::config::Config,
     games: &[games::Game],
     a: &Agent,
 ) -> Option<std::path::PathBuf> {
     let g = games.iter().find(|g| Some(g.id) == a.game_id)?;
-    let dir = games::folders(cfg, g).remove("captures")?;
-    let since = std::time::UNIX_EPOCH
-        + std::time::Duration::from_secs(a.started_at.unwrap_or(0).max(0) as u64);
-    let mut best: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
-    let mut todo = vec![(dir, 0)];
-    while let Some((d, depth)) = todo.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else {
-            continue;
-        };
-        for e in rd.flatten() {
-            let path = e.path();
-            let Ok(md) = e.metadata() else {
-                continue;
-            };
-            if md.is_dir() {
-                if depth < 3 {
-                    todo.push((path, depth + 1));
-                }
-                continue;
-            }
-            let picture = path
-                .extension()
-                .and_then(|x| x.to_str())
-                .is_some_and(|x| matches!(x.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg"));
-            let Ok(at) = md.modified() else {
-                continue;
-            };
-            if picture && at >= since && best.as_ref().is_none_or(|(b, _)| at > *b) {
-                best = Some((at, path));
-            }
-        }
-    }
-    best.map(|(_, p)| p)
+    rovibe_core::agents::latest_capture(cfg, g, a.started_at.unwrap_or(0))
 }
 
 /// What resolving a conversation does, as its buttons say it.

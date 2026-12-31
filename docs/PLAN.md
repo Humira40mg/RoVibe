@@ -579,7 +579,8 @@ Defence in depth, each layer tested:
    endpoint (`versionType=Published`) accepts that permission alone, so a separate passphrase-encrypted
    `live-publish` key protected nothing extra and was dropped; the publish dialog uses the same key.
 3. **UI**: publishing is a keyboard action in the window (`Ctrl+Shift+P` on the selected game), with a dialog
-   you confirm with one click; the world is backed up first and the publish journaled.
+   you confirm with one click, or a button the owner presses on Discord, which the bot passes to the window that
+   started it (docs/PUBLISH.md); the world is backed up first and the publish journaled.
 4. **Tests** (`tests/no_agent_publish.rs`): `cargo tree -p rovibe-cli` does not contain `rovibe-gtk`; neither the
    core/CLI/MCP sources nor the `rovibe` binary contain `"published":true` or `versionType=Published`; no CLI
    subcommand or MCP tool publishes or accepts a version type; `publish_saved` sends `"published":false`

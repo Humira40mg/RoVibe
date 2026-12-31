@@ -9,6 +9,8 @@ pub mod attachments;
 pub mod backup;
 pub mod beats;
 pub mod blender;
+pub mod bot;
+pub mod botcmds;
 pub mod checks;
 pub mod claude_mcp;
 pub mod cloud;

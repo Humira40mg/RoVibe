@@ -5,7 +5,7 @@ RoVibe separates two things Roblox can do with a place file:
 | | Who | How | Players see it |
 |---|---|---|---|
 | **Saved version** | agents, you | `rovibe publish-saved`, MCP `publish_saved` | no |
-| **Published version** | you only | the publish dialog in the window (`Ctrl+Shift+P`) | yes |
+| **Published version** | you only | the publish dialog in the window (`Ctrl+Shift+P`), or `/publish` to your Discord bot | yes |
 
 A saved version is a new revision of the cloud place that you can open in Studio, compare, or publish later from
 Studio or from RoVibe. It never reaches players.
@@ -162,11 +162,29 @@ RoVibe backs up the world file, sends the assembled place as the published versi
 overrode) to the journal under your name. The game needs its place id; the experience id is
 looked up from it when it is not set.
 
+### From Discord
+
+`/publish` ([`DISCORD.md`](DISCORD.md#publish-a-game)) shows the same checks in a message, with a button. The window
+does the work: the bot is a process it started, and asks it through their pipe (stdin and stdout, one JSON object per
+line):
+
+- `check`: assembles the place, brings in the work found on Roblox when the key allows, runs the check above and gives
+  the lines to show. When the game can go out, it also gives the id of this check, kept in the window's memory only.
+- `publish` with that id: once, within 10 minutes, and only if the assembled place is still the one that was
+  shown and nobody saved other work on Roblox meanwhile. The world is backed up and the journal gets `place.published`
+  with `"from": "discord"`.
+
+**Erase it** does not exist there: when publishing would erase work found only on Roblox, use the window. Agents at work
+on the game are listed, and the button then says **Publish anyway**.
+
 ## What keeps agents from publishing
 
 1. **Code.** The code that can ask for a Published version lives only in the window (`rovibe-gtk`). The `rovibe`
    binary (CLI and MCP server) does not link it; `rovibe-core` only knows saved versions.
-2. **Interface.** Publishing is a confirmed action in the window, never a tool: `publish_saved` is the only place
+   The Discord bot only passes your button press to the window that started it: it asks nothing for anyone
+   but the owner's account, `rovibe discord run` started by anyone else has no window to ask, and the orchestrator
+   has no publishing tool.
+2. **Interface.** Publishing is an action you confirm in the window or with a button on Discord, never a tool: `publish_saved` is the only place
    upload agents have, and it is not pre-allowed (Claude Code asks you before each call).
 3. **Tests** (`crates/rovibe-cli/tests/no_agent_publish.rs`, `crates/rovibe-mcp/tests/locks_studio.rs`): `rovibe`
    does not depend on the window crate; neither the agent-facing sources nor the `rovibe` binary contain a published

@@ -42,8 +42,9 @@ pub fn start_if_enabled(ctx: &Shared) {
         "--window",
         &std::process::id().to_string(),
     ])
-    .stdin(std::process::Stdio::null())
-    .stdout(std::process::Stdio::null());
+    // `/publish` comes through this pipe: only this window can publish, and only its own bot can ask it.
+    .stdin(std::process::Stdio::piped())
+    .stdout(std::process::Stdio::piped());
     if let Some(f) = log {
         c.stderr(f);
     }
@@ -53,8 +54,46 @@ pub fn start_if_enabled(ctx: &Shared) {
         c.pre_exec(orchestrator::die_with_parent);
     }
     match c.spawn() {
-        Ok(child) => BOT.with(|b| *b.borrow_mut() = Some(child)),
+        Ok(mut child) => {
+            if let (Some(i), Some(o)) = (child.stdin.take(), child.stdout.take()) {
+                std::thread::spawn(move || listen(o, i));
+            }
+            BOT.with(|b| *b.borrow_mut() = Some(child));
+        }
         Err(e) => eprintln!("rovibe-app: Discord bot: {e}"),
+    }
+}
+
+/// Answers what the bot asks (one JSON object per line, each with an `id` the answer repeats), until it
+/// ends. A check can take a minute: each one runs on its own thread.
+fn listen(from: std::process::ChildStdout, to: std::process::ChildStdin) {
+    use std::io::{BufRead, Write};
+    use std::sync::{Arc, Mutex};
+    let to = Arc::new(Mutex::new(to));
+    let checks = Arc::new(crate::publish::Checks::default());
+    for line in std::io::BufReader::new(from).lines() {
+        let Ok(line) = line else { return };
+        let Ok(ask) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        let (to, checks) = (to.clone(), checks.clone());
+        std::thread::spawn(move || {
+            let mut a = crate::publish::answer_bot(&checks, &ask);
+            if let (Some("publish"), Some(name), Some(v)) = (
+                ask["do"].as_str(),
+                a["name"].as_str(),
+                a["version"].as_i64(),
+            ) {
+                rovibe_core::agents::desktop_notify(
+                    "RoVibe",
+                    &tr!("« {name} » published: version {version}", name, version = v),
+                );
+            }
+            a["id"] = ask["id"].clone();
+            let mut to = to.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = writeln!(to, "{a}");
+            let _ = to.flush();
+        });
     }
 }
 
@@ -218,8 +257,8 @@ pub fn settings(parent: &gtk::Widget, ctx: Shared, toast: impl Fn(String) + 'sta
     let hint = gtk::Label::new(Some(tr!(
         "Agents started from Discord use “Agent settings…” (their permission mode too: nobody is at the \
          computer to answer a permission prompt, so acceptEdits or auto keep them going). In Discord, any \
-         message goes to the orchestrator; slash commands: /ask, /agents, /games, /start, /send, /read, \
-         /stop-agent, /stop, /new, /help."
+         message goes to the orchestrator; type / for the commands: /agents, /talk (straight to one agent), \
+         /mission, /publish, /stats… and /help."
     )));
     hint.set_wrap(true);
     hint.set_xalign(0.0);

@@ -23,3 +23,4 @@ tokio = { version = "1", features = ["rt", "time"] }
 [dev-dependencies]
 tempfile = "3"
 rusqlite.workspace = true
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }

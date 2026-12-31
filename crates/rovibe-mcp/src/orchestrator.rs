@@ -1,6 +1,8 @@
 //! `rovibe mcp --orchestrator`: the tools of the orchestrator you talk to from Discord
 //! (rovibe_core::orchestrator, docs/DISCORD.md). It runs the agents; it never touches files or Studio.
 //!
+//! It cannot publish: the owner does, with `/publish` and a button, or in the window.
+//!
 //! Only the orchestrator's own session gets this server: agents cannot start other agents.
 
 use std::path::PathBuf;
@@ -13,12 +15,13 @@ use rmcp::schemars::{self, JsonSchema};
 use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use rovibe_core::agents::{self, Agent, StartOptions};
 use rovibe_core::util::now;
-use rovibe_core::{Ctx, games, orchestrator};
+use rovibe_core::{Ctx, bot, games, orchestrator};
 use serde::Deserialize;
 use serde_json::json;
 
 pub const INSTRUCTIONS: &str = "RoVibe orchestrator tools: see the user's games and agents, start agents, \
-give them tasks, read what they did, stop them. Agents are Claude Code sessions that each work on one game.";
+give them tasks, read what they did, stop them. Agents are the employees of the user's team, and sessions \
+without an employee; each works on one game at a time.";
 
 #[derive(Clone)]
 pub struct OrchestratorServer {
@@ -36,13 +39,13 @@ pub struct OverviewArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct AgentArgs {
-    /// The agent: its name (e.g. `my-game-2`) or number.
+    /// The agent: an employee's name, or a session's name (e.g. `my-game-2`) or number.
     pub agent: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ReadArgs {
-    /// The agent: its name or number.
+    /// The agent: an employee's name, or a session's name or number.
     pub agent: String,
     /// Lines of its screen to include (default 60, max 400; 0 = none).
     pub screen_lines: Option<usize>,
@@ -55,6 +58,9 @@ pub struct StartArgs {
     /// The complete task: goal, constraints, what done means. The agent does not see your
     /// conversation with the owner.
     pub task: String,
+    /// The employee who does it (their name): it becomes a mission of theirs, with their model, memory
+    /// and playbook. Leave it out only when the game has no team.
+    pub employee: Option<String>,
     /// Short name for the agent (default: <game>-<n>).
     pub name: Option<String>,
     /// Claude model (alias such as `sonnet` or `opus`, or a full name); default from RoVibe's settings.
@@ -63,7 +69,7 @@ pub struct StartArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SendArgs {
-    /// The agent: its name or number.
+    /// The agent: an employee's name, or a session's name or number.
     pub agent: String,
     /// Its next task, or the answer to its question. Self-contained.
     pub message: String,
@@ -77,10 +83,19 @@ fn rovibe_exe() -> PathBuf {
     std::env::current_exe().unwrap_or_else(|_| PathBuf::from("rovibe"))
 }
 
+/// The session of the agent named so (an employee's newest one).
+fn session(ctx: &Ctx, name: &str) -> Result<Agent, String> {
+    let w = bot::find(ctx, name).map_err(err)?;
+    w.session()
+        .cloned()
+        .ok_or_else(|| format!("{} is on a break: no session yet", w.name()))
+}
+
 fn row(a: &Agent, queued: usize) -> serde_json::Value {
     json!({
         "agent": a.name,
         "id": a.id,
+        "employee": a.employee,
         "game": a.game,
         "state": a.state,
         "task": a.task.as_deref().map(|t| t.chars().take(300).collect::<String>()),
@@ -102,9 +117,9 @@ impl OrchestratorServer {
     }
 
     #[tool(
-        description = "The user's games and their agents: for each agent its state (working, waiting, done, \
-        blocked, failed, stopped), task, what it waits for, the summary of its last answer, and messages \
-        waiting for it. Start here."
+        description = "The user's games, the team of each (employees: name, specialty, what they are doing) and \
+        every session: its state (working, waiting, done, blocked, failed, stopped), task, what it waits \
+        for, the summary of its last answer, and messages waiting for it. Start here."
     )]
     fn agents_overview(&self, Parameters(a): Parameters<OverviewArgs>) -> Result<String, String> {
         let ctx = self.ctx.lock().map_err(|_| "internal lock poisoned")?;
@@ -120,12 +135,27 @@ impl OrchestratorServer {
             .into_iter()
             .filter(|g| gid.is_none_or(|id| id == g.id))
             .map(|g| {
+                let team: Vec<_> = bot::everyone(&ctx, Some(&g))
+                    .map(|p| p.0)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|w| {
+                        let (_, e) = w.employee()?;
+                        let open = w.session().filter(|a| a.is_active());
+                        Some(json!({
+                            "name": e.profile.name,
+                            "specialty": e.profile.specialty,
+                            "state": open.map_or("on a break", |a| a.state.as_str()),
+                            "on_game": open.and_then(|a| a.game.clone()),
+                        }))
+                    })
+                    .collect();
                 let ags: Vec<_> = list
                     .iter()
                     .filter(|x| x.game_id == Some(g.id))
                     .map(|x| row(x, queued.iter().filter(|q| q.1 == x.id).count()))
                     .collect();
-                json!({ "game": g.slug, "name": g.name, "agents": ags })
+                json!({ "game": g.slug, "name": g.name, "team": team, "agents": ags })
             })
             .collect();
         crate::to_text(&games)
@@ -137,7 +167,7 @@ impl OrchestratorServer {
     )]
     fn agent_read(&self, Parameters(a): Parameters<ReadArgs>) -> Result<String, String> {
         let ctx = self.ctx.lock().map_err(|_| "internal lock poisoned")?;
-        let ag = agents::resolve(&ctx.db, &a.agent).map_err(err)?;
+        let ag = session(&ctx, &a.agent)?;
         let lines = a.screen_lines.unwrap_or(60);
         let screen = if lines == 0 {
             None
@@ -156,8 +186,10 @@ impl OrchestratorServer {
     }
 
     #[tool(
-        description = "Start a new agent on a game with a task. It works in the background in the game's code \
-        folder; you hear back when it finishes or needs something."
+        description = "Start work on a game: a mission for an employee of its team (preferred), or a session \
+        without an employee. It runs in the background in the game's code folder; you hear back when it \
+        finishes or needs something. An employee works in one session at a time: this is refused while \
+        they are busy."
     )]
     fn agent_start(&self, Parameters(a): Parameters<StartArgs>) -> Result<String, String> {
         let ctx = self.ctx.lock().map_err(|_| "internal lock poisoned")?;
@@ -165,6 +197,19 @@ impl OrchestratorServer {
             return Err("the task is empty".into());
         }
         let g = games::get(&ctx.db, &a.game).map_err(err)?;
+        let employee = match a.employee.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(name) => {
+                let w = bot::find(&ctx, name).map_err(err)?;
+                let (env, e) = w
+                    .employee()
+                    .ok_or_else(|| format!("{name} is not an employee"))?;
+                if env != g.environment {
+                    return Err(format!("{name} does not work on {}", g.slug));
+                }
+                Some(e.profile.slug.clone())
+            }
+        };
         let ag = agents::start(
             &ctx.db,
             &ctx.config,
@@ -174,6 +219,7 @@ impl OrchestratorServer {
                 task: a.task,
                 name: a.name,
                 model: a.model,
+                employee,
                 permission_mode: ctx.config.discord.agent_permission_mode.clone(),
                 ..StartOptions::default()
             },
@@ -187,23 +233,25 @@ impl OrchestratorServer {
     }
 
     #[tool(
-        description = "Give an existing agent its next task, or answer its question. Delivered at once when \
-        it is idle, done or waiting (a pending permission prompt or question is replaced by this message); \
-        while it is working, the message waits and is delivered when its current turn ends. A stopped \
-        or archived agent is resumed with its conversation."
+        description = "Give an agent its next task, or answer its question. Delivered at once when it is idle, \
+        done or waiting (a pending permission prompt or question is replaced by this message); while it \
+        is working, the message waits and is delivered when its current turn ends. A stopped or archived \
+        agent is resumed with its conversation; an employee who has none starts one."
     )]
     fn agent_send(&self, Parameters(a): Parameters<SendArgs>) -> Result<String, String> {
+        use orchestrator::Said;
         let ctx = self.ctx.lock().map_err(|_| "internal lock poisoned")?;
-        let ag = agents::resolve(&ctx.db, &a.agent).map_err(err)?;
-        orchestrator::send(
-            &ctx.db,
-            &ctx.config,
-            &ctx.paths,
-            &ag,
-            &a.message,
-            &rovibe_exe(),
-        )
-        .map_err(err)
+        let w = bot::find(&ctx, &a.agent).map_err(err)?;
+        let (_, said) =
+            orchestrator::talk(&ctx, &w, None, &a.message, &rovibe_exe()).map_err(err)?;
+        Ok(match said {
+            Said::Now => format!("« {} » got it and is working on it", w.name()),
+            Said::Queued => format!(
+                "« {} » is working: the message will be delivered as soon as their current turn ends",
+                w.name()
+            ),
+            Said::Started => format!("« {} » started a conversation with it", w.name()),
+        })
     }
 
     #[tool(
@@ -212,7 +260,7 @@ impl OrchestratorServer {
     )]
     fn agent_stop(&self, Parameters(a): Parameters<AgentArgs>) -> Result<String, String> {
         let ctx = self.ctx.lock().map_err(|_| "internal lock poisoned")?;
-        let ag = agents::resolve(&ctx.db, &a.agent).map_err(err)?;
+        let ag = session(&ctx, &a.agent)?;
         let ag = agents::stop(&ctx.db, &ag).map_err(err)?;
         let _ = ctx
             .db

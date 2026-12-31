@@ -2,19 +2,21 @@
 
 use std::collections::VecDeque;
 use std::io::Read;
-use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use clap::Subcommand;
+use rovibe_core::bot::{self, Step};
 use rovibe_core::discord::{self, Event, Incoming};
 use rovibe_core::orchestrator::{self, AgentEvent, BotStatus, State, Turn};
 use rovibe_core::util::now;
-use rovibe_core::{Ctx, agents, asks, secrets};
+use rovibe_core::{Ctx, agents, asks, secrets, tr};
 use serde_json::json;
+
+use crate::discord_actions::{self, Bot, Direct, Do, Link, logged, rovibe_exe};
 
 const KEY: &str = "discord-bot";
 
@@ -50,10 +52,6 @@ pub enum DiscordCmd {
     Ask { text: String },
     /// Forget the orchestrator's conversation: the next message starts a new one.
     Reset,
-}
-
-fn rovibe_exe() -> PathBuf {
-    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("rovibe"))
 }
 
 fn token(ctx: &Ctx) -> anyhow::Result<String> {
@@ -242,12 +240,6 @@ fn turn_blocking(
     unreachable!()
 }
 
-const HELP: &str = "**RoVibe** — just write what you want, in any message: the orchestrator answers \
-and runs your agents (it starts them, gives them their next tasks, tells you when they finish).\n\
-Slash commands: `/ask` ask the orchestrator · `/agents` what each agent is doing · `/games` your games · \
-`/start` start an agent with a task · `/send` give an agent a message · `/read` an agent's last answer · \
-`/stop-agent` stop an agent · `/stop` stop the current answer · `/new` new conversation · `/help` this message.";
-
 /// What the bot does with a message before the orchestrator sees it. `None`: for the orchestrator.
 fn command(text: &str) -> Option<&'static str> {
     let t = text.trim().to_lowercase();
@@ -264,38 +256,10 @@ fn command(text: &str) -> Option<&'static str> {
     })
 }
 
-fn agents_text(ctx: &Ctx) -> String {
-    let _ = agents::sync_all(&ctx.db);
-    let list = agents::list(&ctx.db, false, None).unwrap_or_default();
-    if list.is_empty() {
-        return "No agent.".into();
-    }
-    list.iter()
-        .take(25)
-        .map(|a| {
-            let icon = match a.state.as_str() {
-                "working" => "🔄",
-                "waiting" | "blocked" => "⏸️",
-                "done" => "✅",
-                "failed" => "❌",
-                _ => "⏹️",
-            };
-            let what = match a.state.as_str() {
-                "waiting" | "blocked" => a.waiting_for.clone(),
-                "done" | "failed" => a.last_message.clone(),
-                _ => a.task.clone(),
-            }
-            .unwrap_or_default();
-            let what: String = what.chars().take(120).collect();
-            format!(
-                "{icon} **{}** ({}) {} — {what}",
-                a.name,
-                a.game.as_deref().unwrap_or("-"),
-                a.state
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+/// What wakes the bot's loop.
+pub enum Msg {
+    Gateway(Event),
+    Do(Do),
 }
 
 /// A turn in flight: where its answer goes.
@@ -314,6 +278,7 @@ struct Running {
 
 fn run(window: Option<u32>) -> anyhow::Result<()> {
     let ctx = Ctx::open()?;
+    rovibe_core::i18n::set_language(&ctx.config.ui.language);
     let paths = ctx.paths.clone();
     // One bot at a time (two would answer every message twice).
     let Some(_lock) = orchestrator::lock_bot(&paths)? else {
@@ -367,9 +332,52 @@ fn run(window: Option<u32>) -> anyhow::Result<()> {
 
     let (tx, rx) = std::sync::mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
+    let bot = Arc::new(Bot {
+        token: token.clone(),
+        owner: owner.clone(),
+        todo: tx.clone(),
+        window: window.map(|_| Link::default()),
+        giving: Mutex::new(()),
+    });
+    if bot.window.is_some() {
+        let bot = bot.clone();
+        std::thread::spawn(move || bot.window.as_ref().map(Link::listen));
+    }
+    // From Discord: commands and buttons go to a thread of their own at once, the rest to the loop.
+    let (from_discord, events_in) = std::sync::mpsc::channel();
     {
         let (token, owner, stop) = (token.clone(), owner.clone(), stop.clone());
-        std::thread::spawn(move || discord::run_gateway(&token, &owner, tx, stop));
+        std::thread::spawn(move || discord::run_gateway(&token, &owner, from_discord, stop));
+        let bot = bot.clone();
+        std::thread::spawn(move || {
+            for e in events_in {
+                match e {
+                    Event::Interaction(i) => {
+                        let bot = bot.clone();
+                        std::thread::spawn(move || discord_actions::on_interaction(&bot, &i));
+                    }
+                    e => {
+                        if tx.send(Msg::Gateway(e)).is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+    }
+    {
+        let bot = bot.clone();
+        std::thread::spawn(move || discord_actions::keep_up(&bot, &rovibe_exe()));
+    }
+    // Messages for one agent, in the order they were written.
+    let (direct, directs) = std::sync::mpsc::channel::<Direct>();
+    {
+        let bot = bot.clone();
+        std::thread::spawn(move || {
+            for d in directs {
+                discord_actions::give_direct(&bot, &d);
+            }
+        });
     }
     eprintln!("rovibe discord: running (owner {owner})");
 
@@ -395,11 +403,11 @@ fn run(window: Option<u32>) -> anyhow::Result<()> {
             return Ok(());
         }
         match rx.recv_timeout(Duration::from_millis(500)) {
-            Ok(Event::Ready {
+            Ok(Msg::Gateway(Event::Ready {
                 bot_name,
                 app_id: app,
                 ..
-            }) => {
+            })) => {
                 if app_id != app {
                     app_id = app;
                     match discord::register(&token, &app_id) {
@@ -416,28 +424,24 @@ fn run(window: Option<u32>) -> anyhow::Result<()> {
                 // No "online" message: the bot shows online in Discord, and RoVibe's window says so.
                 orchestrator::write_status(&paths, &status);
             }
-            Ok(Event::Message(m)) => match command(&m.text) {
+            Ok(Msg::Gateway(Event::Message(m))) => match command(&m.text) {
                 Some("help") => {
-                    let _ = discord::send(&token, &m.channel_id, HELP, Some(&m.message_id));
-                }
-                Some("agents") => {
-                    let _ = discord::send(
+                    let _ = discord::post(
                         &token,
                         &m.channel_id,
-                        &agents_text(&ctx),
+                        &bot::help_view(),
                         Some(&m.message_id),
                     );
                 }
+                Some("agents") => {
+                    let o =
+                        bot::agents_view(&ctx, None).unwrap_or_else(|e| format!("⚠️ {e:#}").into());
+                    let _ = discord::post(&token, &m.channel_id, &o, Some(&m.message_id));
+                }
                 Some("stop") => {
-                    let text = match running.take() {
-                        Some(mut r) => {
-                            r.turn.kill();
-                            "⏹️ Stopped."
-                        }
-                        None => "Nothing is running.",
-                    };
-                    owner_msgs.clear();
-                    let _ = discord::send(&token, &m.channel_id, text, Some(&m.message_id));
+                    let text = stop_answer(&mut running, &mut owner_msgs, &token, &app_id);
+                    status.busy = false;
+                    let _ = discord::send(&token, &m.channel_id, &text, Some(&m.message_id));
                 }
                 Some("new") => {
                     state.session_id = None;
@@ -445,7 +449,7 @@ fn run(window: Option<u32>) -> anyhow::Result<()> {
                     let _ = discord::send(
                         &token,
                         &m.channel_id,
-                        "🆕 New conversation.",
+                        tr!("🆕 New conversation with the orchestrator."),
                         Some(&m.message_id),
                     );
                 }
@@ -454,11 +458,25 @@ fn run(window: Option<u32>) -> anyhow::Result<()> {
                     if m.direct {
                         state.channel_id = Some(m.channel_id.clone());
                     }
-                    owner_msgs.push_back(m);
+                    // A reply to what an agent said, or a channel in `/talk`: straight to that agent.
+                    let to = m
+                        .reply_to
+                        .as_deref()
+                        .and_then(|r| state.speaker(r))
+                        .or_else(|| state.talk.get(&m.channel_id).map(String::as_str));
+                    match to {
+                        Some(key) => {
+                            let _ = direct.send(Direct {
+                                key: key.to_string(),
+                                message: m,
+                            });
+                        }
+                        None => owner_msgs.push_back(m),
+                    }
                 }
             },
             // Said once, not at every start.
-            Ok(Event::ContentIntentMissing) if !state.content_intent_told => {
+            Ok(Msg::Gateway(Event::ContentIntentMissing)) if !state.content_intent_told => {
                 state.content_intent_told = true;
                 let _ = state.save(&paths);
                 if let Some(ch) = &state.channel_id {
@@ -473,31 +491,57 @@ fn run(window: Option<u32>) -> anyhow::Result<()> {
                     );
                 }
             }
-            Ok(Event::ContentIntentMissing) => {}
-            Ok(Event::Interaction(i)) => {
-                interaction(
-                    &ctx,
-                    &token,
-                    &owner,
-                    &i,
-                    &mut owner_msgs,
-                    &mut running,
-                    &mut state,
-                );
+            Ok(Msg::Gateway(Event::ContentIntentMissing)) => {}
+            // Taken by its own thread (above).
+            Ok(Msg::Gateway(Event::Interaction(_))) => {}
+            Ok(Msg::Do(d)) => {
+                match d {
+                    Do::Stop(tx) => {
+                        let t = stop_answer(&mut running, &mut owner_msgs, &token, &app_id);
+                        status.busy = false;
+                        orchestrator::write_status(&paths, &status);
+                        let _ = tx.send(t);
+                    }
+                    Do::New => state.session_id = None,
+                    Do::Ask(m) => {
+                        if m.direct {
+                            state.channel_id = Some(m.channel_id.clone());
+                        }
+                        owner_msgs.push_back(m);
+                    }
+                    Do::Talk(channel, Some(key)) => {
+                        state.talk.insert(channel, key);
+                    }
+                    Do::Talk(channel, None) => {
+                        state.talk.remove(&channel);
+                    }
+                    Do::Follow(f) => {
+                        state.follows.retain(|x| x.agent != f.agent);
+                        state.follows.push(f);
+                    }
+                    Do::Said(ids, key) => state.said(ids, &key),
+                    Do::Events(mode, was) => state.events = Some((mode, was)),
+                    Do::Notes(notes) => {
+                        if let Some(ch) = &state.channel_id {
+                            let _ = discord::send(&token, ch, &notes.join("\n"), None);
+                        }
+                    }
+                }
+                let _ = state.save(&paths);
             }
-            Ok(Event::Resumed) => {
+            Ok(Msg::Gateway(Event::Resumed)) => {
                 status.connected = true;
                 status.error = None;
                 status.updated_at = now();
                 orchestrator::write_status(&paths, &status);
             }
-            Ok(Event::Disconnected(why)) => {
+            Ok(Msg::Gateway(Event::Disconnected(why))) => {
                 status.connected = false;
                 status.error = Some(why);
                 status.updated_at = now();
                 orchestrator::write_status(&paths, &status);
             }
-            Ok(Event::Fatal(why)) => {
+            Ok(Msg::Gateway(Event::Fatal(why))) => {
                 status.connected = false;
                 status.error = Some(why.clone());
                 orchestrator::write_status(&paths, &status);
@@ -529,23 +573,25 @@ fn run(window: Option<u32>) -> anyhow::Result<()> {
                     stop.store(true, std::sync::atomic::Ordering::Relaxed);
                     return Ok(());
                 }
-                let _ = agents::sync_all(&ctx.db);
             }
+            let at = bot::now_ms();
             if let Ok(list) = agents::list(&ctx.db, true, None) {
-                let new = orchestrator::agent_events(&list, &mut state.seen);
+                // The answers to the owner's own messages, in the agent's words.
+                let followed: Vec<i64> = state.follows.iter().map(|f| f.agent).collect();
+                if !followed.is_empty() {
+                    answer_follows(&ctx, &bot, &mut state, &list, at);
+                    let _ = state.save(&paths);
+                }
+                let mut new = orchestrator::agent_events(&list, &mut state.seen);
+                new.retain(|e| !followed.contains(&e.agent.id));
+                for e in &mut new {
+                    e.who = bot::of_agent(&ctx, e.agent.clone()).name().to_string();
+                }
                 if !new.is_empty() {
                     last_event = Instant::now();
                     events.extend(new);
                     let _ = state.save(&paths);
                 }
-            }
-            match orchestrator::flush(&ctx.db, &ctx.config, &paths, &rovibe_exe()) {
-                Ok(notes) if !notes.is_empty() => {
-                    if let Some(ch) = &state.channel_id {
-                        let _ = discord::send(&token, ch, &notes.join("\n"), None);
-                    }
-                }
-                _ => {}
             }
         }
 
@@ -630,13 +676,13 @@ fn run(window: Option<u32>) -> anyhow::Result<()> {
                         &token,
                         &app_id,
                         t,
-                        "↪️ Answered together with your next message.",
+                        tr!("↪️ Answered together with your next message."),
                     );
                 }
             }
             let mut prompt = msgs
                 .iter()
-                .map(|m| format!("[Owner, via Discord]\n{}", m.text))
+                .map(|m| format!("[Owner, via Discord]\n{}", m.with_files()))
                 .collect::<Vec<_>>()
                 .join("\n\n");
             if !events.is_empty() {
@@ -666,18 +712,27 @@ fn run(window: Option<u32>) -> anyhow::Result<()> {
             let Some(ch) = state.channel_id.clone() else {
                 continue;
             };
-            match ctx.config.discord.events.as_str() {
+            match state.events_mode(&ctx.config.discord.events) {
                 "off" => {}
                 "notify" => {
-                    let _ = discord::send(&token, &ch, &orchestrator::notice(&evs), None);
+                    for e in &evs {
+                        let Some(o) = bot::event_view(&ctx, &e.agent) else {
+                            continue;
+                        };
+                        if let Ok(ids) = bot.post(&ch, &o) {
+                            let key = bot::of_agent(&ctx, e.agent.clone()).key();
+                            state.said(ids, &key);
+                        }
+                    }
                 }
                 _ if state.auto_turns >= ctx.config.discord.max_auto_turns => {
                     let _ = discord::send(
                         &token,
                         &ch,
                         &format!(
-                            "{}\n_(The orchestrator waits for you before handing out more work.)_",
-                            orchestrator::notice(&evs)
+                            "{}\n-# {}",
+                            orchestrator::notice(&evs),
+                            tr!("The orchestrator waits for you before handing out more work.")
                         ),
                         None,
                     );
@@ -702,6 +757,70 @@ fn run(window: Option<u32>) -> anyhow::Result<()> {
             let _ = state.save(&paths);
         }
     }
+}
+
+/// Stops the orchestrator's answer and drops the questions behind it.
+fn stop_answer(
+    running: &mut Option<Running>,
+    owner_msgs: &mut VecDeque<Incoming>,
+    token: &str,
+    app_id: &str,
+) -> String {
+    let stopped = tr!("⏹️ Stopped.");
+    // The `/ask` messages still "thinking…".
+    let mut asked: Vec<String> = owner_msgs.drain(..).filter_map(|m| m.interaction).collect();
+    let was = running.take().map(|mut r| {
+        r.turn.kill();
+        asked.extend(r.interaction.take());
+    });
+    let nothing = was.is_none() && asked.is_empty();
+    for t in asked {
+        let _ = discord::finish_interaction(token, app_id, &t, stopped);
+    }
+    if nothing {
+        tr!("The orchestrator is not answering anything.").into()
+    } else {
+        stopped.into()
+    }
+}
+
+/// Sends the answers (questions, errors) of the agents the owner wrote to.
+fn answer_follows(ctx: &Ctx, bot: &Bot, state: &mut State, list: &[agents::Agent], at: i64) {
+    let queued = orchestrator::queued(&ctx.db).unwrap_or_default();
+    let mut kept = vec![];
+    for mut f in std::mem::take(&mut state.follows) {
+        let Some(a) = list.iter().find(|a| a.id == f.agent) else {
+            continue;
+        };
+        let before = f.clone();
+        let step = bot::follow_step(
+            &mut f,
+            a,
+            queued.iter().any(|q| q.1 == a.id),
+            bot::answered_at(ctx, a.id),
+            at,
+        );
+        if let Some(o) = bot::step_view(ctx, a, &step) {
+            match bot.post(&f.channel, &o) {
+                Ok(ids) => {
+                    state.said(ids, &bot::of_agent(ctx, a.clone()).key());
+                    if step == Step::Answer {
+                        agents::mark_seen(&ctx.paths, a.id, true);
+                    }
+                }
+                // Not lost: once more at the next check.
+                Err(e) => {
+                    eprintln!("rovibe discord: sending an agent's answer: {e:#}");
+                    kept.push(before);
+                    continue;
+                }
+            }
+        }
+        if matches!(step, Step::Wait | Step::Question(_)) {
+            kept.push(f);
+        }
+    }
+    state.follows = kept;
 }
 
 /// Posts an orchestrator answer where the question came from: in place of the `/ask` "thinking…",
@@ -759,7 +878,7 @@ fn ask_message(a: &asks::Ask, s: &asks::State, lang: &str) -> String {
 }
 
 /// The question and the answer behind a button's id.
-fn pressed(custom_id: &str) -> Option<(&str, bool)> {
+pub fn ask_pressed(custom_id: &str) -> Option<(&str, bool)> {
     let (id, a) = custom_id.strip_prefix("ask:")?.rsplit_once(':')?;
     match a {
         "yes" => Some((id, true)),
@@ -816,251 +935,14 @@ fn sync_asks(ctx: &Ctx, token: &str, channel: Option<&str>, posted: &mut PostedA
     }
 }
 
-/// The owner pressed a button.
-fn button(ctx: &Ctx, token: &str, i: &serde_json::Value) {
-    let Some((id, allow)) = pressed(i["data"]["custom_id"].as_str().unwrap_or_default()) else {
-        return;
-    };
+/// The owner answered a question with a button: what the message says now.
+pub fn answer_ask(ctx: &Ctx, (id, allow): (&str, bool)) -> String {
     let lang = &ctx.config.ui.language;
     let state = asks::answer(&ctx.paths, id, allow, asks::By::Discord);
-    let text = match (state, asks::get(&ctx.paths, id)) {
+    match (state, asks::get(&ctx.paths, id)) {
         (Ok(s), Some(a)) => ask_message(&a, &s, lang),
         (Ok(s), None) => asks::state_text(&s, lang),
         (Err(e), _) => format!("⚠️ {e:#}"),
-    };
-    logged(
-        discord::update_pressed(token, i, &text),
-        "answering a button",
-    );
-}
-
-/// Choices for an option being typed: games or agents whose name contains what is typed.
-fn choices(ctx: &Ctx, what: &str, typed: &str) -> Vec<(String, String)> {
-    let typed = typed.to_lowercase();
-    let hit = |s: &str| typed.is_empty() || s.to_lowercase().contains(&typed);
-    match what {
-        "game" => rovibe_core::games::list_active(&ctx.db, None)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|g| hit(&g.slug) || hit(&g.name))
-            .map(|g| (g.name.clone(), g.slug))
-            .collect(),
-        "agent" => agents::list(&ctx.db, true, None)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|a| hit(&a.name) || a.game.as_deref().is_some_and(hit))
-            .map(|a| {
-                (
-                    format!(
-                        "{} ({}, {})",
-                        a.name,
-                        a.game.as_deref().unwrap_or("-"),
-                        a.state
-                    ),
-                    a.name,
-                )
-            })
-            .collect(),
-        _ => vec![],
-    }
-}
-
-fn games_text(ctx: &Ctx) -> String {
-    let list = rovibe_core::games::list_active(&ctx.db, None).unwrap_or_default();
-    if list.is_empty() {
-        return "No game yet: add one in RoVibe.".into();
-    }
-    list.iter()
-        .map(|g| format!("🎮 **{}** (`{}`)", g.name, g.slug))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// A slash command, or the autocompletion of one of its options. Only the owner gets anything.
-fn interaction(
-    ctx: &Ctx,
-    token: &str,
-    owner: &str,
-    i: &serde_json::Value,
-    owner_msgs: &mut VecDeque<Incoming>,
-    running: &mut Option<Running>,
-    state: &mut State,
-) {
-    let mine = discord::interaction_user(i) == Some(owner);
-    // Autocompletion: the owner's games and agents; nothing for anyone else.
-    if i["type"].as_u64() == Some(4) {
-        let list = match (mine, discord::focused(i)) {
-            (true, Some((what, typed))) => choices(ctx, what, typed),
-            _ => vec![],
-        };
-        logged(discord::autocomplete(token, i, &list), "autocomplete");
-        return;
-    }
-    if !matches!(i["type"].as_u64(), Some(2 | 3)) {
-        return;
-    }
-    if !mine {
-        logged(
-            discord::reply_interaction(token, i, "🔒 This bot is private.", true),
-            "answering a command",
-        );
-        return;
-    }
-    if i["type"].as_u64() == Some(3) {
-        return button(ctx, token, i);
-    }
-    let arg = |n: &str| discord::option(i, n).unwrap_or("").trim().to_string();
-    let channel = i["channel_id"]
-        .as_str()
-        .or_else(|| i["channel"]["id"].as_str())
-        .unwrap_or_default()
-        .to_string();
-    let reply = |text: &str| {
-        logged(
-            discord::reply_interaction(token, i, text, false),
-            "answering a command",
-        );
-    };
-    let name = i["data"]["name"].as_str().unwrap_or_default();
-    match name {
-        "help" => reply(HELP),
-        "games" => reply(&games_text(ctx)),
-        "agents" => {
-            let g = arg("game");
-            let text = agents_text(ctx);
-            if g.is_empty() {
-                reply(&text);
-            } else {
-                let lines: Vec<&str> = text
-                    .lines()
-                    .filter(|l| l.contains(&format!("({g})")))
-                    .collect();
-                reply(&if lines.is_empty() {
-                    format!("No agent on {g}.")
-                } else {
-                    lines.join("\n")
-                });
-            }
-        }
-        "stop" => {
-            let text = match running.take() {
-                Some(mut r) => {
-                    r.turn.kill();
-                    "⏹️ Stopped."
-                }
-                None => "Nothing is running.",
-            };
-            owner_msgs.clear();
-            reply(text);
-        }
-        "new" => {
-            state.session_id = None;
-            let _ = state.save(&ctx.paths);
-            reply("🆕 New conversation.");
-        }
-        "ask" => {
-            let text = arg("message");
-            if text.is_empty() {
-                return reply("Write your question in the message option.");
-            }
-            if logged(discord::defer_interaction(token, i), "answering /ask") {
-                if i["guild_id"].is_null() {
-                    state.channel_id = Some(channel.clone());
-                }
-                owner_msgs.push_back(Incoming {
-                    channel_id: channel,
-                    message_id: String::new(),
-                    text,
-                    direct: i["guild_id"].is_null(),
-                    interaction: i["token"].as_str().map(String::from),
-                });
-            }
-        }
-        "read" => {
-            let text = match agents::resolve(&ctx.db, &arg("agent")) {
-                Ok(a) => match agents::last_answer(&ctx.paths, a.id) {
-                    Some(t) => format!("**{}** ({}):\n{t}", a.name, a.state),
-                    None => match agents::screen(&a, 40) {
-                        Ok(sc) => {
-                            format!("**{}** ({}), its screen:\n```\n{sc}\n```", a.name, a.state)
-                        }
-                        Err(_) => format!(
-                            "**{}** ({}): {}",
-                            a.name,
-                            a.state,
-                            a.last_message.as_deref().unwrap_or("nothing to show yet")
-                        ),
-                    },
-                },
-                Err(e) => format!("⚠️ {e:#}"),
-            };
-            reply(&text);
-        }
-        // These take a few seconds: "thinking…" first, then the result in its place.
-        "start" | "send" | "stop-agent" => {
-            let app = i["application_id"].as_str().unwrap_or_default().to_string();
-            let itok = i["token"].as_str().unwrap_or_default().to_string();
-            if !logged(discord::defer_interaction(token, i), "answering a command") {
-                return;
-            }
-            let result: anyhow::Result<String> = match name {
-                "start" => rovibe_core::games::get(&ctx.db, &arg("game")).and_then(|g| {
-                    let model = arg("model");
-                    let a = agents::start(
-                        &ctx.db,
-                        &ctx.config,
-                        &ctx.paths,
-                        &g,
-                        &agents::StartOptions {
-                            task: arg("task"),
-                            model: (!model.is_empty()).then_some(model),
-                            permission_mode: ctx.config.discord.agent_permission_mode.clone(),
-                            ..Default::default()
-                        },
-                        &rovibe_exe(),
-                    )?;
-                    Ok(format!(
-                        "🚀 **{}** started on {}: I'll tell you when it finishes.",
-                        a.name, g.name
-                    ))
-                }),
-                "send" => agents::resolve(&ctx.db, &arg("agent")).and_then(|a| {
-                    orchestrator::send(
-                        &ctx.db,
-                        &ctx.config,
-                        &ctx.paths,
-                        &a,
-                        &arg("message"),
-                        &rovibe_exe(),
-                    )
-                    .map(|t| format!("📨 {t}"))
-                }),
-                _ => agents::resolve(&ctx.db, &arg("agent")).and_then(|a| {
-                    let a = agents::stop(&ctx.db, &a)?;
-                    let _ = ctx
-                        .db
-                        .execute("DELETE FROM agent_outbox WHERE agent_id = ?1", [a.id]);
-                    Ok(format!("⏹️ **{}** stopped.", a.name))
-                }),
-            };
-            let text = result.unwrap_or_else(|e| format!("⚠️ {e:#}"));
-            logged(
-                discord::finish_interaction(token, &app, &itok, &text),
-                "answering a command",
-            );
-        }
-        _ => reply("Unknown command: /help lists them."),
-    }
-}
-
-/// Discord refused an answer: say so in the bot's log (`<state>/logs/discord.log`). `true`: it went.
-fn logged(r: anyhow::Result<()>, what: &str) -> bool {
-    match r {
-        Ok(()) => true,
-        Err(e) => {
-            eprintln!("rovibe discord: {what}: {e:#}");
-            false
-        }
     }
 }
 
@@ -1126,10 +1008,10 @@ mod tests {
 
     #[test]
     fn a_question_and_its_buttons() {
-        assert_eq!(pressed("ask:17-4-9:yes"), Some(("17-4-9", true)));
-        assert_eq!(pressed("ask:17-4-9:no"), Some(("17-4-9", false)));
-        assert_eq!(pressed("ask:17-4-9:maybe"), None);
-        assert_eq!(pressed("other:17-4-9:yes"), None);
+        assert_eq!(ask_pressed("ask:17-4-9:yes"), Some(("17-4-9", true)));
+        assert_eq!(ask_pressed("ask:17-4-9:no"), Some(("17-4-9", false)));
+        assert_eq!(ask_pressed("ask:17-4-9:maybe"), None);
+        assert_eq!(ask_pressed("other:17-4-9:yes"), None);
         let a = asks::Ask {
             who: "Léa".into(),
             game: "Boat Game".into(),

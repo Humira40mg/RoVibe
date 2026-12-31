@@ -1,9 +1,10 @@
 # Discord bot and orchestrator
 
 Talk to RoVibe from anywhere, through a Discord bot of your own. You write to the bot; an **orchestrator**
-answers. It runs your agents: it starts new ones on your games, gives existing ones their next task, reads what
-they did, and tells you when one finishes, waits or fails. Leave the computer on, walk away, and keep working
-from your phone.
+answers. It runs your agents: it gives your employees missions and messages, reads what they did, and tells you
+when one finishes, waits or fails. Slash commands do the same without it: talk straight to one employee, look at
+their screen, accept a mission, publish a game. Leave the computer on, walk away, and keep working from your
+phone.
 
 - **No network setup.** The bot only makes outgoing connections to Discord (a WebSocket to Discord's gateway
   and HTTPS calls to its API), like the Discord app itself. Nothing listens on your computer; no port to open on
@@ -57,30 +58,68 @@ Write what you want done, as to a colleague: *"Add a daily reward to my-game, th
 an answer, no prefix or mention needed. The bot reacts 👀 when it reads your message, types while the
 orchestrator works, and answers in a reply.
 
-Or type `/` for the slash commands (descriptions in English or French, following your Discord language).
-Games and agents are suggested as you type.
+### Talk straight to one agent
+
+The orchestrator is not needed to talk to an employee (or to any other session). Their answer comes back in
+their own words, in the same channel, when their turn ends; so does a question they stop on.
+
+- **Reply** (Discord's Reply) to any message the bot posted for an agent: your reply goes to that agent.
+- **`/talk agent`**: from now on every message you write in this channel goes to that agent. `/talk` alone goes back
+  to the orchestrator. The setting is per channel, so a server can have one channel per employee.
+- **`/send agent message`**, or the **Write** button under an agent, for one message.
+
+An employee on a break is woken: the same conversation goes on when Claude Code can resume it, else a new one starts
+on the game they last worked on (or the one given in the `game` option). One who is working reads the message when
+their turn ends. Pictures and files sent with a message are saved on the computer and given to the agent. Agents
+of another CLI ([`AGENT_CLIS.md`](AGENT_CLIS.md)) get the message, but do not tell RoVibe what they answer: `/read`
+shows the end of their screen.
+
+### Slash commands
+
+Type `/` (descriptions in English or French, following your Discord language; the answers follow RoVibe's
+language). Games, agents and models are suggested as you type.
 
 | Command | What it does |
 |---|---|
+| `/agents [game]` | Everyone and what each is doing; the menu opens one, with buttons: Write, Talk here, See their screen, Resolve, Stop |
+| `/talk [agent]` | This channel's messages go straight to that agent; alone: back to the orchestrator |
+| `/send agent message [file] [game]` | One message to an agent |
+| `/read agent [messages]` | The last thing they said, or the last messages of your conversation (up to 10) |
+| `/screen agent` | The latest picture of their work in Studio |
+| `/mission agent task [game] [file]` | Gives an employee a mission, in a fresh session |
+| `/missions [agent]` | Open missions; the menu opens one: Accept, Send back (with what to redo), Continue |
+| `/resolve agent` | Closes the conversation of an employee who waits for you: they go on a break |
+| `/stop [agent]` | Stops an agent; alone: the orchestrator's current answer |
+| `/model agent model [effort] [now]` | Changes the model an employee works with |
+| `/games` | Your games, who works on each, unanswered feedback |
+| `/publish game` | Checks the game, then publishes it to players once you press the button |
+| `/stats game` | Players online now, today's numbers |
+| `/feedback game` | What players wrote and nobody answered |
+| `/today` | What the team did today and what it cost |
+| `/report agent` | An employee's last report of a day of work |
 | `/ask message` | Asks the orchestrator, like a plain message |
-| `/agents [game]` | The agents and what each is doing (instant, no orchestrator turn) |
-| `/games` | Your games |
-| `/start game task [model]` | Starts a new agent on a game with a task |
-| `/send agent message` | Gives an existing agent its next task or an answer |
-| `/read agent` | What an agent answered last |
-| `/stop-agent agent` | Stops an agent |
-| `/stop` | Stops the orchestrator's current answer |
 | `/new` | Starts a new conversation with the orchestrator |
+| `/notify mode` | What you get when an agent finishes, waits or fails: the orchestrator's summary, the agent's own words, or nothing |
 | `/help` | How to use the bot |
 
-`/start`, `/send`, `/read` and `/stop-agent` act directly, without an orchestrator turn. The older `!agents`,
-`!stop`, `!new` and `!help` still work.
+All but `/ask` act at once, without an orchestrator turn. `!agents`, `!stop`, `!new` and `!help` still work.
+
+### Publish a game
+
+`/publish` runs the same checks as the window's dialog ([`PUBLISH.md`](PUBLISH.md#publishing-to-players-you)): the
+place is assembled, compared with the one on Roblox, and the bot shows what would go out and who is still working on
+the game. Nothing is sent until you press **Publish to players**. The button works once, for 10 minutes, and only for
+what was shown: if the game changed since, type `/publish` again. When the place on Roblox holds work the world does
+not have, there is no button: that decision is made in the window.
+
+### When agents finish
 
 When an agent finishes, waits for something or fails, the orchestrator reads what it did and reports to you
 in a few lines. When your request is not finished and the next step is clear, it gives the agent its next
 task itself; when it is unclear, risky or costly, it asks you. To keep agents from bouncing work forever, it
 does this at most `max_auto_turns` times in a row (6) without a message from you; after that you get plain
-notices until you write again.
+notices until you write again. `/notify` changes this; an agent you wrote to yourself always answers you directly,
+never through the orchestrator.
 
 When an agent wants to run a test with several players, the bot sends you the question with two buttons,
 **Allow the test** and **Refuse**. RoVibe asks on your screen at the same time; the first answer counts, and the
@@ -92,16 +131,24 @@ See [`STUDIO_PLUGIN.md`](STUDIO_PLUGIN.md#you-allow-each-test).
 - **The orchestrator** is a Claude Code conversation run one turn at a time (`claude -p --resume`) in
   `<state dir>/orchestrator/`. It cannot edit files or run commands: it has the `rovibe-orchestrator` MCP tools
   (`rovibe mcp --orchestrator`) and RoVibe's read-only tools (games, memory, stats, asset search).
-- **Its tools:** `agents_overview` (games and agents, states, last summaries, messages waiting),
-  `agent_read` (an agent's full last answer and the end of its screen), `agent_start` (a new agent on a game,
-  with a task), `agent_send` (the next task or an answer for an existing agent), `agent_stop`. Agents never get
-  these tools: only the orchestrator starts agents.
+- **Its tools:** `agents_overview` (games, employees and agents, states, last summaries, messages waiting),
+  `agent_read` (an agent's full last answer and the end of its screen), `agent_start` (a mission for an employee, or
+  a new agent on a game), `agent_send` (the next task or an answer, to an employee by name or to a session),
+  `agent_stop`. Agents never get these tools. The orchestrator has none that publishes.
+- **Commands and buttons** each run on their own thread: Discord wants a first answer within 3 seconds, and stopping
+  or waking an agent takes longer. They call the same code as the window and the CLI. Everything is refused to
+  anyone but the owner, buttons and forms included.
+- **Following an answer.** Writing to an agent makes the bot *follow* it (`state.json`, so a restart forgets
+  nothing): the end of its turn, its question or its failure is posted where you wrote, and is kept out of what the
+  orchestrator is told. The bot also remembers which of its messages speak for whom, for your replies.
+- **Publishing** is done by the window, never by the bot's process, which has no code for it: the bot asks through
+  the pipe the window opened when it started it. A bot run from a terminal cannot publish.
 - **Giving an agent a message.** A tmux agent gets it typed into its session. A Claude Code background session
   cannot be typed into from outside, so RoVibe stops it and resumes it with the message
   (`claude --bg --resume <session>`): the conversation goes on where it was. While such an agent is working,
   the message waits (table `agent_outbox`) and is delivered when its turn ends. An agent waiting on a
-  permission prompt or a question cannot be answered from Discord: the orchestrator tells you what it asks, and
-  whatever you want it to do instead replaces the pending question.
+  permission prompt or a question cannot be answered from Discord: you are told what it asks, and whatever you
+  want it to do instead replaces the pending question.
 - **Events.** The bot checks the agents every few seconds (their hooks record what they do; Claude Code's list
   is checked every 20 s). Several agents finishing together make one orchestrator turn.
 - **Unattended agents.** Nobody is at the computer to answer a permission prompt, so set a permission mode that
@@ -117,14 +164,15 @@ See [`STUDIO_PLUGIN.md`](STUDIO_PLUGIN.md#you-allow-each-test).
 enabled = true
 owner_id = "123456789012345678"   # the only account the bot answers
 # model = "sonnet"                # the orchestrator's model; default: Claude Code's
-events = "orchestrator"           # or "notify" (plain messages), "off"
+events = "orchestrator"           # or "notify" (the agents' own words), "off"; `/notify` changes it too
 max_auto_turns = 6
 turn_timeout_min = 15
 # agent_permission_mode = "acceptEdits"
 ```
 
 The bot reads its settings when it starts: saving them in the window restarts it. With `enabled = false` a
-bot started by the window stops within 20 s.
+bot started by the window stops within 20 s. What `/notify` chose is kept with the bot's state, and holds until
+`events` is changed here.
 
 ## Troubleshooting
 
