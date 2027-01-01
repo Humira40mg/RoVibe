@@ -109,7 +109,8 @@ RoVibe puts everything a multi-agent Roblox workflow needs into one keyboard-dri
   it, a microphone in every text field of the window and in the Studio plugin's panel; employees' replies read
   aloud by a small local voice (Piper), installed in one click ([`docs/VOICE.md`](docs/VOICE.md));
 - a Discord bot of your own (outgoing connections only, answers its owner alone): an orchestrator you talk to
-  from anywhere starts agents on your games, gives them their next tasks and reports when they finish
+  from anywhere runs your agents and reports when they finish, and slash commands talk straight to one of
+  them, show their work, accept missions and publish a game after you confirm
   ([`docs/DISCORD.md`](docs/DISCORD.md)).
 
 The roadmap is in [`docs/PLAN.md`](docs/PLAN.md); measurements are in [`docs/MEASUREMENTS.md`](docs/MEASUREMENTS.md).

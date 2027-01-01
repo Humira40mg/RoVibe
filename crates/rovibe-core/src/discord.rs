@@ -8,7 +8,7 @@
 //! anything reads it, in direct messages and in servers alike. It answers every message of the owner:
 //! in a server that needs the Message Content intent (Developer Portal › Bot); without it, only
 //! direct messages and messages that mention the bot carry their text, and the bot says so once.
-//! Slash commands (`/ask`, `/agents`, `/start`…) work everywhere and need no intent.
+//! Slash commands (botcmds.rs) work everywhere and need no intent.
 
 use std::io::ErrorKind;
 use std::net::TcpStream;
@@ -50,10 +50,51 @@ pub struct Incoming {
     pub channel_id: String,
     pub message_id: String,
     pub text: String,
+    /// Files sent with it: (name, address).
+    pub files: Vec<(String, String)>,
+    /// The message it replies to (Discord's Reply), if any.
+    pub reply_to: Option<String>,
     /// Direct message (else a server channel).
     pub direct: bool,
     /// Asked with `/ask`: the interaction token, to put the answer in place of "thinking…".
     pub interaction: Option<String>,
+}
+
+impl Incoming {
+    /// The text with the addresses of its files (for the orchestrator, which cannot open them itself).
+    pub fn with_files(&self) -> String {
+        let mut t = self.text.clone();
+        for (name, url) in &self.files {
+            t.push_str(&format!("\n(attached file: {name} {url})"));
+        }
+        t.trim().to_string()
+    }
+}
+
+/// A message the bot posts: text (cut into several messages when long), buttons and menus under the last
+/// one, and a picture or file.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Out {
+    pub text: String,
+    /// Action rows (see [`row`], [`menu`]).
+    pub rows: Vec<Value>,
+    /// Name and content.
+    pub file: Option<(String, Vec<u8>)>,
+}
+
+impl From<String> for Out {
+    fn from(text: String) -> Out {
+        Out {
+            text,
+            ..Out::default()
+        }
+    }
+}
+
+impl From<&str> for Out {
+    fn from(text: &str) -> Out {
+        text.to_string().into()
+    }
 }
 
 /// What the gateway thread reports.
@@ -102,25 +143,61 @@ pub fn accept(msg: &Value, owner_id: &str, bot_id: &str) -> Option<Incoming> {
             text = text.replace(&tag, "");
         }
     }
-    let mut text = text.trim().to_string();
-    if let Some(att) = msg["attachments"].as_array() {
-        for a in att {
-            if let (Some(name), Some(url)) = (a["filename"].as_str(), a["url"].as_str()) {
-                text.push_str(&format!("\n(attached file: {name} {url})"));
-            }
-        }
-    }
     let text = text.trim().to_string();
-    if text.is_empty() {
+    let files: Vec<(String, String)> = msg["attachments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(attachment)
+        .collect();
+    if text.is_empty() && files.is_empty() {
         return None;
     }
     Some(Incoming {
         channel_id: msg["channel_id"].as_str()?.to_string(),
         message_id: msg["id"].as_str().unwrap_or_default().to_string(),
         text,
+        files,
+        reply_to: msg["message_reference"]["message_id"]
+            .as_str()
+            .map(String::from),
         direct,
         interaction: None,
     })
+}
+
+/// The name and address of an attachment object.
+fn attachment(a: &Value) -> Option<(String, String)> {
+    Some((
+        a["filename"].as_str()?.to_string(),
+        a["url"].as_str()?.to_string(),
+    ))
+}
+
+/// Biggest file taken from a message.
+const MAX_DOWNLOAD: u64 = 50 * 1024 * 1024;
+
+/// Downloads a file the owner sent, from Discord's own servers only.
+pub fn download(url: &str) -> anyhow::Result<Vec<u8>> {
+    let ours = ["https://cdn.discordapp.com/", "https://media.discordapp.net/"]
+        .iter()
+        .any(|b| url.starts_with(b))
+        // The stand-in of the tests.
+        || (api_base() != API && url.starts_with(&api_base()));
+    anyhow::ensure!(ours, "not a file kept by Discord");
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(120)))
+        .build()
+        .into();
+    agent
+        .get(url)
+        .call()
+        .context("downloading the file from Discord")?
+        .body_mut()
+        .with_config()
+        .limit(MAX_DOWNLOAD)
+        .read_to_vec()
+        .context("downloading the file from Discord")
 }
 
 /// Cuts a long answer into messages Discord accepts: at a line break when there is one, never inside
@@ -170,10 +247,21 @@ pub fn split(text: &str, max: usize) -> Vec<String> {
     out
 }
 
-/// Calls the Discord API with the bot token. `None` body: GET.
+/// Calls the Discord API with the bot token.
 pub fn api(token: &str, method: &str, path: &str, body: Option<&Value>) -> anyhow::Result<Value> {
+    let bytes = body.map_or_else(|| b"{}".to_vec(), |b| b.to_string().into_bytes());
+    call(token, method, path, "application/json", &bytes)
+}
+
+fn call(
+    token: &str,
+    method: &str,
+    path: &str,
+    content_type: &str,
+    body: &[u8],
+) -> anyhow::Result<Value> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
+        .timeout_global(Some(Duration::from_secs(60)))
         .http_status_as_error(false)
         .build()
         .into();
@@ -181,32 +269,28 @@ pub fn api(token: &str, method: &str, path: &str, body: Option<&Value>) -> anyho
     let auth = format!("Bot {token}");
     let ua = "DiscordBot (https://github.com/Humira40mg/RoVibe, 0.1)";
     for attempt in 0..3 {
-        let resp = match (method, body) {
-            ("GET", _) => agent
-                .get(&url)
-                .header("Authorization", &auth)
-                .header("User-Agent", ua)
-                .call(),
-            ("DELETE", _) => agent
-                .delete(&url)
-                .header("Authorization", &auth)
-                .header("User-Agent", ua)
-                .call(),
-            ("PATCH", b) => agent
-                .patch(&url)
-                .header("Authorization", &auth)
-                .header("User-Agent", ua)
-                .send_json(b.cloned().unwrap_or(json!({}))),
-            ("PUT", b) => agent
-                .put(&url)
-                .header("Authorization", &auth)
-                .header("User-Agent", ua)
-                .send_json(b.cloned().unwrap_or(json!({}))),
-            (_, b) => agent
-                .post(&url)
-                .header("Authorization", &auth)
-                .header("User-Agent", ua)
-                .send_json(b.cloned().unwrap_or(json!({}))),
+        let resp = match method {
+            "GET" | "DELETE" => {
+                let r = if method == "GET" {
+                    agent.get(&url)
+                } else {
+                    agent.delete(&url)
+                };
+                r.header("Authorization", &auth)
+                    .header("User-Agent", ua)
+                    .call()
+            }
+            _ => {
+                let r = match method {
+                    "PATCH" => agent.patch(&url),
+                    "PUT" => agent.put(&url),
+                    _ => agent.post(&url),
+                };
+                r.header("Authorization", &auth)
+                    .header("User-Agent", ua)
+                    .header("Content-Type", content_type)
+                    .send(body)
+            }
         };
         // Network trouble: try again shortly (an answer must not be lost to a blip).
         let mut resp = match resp {
@@ -233,6 +317,59 @@ pub fn api(token: &str, method: &str, path: &str, body: Option<&Value>) -> anyho
         return Ok(v);
     }
     bail!("Discord {method} {path}: no answer after 3 tries")
+}
+
+/// One message's JSON, with its file when it has one (multipart).
+fn put(
+    token: &str,
+    method: &str,
+    path: &str,
+    json: &Value,
+    file: Option<&(String, Vec<u8>)>,
+) -> anyhow::Result<Value> {
+    let Some((name, content)) = file else {
+        return api(token, method, path, Some(json));
+    };
+    let name: String = name
+        .chars()
+        .filter(|c| !matches!(c, '"' | '\r' | '\n' | '\\'))
+        .collect();
+    let edge = "rovibe-5f2c81d0a7e94b36";
+    let mut b = format!(
+        "--{edge}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n\
+         {json}\r\n--{edge}\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"{name}\"\r\n\
+         Content-Type: application/octet-stream\r\n\r\n"
+    )
+    .into_bytes();
+    b.extend_from_slice(content);
+    b.extend_from_slice(format!("\r\n--{edge}--\r\n").as_bytes());
+    call(
+        token,
+        method,
+        path,
+        &format!("multipart/form-data; boundary={edge}"),
+        &b,
+    )
+}
+
+/// The messages `o` makes: the file goes with the first, the buttons under the last.
+fn parts(o: &Out) -> Vec<Value> {
+    let mut texts = split(&o.text, MAX_LEN);
+    if texts.is_empty() {
+        texts.push(if o.file.is_some() { "" } else { "…" }.into());
+    }
+    let last = texts.len() - 1;
+    texts
+        .into_iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let mut m = json!({ "content": t, "allowed_mentions": { "parse": [] } });
+            if i == last && !o.rows.is_empty() {
+                m["components"] = json!(o.rows);
+            }
+            m
+        })
+        .collect()
 }
 
 /// The bot behind a token: (id, name). Checks the token.
@@ -266,19 +403,79 @@ pub fn send(
     text: &str,
     reply_to: Option<&str>,
 ) -> anyhow::Result<()> {
-    for (i, part) in split(text, MAX_LEN).into_iter().enumerate() {
-        let mut body = json!({ "content": part, "allowed_mentions": { "parse": [] } });
+    if text.trim().is_empty() {
+        return Ok(());
+    }
+    post(token, channel_id, &text.into(), reply_to).map(|_| ())
+}
+
+/// Posts a message in a channel; returns the ids of the messages it made.
+pub fn post(
+    token: &str,
+    channel_id: &str,
+    o: &Out,
+    reply_to: Option<&str>,
+) -> anyhow::Result<Vec<String>> {
+    let mut ids = vec![];
+    for (i, mut body) in parts(o).into_iter().enumerate() {
         if let (0, Some(id)) = (i, reply_to.filter(|s| !s.is_empty())) {
             body["message_reference"] = json!({ "message_id": id, "fail_if_not_exists": false });
         }
-        api(
+        let v = put(
             token,
             "POST",
             &format!("/channels/{channel_id}/messages"),
-            Some(&body),
+            &body,
+            o.file.as_ref().filter(|_| i == 0),
         )?;
+        ids.extend(v["id"].as_str().map(String::from));
     }
-    Ok(())
+    Ok(ids)
+}
+
+/// Button colours.
+pub const BLUE: u64 = 1;
+pub const GREY: u64 = 2;
+pub const GREEN: u64 = 3;
+pub const RED: u64 = 4;
+/// Longest id of a button, a menu or one of its choices.
+pub const MAX_ID: usize = 100;
+
+fn short(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    s.chars().take(max - 1).chain(['…']).collect()
+}
+
+/// A row of buttons (id, label, colour), five at most. A button whose id Discord would refuse is left out.
+pub fn row(buttons: &[(String, String, u64)]) -> Value {
+    let list: Vec<Value> = buttons
+        .iter()
+        .filter(|b| b.0.chars().count() <= MAX_ID)
+        .take(5)
+        .map(|(id, label, style)| json!({ "type": 2, "style": style, "label": short(label, 80), "custom_id": id }))
+        .collect();
+    json!({ "type": 1, "components": list })
+}
+
+/// A drop-down menu: choices are (value, label, description), 25 at most.
+pub fn menu(id: &str, placeholder: &str, choices: &[(String, String, String)]) -> Value {
+    let list: Vec<Value> = choices
+        .iter()
+        .filter(|c| c.0.chars().count() <= MAX_ID)
+        .take(25)
+        .map(|(value, label, desc)| {
+            let mut o = json!({ "value": value, "label": short(label, 100) });
+            if !desc.trim().is_empty() {
+                o["description"] = json!(short(desc.trim(), 100));
+            }
+            o
+        })
+        .collect();
+    json!({ "type": 1, "components": [{
+        "type": 3, "custom_id": id, "placeholder": short(placeholder, 150), "options": list,
+    }]})
 }
 
 /// Two buttons under a message: yes (green) and no (red), with the ids Discord sends back.
@@ -691,129 +888,13 @@ fn gateway_once(
 // ---------------------------------------------------------------------------------------------
 // Slash commands
 
-/// Option types of Discord's application commands.
-const STRING: u64 = 3;
-
-fn opt(name: &str, en: &str, fr: &str, required: bool, autocomplete: bool) -> Value {
-    json!({
-        "type": STRING, "name": name, "description": en,
-        "description_localizations": { "fr": fr },
-        "required": required, "autocomplete": autocomplete,
-    })
-}
-
-fn cmd(name: &str, en: &str, fr: &str, options: Vec<Value>) -> Value {
-    json!({
-        "name": name, "type": 1, "description": en,
-        "description_localizations": { "fr": fr },
-        "options": options,
-        // Usable whichever way the app was added: to a server (0) or to your own account (1, "Add
-        // to My Apps", the bot then shares no server with you). Contexts: servers, direct messages
-        // with the bot, and other DMs and group DMs (only for an app added to your account).
-        "contexts": [0, 1, 2],
-        "integration_types": [0, 1],
-    })
-}
-
-/// The bot's slash commands (registered for the whole application when the bot connects).
-pub fn commands() -> Value {
-    json!([
-        cmd(
-            "ask",
-            "Ask the orchestrator anything: it runs your agents for you",
-            "Demande n'importe quoi à l'orchestrateur : il pilote tes agents pour toi",
-            vec![opt(
-                "message",
-                "What you want",
-                "Ce que tu veux",
-                true,
-                false
-            )],
-        ),
-        cmd(
-            "agents",
-            "Your agents and what each one is doing",
-            "Tes agents et ce que fait chacun",
-            vec![opt(
-                "game",
-                "Only this game",
-                "Seulement ce jeu",
-                false,
-                true
-            )],
-        ),
-        cmd("games", "Your games", "Tes jeux", vec![]),
-        cmd(
-            "start",
-            "Start a new agent on a game with a task",
-            "Lance un nouvel agent sur un jeu avec une tâche",
-            vec![
-                opt("game", "The game", "Le jeu", true, true),
-                opt(
-                    "task",
-                    "The whole task: goal, constraints, what done means",
-                    "La tâche complète : but, contraintes, quand c'est fini",
-                    true,
-                    false
-                ),
-                opt(
-                    "model",
-                    "Claude model (sonnet, opus…); default from RoVibe",
-                    "Modèle Claude (sonnet, opus…) ; par défaut celui de RoVibe",
-                    false,
-                    false
-                ),
-            ],
-        ),
-        cmd(
-            "send",
-            "Give an agent its next task, or answer its question",
-            "Donne sa prochaine tâche à un agent, ou réponds à sa question",
-            vec![
-                opt("agent", "The agent", "L'agent", true, true),
-                opt("message", "The message", "Le message", true, false),
-            ],
-        ),
-        cmd(
-            "read",
-            "What an agent did: its last answer",
-            "Ce qu'a fait un agent : sa dernière réponse",
-            vec![opt("agent", "The agent", "L'agent", true, true)],
-        ),
-        cmd(
-            "stop-agent",
-            "Stop an agent (its conversation is kept)",
-            "Arrête un agent (sa conversation est gardée)",
-            vec![opt("agent", "The agent", "L'agent", true, true)],
-        ),
-        cmd(
-            "stop",
-            "Stop the orchestrator's current answer",
-            "Arrête la réponse en cours de l'orchestrateur",
-            vec![],
-        ),
-        cmd(
-            "new",
-            "Start a new conversation with the orchestrator",
-            "Commence une nouvelle conversation avec l'orchestrateur",
-            vec![],
-        ),
-        cmd(
-            "help",
-            "How to use the bot",
-            "Comment utiliser le bot",
-            vec![]
-        ),
-    ])
-}
-
 /// Registers the slash commands (replaces the application's whole list: idempotent).
 pub fn register(token: &str, app_id: &str) -> anyhow::Result<()> {
     api(
         token,
         "PUT",
         &format!("/applications/{app_id}/commands"),
-        Some(&commands()),
+        Some(&crate::botcmds::commands()),
     )?;
     Ok(())
 }
@@ -832,6 +913,27 @@ pub fn option<'a>(i: &'a Value, name: &str) -> Option<&'a str> {
         .iter()
         .find(|o| o["name"].as_str() == Some(name))?["value"]
         .as_str()
+}
+
+/// A number or yes/no option.
+pub fn option_value<'a>(i: &'a Value, name: &str) -> &'a Value {
+    i["data"]["options"]
+        .as_array()
+        .and_then(|l| l.iter().find(|o| o["name"].as_str() == Some(name)))
+        .map_or(&Value::Null, |o| &o["value"])
+}
+
+/// The file given to an option: (name, address).
+pub fn option_file(i: &Value, name: &str) -> Option<(String, String)> {
+    attachment(&i["data"]["resolved"]["attachments"][option(i, name)?])
+}
+
+/// What was typed in the window opened by [`open_form`].
+pub fn typed(i: &Value) -> Option<&str> {
+    i["data"]["components"]
+        .as_array()?
+        .iter()
+        .find_map(|c| c["component"]["value"].as_str())
 }
 
 /// The option being typed (autocompletion): (name, what is typed so far).
@@ -860,28 +962,34 @@ pub fn update_pressed(token: &str, i: &Value, text: &str) -> anyhow::Result<()> 
     callback(token, i, json!({ "type": 7, "data": plain(text) }))
 }
 
-/// Answers an interaction at once. `private`: only the user sees it.
+/// Answers an interaction at once with a short text. `private`: only the user sees it.
 pub fn reply_interaction(token: &str, i: &Value, text: &str, private: bool) -> anyhow::Result<()> {
-    let mut parts = split(text, MAX_LEN);
-    if parts.is_empty() {
-        parts.push("…".into());
-    }
-    let mut data = json!({ "content": parts[0], "allowed_mentions": { "parse": [] } });
+    let mut data = json!({ "content": short(text, MAX_LEN), "allowed_mentions": { "parse": [] } });
     if private {
         data["flags"] = json!(64);
     }
-    callback(token, i, json!({ "type": 4, "data": data }))?;
-    if let (Some(app), Some(tok)) = (i["application_id"].as_str(), i["token"].as_str()) {
-        for p in &parts[1..] {
-            followup(token, app, tok, p)?;
-        }
-    }
-    Ok(())
+    callback(token, i, json!({ "type": 4, "data": data }))
 }
 
 /// "The bot is thinking…": the answer comes later (`finish_interaction`, within 15 minutes).
 pub fn defer_interaction(token: &str, i: &Value) -> anyhow::Result<()> {
     callback(token, i, json!({ "type": 5 }))
+}
+
+/// Opens a window with one text box, as the answer to a button. `id` comes back with what was typed
+/// ([`typed`]).
+pub fn open_form(token: &str, i: &Value, id: &str, title: &str, label: &str) -> anyhow::Result<()> {
+    callback(
+        token,
+        i,
+        json!({ "type": 9, "data": {
+            "custom_id": id,
+            "title": short(title, 45),
+            "components": [{ "type": 18, "label": short(label, 45), "component": {
+                "type": 4, "custom_id": "text", "style": 2, "max_length": 4000, "required": true,
+            }}],
+        }}),
+    )
 }
 
 /// Offers autocompletion choices: (shown name, value).
@@ -894,16 +1002,6 @@ pub fn autocomplete(token: &str, i: &Value, choices: &[(String, String)]) -> any
     callback(token, i, json!({ "type": 8, "data": { "choices": list } }))
 }
 
-fn followup(token: &str, app_id: &str, itoken: &str, text: &str) -> anyhow::Result<()> {
-    api(
-        token,
-        "POST",
-        &format!("/webhooks/{app_id}/{itoken}"),
-        Some(&json!({ "content": text, "allowed_mentions": { "parse": [] } })),
-    )?;
-    Ok(())
-}
-
 /// Puts the answer of a deferred interaction in place of "thinking…" (more messages when long).
 pub fn finish_interaction(
     token: &str,
@@ -911,20 +1009,35 @@ pub fn finish_interaction(
     itoken: &str,
     text: &str,
 ) -> anyhow::Result<()> {
-    let mut parts = split(text, MAX_LEN);
-    if parts.is_empty() {
-        parts.push("(no answer)".into());
+    finish(token, app_id, itoken, &text.into()).map(|_| ())
+}
+
+/// The same with buttons and a file; returns the ids of the messages.
+pub fn finish(token: &str, app_id: &str, itoken: &str, o: &Out) -> anyhow::Result<Vec<String>> {
+    let mut ids = vec![];
+    for (i, mut body) in parts(o).into_iter().enumerate() {
+        let (method, path) = if i == 0 {
+            // Buttons of an earlier version of the message go away.
+            if body["components"].is_null() {
+                body["components"] = json!([]);
+            }
+            (
+                "PATCH",
+                format!("/webhooks/{app_id}/{itoken}/messages/@original"),
+            )
+        } else {
+            ("POST", format!("/webhooks/{app_id}/{itoken}"))
+        };
+        let v = put(
+            token,
+            method,
+            &path,
+            &body,
+            o.file.as_ref().filter(|_| i == 0),
+        )?;
+        ids.extend(v["id"].as_str().map(String::from));
     }
-    api(
-        token,
-        "PATCH",
-        &format!("/webhooks/{app_id}/{itoken}/messages/@original"),
-        Some(&json!({ "content": parts[0], "allowed_mentions": { "parse": [] } })),
-    )?;
-    for p in &parts[1..] {
-        followup(token, app_id, itoken, p)?;
-    }
-    Ok(())
+    Ok(ids)
 }
 
 #[cfg(test)]
@@ -990,28 +1103,50 @@ mod tests {
         assert!(accept(&pin, OWNER, BOT).is_none());
         let mut file = msg(OWNER, None, "", &[]);
         file["attachments"] = json!([{ "filename": "a.png", "url": "https://cdn/x.png" }]);
-        assert!(accept(&file, OWNER, BOT).unwrap().text.contains("a.png"));
+        file["message_reference"] = json!({ "message_id": "77" });
+        let got = accept(&file, OWNER, BOT).unwrap();
+        assert!(got.text.is_empty() && got.with_files().contains("a.png https://cdn/x.png"));
+        assert_eq!(got.reply_to.as_deref(), Some("77"));
     }
 
     #[test]
-    fn slash_commands_are_valid() {
-        let c = commands();
-        let list = c.as_array().unwrap();
-        assert!(list.len() >= 8);
-        for cm in list {
-            let name = cm["name"].as_str().unwrap();
-            assert!(name.len() <= 32 && name == name.to_lowercase() && !name.contains(' '));
-            let d = cm["description"].as_str().unwrap();
-            assert!(!d.is_empty() && d.chars().count() <= 100, "{name}: {d}");
-            let fr = cm["description_localizations"]["fr"].as_str().unwrap();
-            assert!(fr.chars().count() <= 100, "{name}: {fr}");
-            for o in cm["options"].as_array().unwrap() {
-                assert!(o["description"].as_str().unwrap().chars().count() <= 100);
-            }
-            // Shown for an app added to a server and for one added to the owner's account.
-            assert_eq!(cm["integration_types"], json!([0, 1]), "{name}");
-            assert_eq!(cm["contexts"], json!([0, 1, 2]), "{name}");
+    fn buttons_go_under_the_last_part() {
+        let o = Out {
+            text: "line\n".repeat(900),
+            rows: vec![row(&[
+                ("a:1".into(), "Go".into(), GREEN),
+                ("x".repeat(101), "Refused by Discord".into(), GREY),
+            ])],
+            file: None,
+        };
+        let p = parts(&o);
+        assert!(p.len() > 1);
+        assert!(p[0]["components"].is_null());
+        let b = &p.last().unwrap()["components"][0]["components"];
+        assert_eq!(b.as_array().unwrap().len(), 1);
+        let m = menu(
+            "pick",
+            "Choose",
+            &[("v".into(), "L".repeat(200), String::new())],
+        );
+        let o = &m["components"][0]["options"][0];
+        assert_eq!(o["label"].as_str().unwrap().chars().count(), 100);
+        assert!(o["description"].is_null());
+    }
+
+    #[test]
+    fn files_come_from_discord_only() {
+        for bad in [
+            "https://example.com/a.png",
+            "http://cdn.discordapp.com/a.png",
+            "https://cdn.discordapp.com.evil.org/a.png",
+        ] {
+            assert!(download(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn what_an_interaction_holds() {
         let i = json!({
             "member": { "user": { "id": OWNER } },
             "data": { "options": [
@@ -1022,6 +1157,19 @@ mod tests {
         assert_eq!(interaction_user(&i), Some(OWNER));
         assert_eq!(option(&i, "task"), Some("x"));
         assert_eq!(focused(&i), Some(("game", "sh")));
+        let form = json!({ "data": { "components": [
+            { "type": 18, "component": { "type": 4, "custom_id": "text", "value": "hello" } },
+        ]}});
+        assert_eq!(typed(&form), Some("hello"));
+        let f = json!({ "data": {
+            "options": [{ "name": "file", "type": 11, "value": "5" }, { "name": "n", "value": 3 }],
+            "resolved": { "attachments": { "5": { "filename": "a.png", "url": "https://x" } } },
+        }});
+        assert_eq!(
+            option_file(&f, "file"),
+            Some(("a.png".into(), "https://x".into()))
+        );
+        assert_eq!(option_value(&f, "n").as_i64(), Some(3));
         assert_eq!(
             interaction_user(&json!({ "user": { "id": "5" } })),
             Some("5")

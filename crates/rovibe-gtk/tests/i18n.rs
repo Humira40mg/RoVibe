@@ -1,4 +1,4 @@
-//! Every text of the window wrapped in `tr!` / `tr_noop!` / `i18n::tr` (and every question and
+//! Every text of the window and of the Discord bot wrapped in `tr!` / `tr_noop!` / `i18n::tr` (and every question and
 //! document heading of the game design interview) has a translation in each catalog of `rovibe-core/i18n/`, and no catalog keeps texts
 //! that are gone from the code.
 
@@ -103,6 +103,7 @@ fn all_texts() -> BTreeSet<String> {
     for f in rust_files(&gtk.join("src"))
         .into_iter()
         .chain(rust_files(&core.join("src")))
+        .chain(rust_files(&gtk.join("../rovibe-cli/src")))
     {
         texts_of(&std::fs::read_to_string(&f).unwrap(), &mut texts);
     }

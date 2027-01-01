@@ -17,6 +17,7 @@ mod blender_cmd;
 mod check_cmd;
 mod cloud_cmd;
 mod daily_timer;
+mod discord_actions;
 mod discord_cmd;
 mod feedback_cmd;
 mod gdd_cmd;

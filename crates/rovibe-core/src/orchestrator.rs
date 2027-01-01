@@ -61,9 +61,47 @@ pub struct State {
     pub auto_turns: u32,
     /// The owner was told once that the Message Content intent is off.
     pub content_intent_told: bool,
+    /// Channels where the owner talks to one agent (`/talk`): channel, [`crate::bot::Who::key`].
+    pub talk: BTreeMap<String, String>,
+    /// Messages of the owner whose answer has not come yet.
+    pub follows: Vec<crate::bot::Follow>,
+    /// Messages of the bot that speak for an agent (message, key), newest last: replying to one
+    /// writes to that agent.
+    pub said_by: Vec<(String, String)>,
+    /// `/notify`: what replaces `[discord] events`, and the setting it replaced (once that one changes,
+    /// it counts again).
+    pub events: Option<(String, String)>,
 }
 
+/// How many messages of the bot are remembered as an agent's.
+const SAID_BY: usize = 300;
+
 impl State {
+    /// Remembers that these messages of the bot speak for `key`.
+    pub fn said(&mut self, messages: Vec<String>, key: &str) {
+        self.said_by
+            .extend(messages.into_iter().map(|m| (m, key.to_string())));
+        let n = self.said_by.len().saturating_sub(SAID_BY);
+        self.said_by.drain(..n);
+    }
+
+    /// The agent a message of the bot speaks for.
+    pub fn speaker(&self, message: &str) -> Option<&str> {
+        self.said_by
+            .iter()
+            .rev()
+            .find(|(m, _)| m == message)
+            .map(|(_, k)| k.as_str())
+    }
+
+    /// What to do when an agent finishes, waits or fails: `/notify`'s choice, else the setting.
+    pub fn events_mode<'a>(&'a self, setting: &'a str) -> &'a str {
+        match &self.events {
+            Some((mode, was)) if was == setting => mode,
+            _ => setting,
+        }
+    }
+
     pub fn load(paths: &Paths) -> State {
         std::fs::read_to_string(dir(paths).join("state.json"))
             .ok()
@@ -87,14 +125,17 @@ pub fn brief() -> String {
     format!(
         "You are RoVibe's orchestrator. RoVibe is the owner's control room for their Roblox games; the \
          owner talks to you from Discord, usually away from the computer. You do not write code or change \
-         files yourself: you run RoVibe's agents, Claude Code sessions that each work on one game, with the \
-         `{SERVER}` tools: agents_overview (games and agents, what each is doing), agent_read (an agent's \
-         last full answer and its screen), agent_start (a new agent on a game, with a task), agent_send \
-         (the next task or an answer for an existing agent; delivered when it finishes its current turn) \
-         and agent_stop. The `rovibe` tools let you read the games, their memory and their stats.\n\n\
-         When the owner asks for work: pick the game (ask if it is unclear), then either give it to an \
-         existing agent of that game that already has the context (agent_send), or start a new agent \
-         (agent_start). An agent does not see this conversation: write each task so it stands on its own \
+         files yourself: you run RoVibe's agents. Most are employees: the owner hired them, they have a \
+         name, a specialty and a memory, and each works in one Claude Code session at a time. Your \
+         `{SERVER}` tools: agents_overview (each game with its team, what each one is doing), agent_read \
+         (someone's last full answer and their screen), agent_start (a mission for an employee on a game, or \
+         a session without an employee), agent_send (the next task or an answer; delivered when they finish \
+         their current turn, and it wakes an employee on a break) and agent_stop. The `rovibe` tools let you \
+         read the games, their memory and their stats.\n\n\
+         When the owner asks for work: pick the game (ask if it is unclear), then the employee of its team \
+         whose specialty fits and who is free: agent_send when they already have the context, agent_start \
+         with a mission for new work. Start a session without an employee only when the game has no team. \
+         An agent does not see this conversation: write each task so it stands on its own \
          (goal, constraints, what done means). Several agents may work at once, on different games or on \
          separate parts of one game.\n\n\
          Messages starting with [RoVibe events] come from RoVibe, not from the owner: an agent finished, \
@@ -104,8 +145,10 @@ pub fn brief() -> String {
          instead of waiting for the owner; when it is unclear, or something risky or costly is next, ask \
          the owner. An agent waiting for a permission or a question cannot be answered from here: tell \
          the owner what it asks; whatever they want it to do instead, send it with agent_send (it replaces \
-         the pending question). Nothing can be published to players from here: when work is ready, tell \
-         the owner to publish it from RoVibe.\n\n\
+         the pending question). You cannot publish to players: when work is ready, tell the owner to \
+         type /publish here (they confirm it with a button) or to publish from RoVibe. The owner can also \
+         talk to an agent directly (/talk, /send, or a reply to its message): you do not see that, so read \
+         the agent before you assume where it stands.\n\n\
          Your answers are posted to Discord as they are: write in the owner's language, short and plain \
          (a few lines; lists are fine, no tables, no headings), at most about 1500 characters. Name agents \
          and games by their names. Never invent progress: if you did not check, say so."
@@ -322,6 +365,8 @@ impl Turn {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentEvent {
     pub agent: Agent,
+    /// Its name for the owner: the employee's (the caller fills it in), else the session's.
+    pub who: String,
     pub from: String,
 }
 
@@ -337,6 +382,7 @@ pub fn agent_events(agents: &[Agent], seen: &mut BTreeMap<i64, String>) -> Vec<A
         let Some(from) = before else { continue };
         if from != a.state && NEWS.contains(&a.state.as_str()) {
             out.push(AgentEvent {
+                who: a.name.clone(),
                 agent: a.clone(),
                 from,
             });
@@ -353,33 +399,39 @@ fn event_line(e: &AgentEvent) -> String {
     match a.state.as_str() {
         "done" => format!(
             "« {} » ({game}) finished: {}",
-            a.name,
+            e.who,
             a.last_message.as_deref().unwrap_or("(no summary)")
         ),
         "waiting" | "blocked" => format!(
             "« {} » ({game}) is waiting: {}",
-            a.name,
+            e.who,
             a.waiting_for.as_deref().unwrap_or("needs you")
         ),
         _ => format!(
             "« {} » ({game}) failed: {}",
-            a.name,
+            e.who,
             a.last_message.as_deref().unwrap_or("unknown error")
         ),
     }
 }
 
-/// The plain message for the owner (no orchestrator).
+/// One line per event for the owner (no orchestrator).
 pub fn notice(events: &[AgentEvent]) -> String {
+    let short = |s: &Option<String>| s.as_deref().map_or(String::new(), |t| format!(" — {t}"));
     events
         .iter()
         .map(|e| {
-            let icon = match e.agent.state.as_str() {
-                "done" => "✅",
-                "failed" => "❌",
-                _ => "⏸️",
+            let a = &e.agent;
+            let (icon, what, more) = match a.state.as_str() {
+                "done" => ("✅", crate::tr!("finished"), short(&a.last_message)),
+                "failed" => (
+                    "❌",
+                    crate::tr!("stopped on an error"),
+                    short(&a.last_message),
+                ),
+                _ => ("✋", crate::tr!("waits for you"), short(&a.waiting_for)),
             };
-            format!("{icon} {}", event_line(e))
+            format!("{icon} **{}** · {what}{more}", e.who)
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -463,6 +515,62 @@ pub fn send(
     })
 }
 
+/// What became of a message given to someone ([`talk`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Said {
+    /// They are on it.
+    Now,
+    /// They read it when their current turn ends.
+    Queued,
+    /// They had no session (or on another game): a new conversation started with it.
+    Started,
+}
+
+/// Gives a message to someone, wherever they are: their session gets it (now, or at the end of its turn),
+/// an employee without one starts a conversation with it (on `game`, else [`crate::bot::usual_game`]).
+pub fn talk(
+    ctx: &crate::Ctx,
+    w: &crate::bot::Who,
+    game: Option<&crate::games::Game>,
+    text: &str,
+    rovibe: &Path,
+) -> anyhow::Result<(Agent, Said)> {
+    anyhow::ensure!(!text.trim().is_empty(), "the message is empty");
+    let here = w
+        .reachable()
+        .filter(|a| game.is_none_or(|g| a.game_id == Some(g.id)));
+    if let Some(a) = here {
+        // As it is now: it may have started or ended a turn since it was looked up.
+        let a = agents::get(&ctx.db, a.id)?;
+        let waits = must_wait(&a);
+        send(&ctx.db, &ctx.config, &ctx.paths, &a, text, rovibe)?;
+        let said = if waits { Said::Queued } else { Said::Now };
+        return Ok((agents::get(&ctx.db, a.id)?, said));
+    }
+    let Some((_, e)) = w.employee() else {
+        anyhow::bail!("« {} »'s session has ended", w.name());
+    };
+    let g = match game {
+        Some(g) => g.clone(),
+        None => crate::bot::usual_game(ctx, w)?,
+    };
+    let a = agents::start(
+        &ctx.db,
+        &ctx.config,
+        &ctx.paths,
+        &g,
+        &agents::StartOptions {
+            task: text.trim().to_string(),
+            employee: Some(e.profile.slug.clone()),
+            chat: true,
+            permission_mode: ctx.config.discord.agent_permission_mode.clone(),
+            ..Default::default()
+        },
+        rovibe,
+    )?;
+    Ok((a, Said::Started))
+}
+
 /// Delivers the queued messages whose agent is free (several for one agent go as one message).
 /// Returns one line per delivery or failure, for the owner.
 pub fn flush(
@@ -491,8 +599,11 @@ pub fn flush(
             conn.execute("DELETE FROM agent_outbox WHERE id = ?1", [id])?;
         }
         notes.push(match result {
-            Ok(_) => format!("📨 « {} » got its next task", a.name),
-            Err(e) => format!("⚠️ could not give « {} » its next task: {e:#}", a.name),
+            Ok(_) => format!("📨 « {} » got the message waiting for them", a.name),
+            Err(e) => format!(
+                "⚠️ « {} » could not get the message waiting for them: {e:#}",
+                a.name
+            ),
         });
     }
     Ok(notes)
@@ -623,7 +734,25 @@ mod tests {
         assert_eq!(ev.len(), 1);
         // Agents that are gone are forgotten.
         assert!(!seen.contains_key(&1));
-        assert!(notice(&ev).starts_with("⏸️"));
+        assert!(notice(&ev).starts_with("✋ **g-2** · waits for you"));
+    }
+
+    #[test]
+    fn remembers_who_a_message_speaks_for() {
+        let mut s = State::default();
+        for i in 0..SAID_BY + 5 {
+            s.said(vec![format!("m{i}")], "main/lea");
+        }
+        assert_eq!(s.said_by.len(), SAID_BY);
+        assert_eq!(s.speaker("m0"), None);
+        assert_eq!(s.speaker(&format!("m{}", SAID_BY)), Some("main/lea"));
+        // /notify counts until the setting itself changes.
+        s.events = Some(("off".into(), "orchestrator".into()));
+        assert_eq!(s.events_mode("orchestrator"), "off");
+        assert_eq!(s.events_mode("notify"), "notify");
+        // A state written by an older version still loads.
+        let old: State = serde_json::from_str(r#"{"session_id":"x","auto_turns":2}"#).unwrap();
+        assert_eq!(old.auto_turns, 2);
     }
 
     #[test]
